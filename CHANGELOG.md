@@ -6,7 +6,7 @@
 
 ### 新功能
 
-- Antigravity 使用 agy 原生 ACP 时，工作中可「立刻插入」文字和图片补充说明。
+- Antigravity 使用 agy 原生 ACP 时，工作中可「立刻插入」文字和图片补充说明（感谢 @EchoanH 贡献）。
 
 ## 0.22.3-beta.1 — 2026-11-30
 
