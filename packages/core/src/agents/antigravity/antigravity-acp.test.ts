@@ -8,6 +8,7 @@ import type { AgentLaunch } from '../agent-adapter'
 import { antigravityAccounts } from './antigravity-account'
 import type { ChatRecord, ChatStageOptions } from '../../chat-driver'
 import { AcpDriver } from '../acp/acp-driver'
+import { parseChatRecord } from '../../chat-log'
 import { antigravityDialect, antigravityAgyCliDialect, dialectForBackend } from './antigravity-dialect'
 import { antigravity } from './antigravity-adapter'
 import * as antigravityRuntime from './antigravity-runtime'
@@ -627,4 +628,178 @@ it('discovers active and archived agy accounts read-only while preserving backen
     expect(await readFile(path.join(archive, 'archived.db'))).toEqual(before)
     expect(await readdir(path.join(backendDataDir('managed-acp'), 'conversations'))).toEqual(['managed.db', 'managed.meta'])
   } finally { vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }) }
+})
+
+
+describe('Antigravity agy-cli takeover steering', () => {
+  function running() {
+    const driver = new AcpDriver(antigravityAgyCliDialect, 'stage', { cwd: '/project', extraDirs: [], resume: null })
+    const records: ChatRecord[] = []
+    const apply = (record: ChatRecord) => { records.push(record); driver.apply(record) }
+    const receive = (frame: unknown) => apply({ dir: 'in', at: records.length, frame })
+    for (const result of [{ ...initialized, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.18' } }, {}, opened]) {
+      const frames = driver.due()
+      expect(frames).toHaveLength(1)
+      const frame = Request.parse(frames[0])
+      apply({ dir: 'out', at: records.length, frame })
+      receive({ id: frame.id, result })
+    }
+    expect(driver.canSteer()).toBe(false)
+    apply({ dir: 'out', at: records.length, frame: driver.send('work').logged, ref: 'r1' })
+    const steer = (ref: string, strict = false) => {
+      const frame = Request.parse(driver.steer(ref).logged)
+      apply({ dir: 'out', at: records.length, frame, ref, strict })
+      return frame.id
+    }
+    const update = (update: unknown) => receive({ method: 'session/update', params: { sessionId: opened.sessionId, update } })
+    const text = (text: string) => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+    return { driver, records, apply, receive, steer, update, text }
+  }
+
+  it('replays the real agy 1.5.18 handover without ending the turn or its tools early', async () => {
+    const recording = await readFile(new URL('./fixtures/antigravity-agy-steer.jsonl', import.meta.url), 'utf8')
+    const records = recording.trim().split('\n').map((line) => {
+      const record = parseChatRecord(line)
+      if (!record) throw new Error('Invalid recorded ACP frame')
+      return record
+    })
+    const driver = new AcpDriver(antigravityAgyCliDialect, 'stage', { cwd: '/work', extraDirs: [], resume: null })
+    for (const record of records) {
+      driver.apply(record)
+      const frame = (record.dir === 'in' || record.dir === 'out') ? Request.parse(record.frame) : null
+      if (frame?.method === 'session/request_permission') {
+        expect(driver.canSteer()).toBe(false)
+        expect(items(driver, 'state').at(-1)?.steerable).toBe(false)
+        expect(() => driver.steer('wait')).toThrow('请先处理当前待确认请求，再插入消息')
+      }
+      if (record.dir === 'out' && frame?.id === '1') {
+        expect(driver.canSteer()).toBe(true)
+        expect(items(driver, 'state').at(-1)?.steerable).toBe(true)
+      }
+      if (record.dir === 'in' && frame?.id === 'antigravity-prompt-1') {
+        expect(driver.activity()).toBe('running')
+        expect(driver.activeTurnRef()).toBe('r1')
+        expect(items(driver, 'turn')).toEqual([])
+        expect(driver.items.get('u:s1')).toMatchObject({ kind: 'user', steer: true })
+        expect(items(driver, 'tool')[0]?.status).not.toBe('done')
+        expect(items(driver, 'reasoning').every((item) => !item.streaming)).toBe(true)
+      }
+    }
+    expect(driver.activity()).toBe('idle')
+    expect(driver.canSteer()).toBe(false)
+    expect(items(driver, 'state').at(-1)?.steerable).toBe(false)
+    expect(items(driver, 'assistant').map((item) => item.text)).toEqual(['OMEGA_STEERED_OK'])
+    expect(items(driver, 'tool')[0]).toMatchObject({ status: 'done', output: expect.stringContaining('CMD_FINISHED') })
+    expect(items(driver, 'turn')).toMatchObject([{ id: 'turn:r1', state: 'completed', usage: { input: 19845, output: 427 } }])
+    expect(items(driver, 'turn')).toHaveLength(1)
+    const replay = new AcpDriver(antigravityAgyCliDialect, 'stage', { cwd: '/work', extraDirs: [], resume: null })
+    records.forEach((record) => replay.apply(record))
+    expect(replay.items.list()).toEqual(driver.items.list())
+    expect(replay.takeMessages()).toEqual(driver.takeMessages())
+  })
+
+  it.each(['spaced', 'rapid'])('hands back-to-back %s steers over in FIFO order and sums every usage segment once', (spacing) => {
+    const { driver, steer, receive, text, records } = running()
+    const first = steer('s1')
+    const second = spacing === 'rapid' ? steer('s2') : null
+    receive({ id: 'antigravity-prompt-1', result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 2, thoughtTokens: 3 } } })
+    expect(driver.items.get('u:s1')).toMatchObject({ steer: true })
+    expect(driver.items.get('u:s2')).toBeUndefined()
+    expect(items(driver, 'turn')).toEqual([])
+    const next = second ?? steer('s2')
+    receive({ id: first, result: { stopReason: 'end_turn', usage: { inputTokens: 20, outputTokens: 4, cachedReadTokens: 6 } } })
+    expect(items(driver, 'user').map((item) => [item.id, item.steer === true])).toEqual([['u:r1', false], ['u:s1', true], ['u:s2', true]])
+    expect(driver.activity()).toBe('running')
+    text('both instructions applied')
+    receive({ id: next, result: { stopReason: 'end_turn', usage: { inputTokens: 30, outputTokens: 8, cachedWriteTokens: 7 } } })
+    expect(items(driver, 'turn')).toMatchObject([{ state: 'completed', usage: { input: 73, output: 17 }, metering: { models: [{ cacheRead: 6, cacheWrite: 7 }] } }])
+    expect(items(driver, 'turn')).toHaveLength(1)
+    const replay = new AcpDriver(antigravityAgyCliDialect, 'stage', { cwd: '/project', extraDirs: [], resume: null })
+    records.forEach((record) => replay.apply(record))
+    expect(replay.items.list()).toEqual(driver.items.list())
+  })
+
+  it('cancels the latest owner and retains usage from the interrupted handover', () => {
+    const { driver, steer, receive, apply } = running()
+    const id = steer('s1')
+    receive({ id: 'antigravity-prompt-1', result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5, thoughtTokens: 2 } } })
+    for (const frame of driver.interrupt()) apply({ dir: 'out', at: 20, frame })
+    expect(driver.canSteer()).toBe(false)
+    receive({ id, result: { stopReason: 'cancelled' } })
+    expect(items(driver, 'turn')).toMatchObject([{ state: 'interrupted', usage: { input: 10, output: 7 } }])
+    expect(items(driver, 'turn')).toHaveLength(1)
+  })
+
+  it('keeps wire-crossed turns open with separate reply blocks around the accepted steer', () => {
+    const { driver, text, steer, receive } = running()
+    text('QUICK_ONE')
+    const id = steer('s1', true)
+    receive({ id: 'antigravity-prompt-1', result: { stopReason: 'end_turn' } })
+    expect(driver.activity()).toBe('running')
+    expect(items(driver, 'turn')).toEqual([])
+    expect(items(driver, 'assistant')[0]).toMatchObject({ text: 'QUICK_ONE', streaming: false })
+    text('RACE_TWO')
+    receive({ id, result: { stopReason: 'end_turn' } })
+    expect(driver.items.list().filter((item) => item.kind === 'assistant' || item.id === 'u:s1').map((item) => item.kind)).toEqual(['assistant', 'user', 'assistant'])
+    expect(items(driver, 'assistant').map((item) => [item.text, item.streaming])).toEqual([['QUICK_ONE', false], ['RACE_TWO', false]])
+    expect(items(driver, 'turn')).toMatchObject([{ state: 'completed' }])
+    expect(items(driver, 'turn')).toHaveLength(1)
+    expect(driver.takeMessages().at(-1)?.text).toBe('QUICK_ONE\n\nRACE_TWO')
+  })
+
+  it.each([false, true])('leaves the original prompt owning the turn when a permission-wait race rejects a strict=%s steer', (strict) => {
+    const { driver, steer, receive, update } = running()
+    const id = steer('s1', strict)
+    update({ sessionUpdate: 'tool_call', toolCallId: 'tool', kind: 'execute', title: 'command', status: 'pending' })
+    receive({ id: 7, method: 'session/request_permission', params: { sessionId: opened.sessionId, toolCall: { toolCallId: 'tool', kind: 'execute', title: 'command' }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] } })
+    expect(driver.canSteer()).toBe(false)
+    receive({ id, error: { code: -32603, message: "Can't add this prompt to session: the running prompt is waiting for a permission or question answer" } })
+    expect(driver.activeTurnRef()).toBe('r1')
+    expect(driver.activity()).toBe('awaiting')
+    expect(items(driver, 'turn')).toEqual([])
+    expect(driver.items.get('u:s1')).toBeUndefined()
+    if (strict) {
+      expect(driver.items.get('steer-refused:s1')).toMatchObject({ kind: 'notice', level: 'warning' })
+      expect(items(driver, 'state').at(-1)?.queue).toEqual([])
+    } else {
+      expect(items(driver, 'state').at(-1)?.queue).toMatchObject([{ ref: 's1', held: false }])
+      expect(items(driver, 'notice').at(-1)).toMatchObject({ level: 'info', text: expect.stringContaining('已排到回合结束后发送') })
+    }
+    const approval = items(driver, 'approval')[0]!
+    for (const frame of driver.respond(approval.requestId, { decision: 'allow' })) driver.apply({ dir: 'out', at: 25, frame })
+    expect(driver.canSteer()).toBe(true)
+    receive({ id: 'antigravity-prompt-1', result: { stopReason: 'end_turn' } })
+    expect(items(driver, 'turn')).toMatchObject([{ state: 'completed' }])
+  })
+
+  it('carries image bytes on the wire and keeps the image on the accepted steer', () => {
+    const { driver, apply, receive } = running()
+    const image = { id: 'image', mime: 'image/png' as const, name: 'pixel.png', width: 1, height: 1, path: '/pixel.png', read: () => Buffer.from('image') }
+    const outgoing = driver.steer('look at this', [image])
+    expect(outgoing.wire).toMatchObject({ method: 'session/prompt', params: { prompt: [{ type: 'text', text: 'look at this' }, { type: 'image', mimeType: 'image/png', data: Buffer.from('image').toString('base64') }] } })
+    expect(JSON.stringify(outgoing.logged)).not.toContain('base64')
+    const { path: _path, read: _read, ...stored } = image
+    apply({ dir: 'out', at: 10, frame: outgoing.logged, ref: 'image-steer', images: [stored] })
+    receive({ id: 'antigravity-prompt-1', result: { stopReason: 'end_turn' } })
+    expect(driver.items.get('u:image-steer')).toMatchObject({ steer: true, images: [stored] })
+    receive({ id: 'antigravity-steer-1', result: { stopReason: 'end_turn' } })
+    expect(items(driver, 'turn')).toHaveLength(1)
+  })
+
+  it('distinguishes normal prompts from steers for turn tracking', () => {
+    const { driver } = running()
+    expect(driver.turnSignal({ method: 'session/prompt', id: 'antigravity-prompt-1' }, 'out')).toBe('prompt')
+    expect(driver.turnSignal({ method: 'session/prompt', id: 'antigravity-steer-1' }, 'out')).toBeNull()
+    expect(driver.turnSignal({ id: 'antigravity-prompt-1', result: {} }, 'in')).toBe('turn')
+    expect(driver.turnSignal({ id: 'antigravity-steer-1', result: {} }, 'in')).toBe('turn')
+  })
+
+  it('offers managed steering only when the backend can take it', () => {
+    expect(agentDescriptor('antigravity').capabilities.managedSteer).toBe(true)
+    const { driver, apply } = start()
+    apply({ dir: 'out', at: 10, frame: driver.send('work').logged, ref: 'r1' })
+    expect(driver.canSteer()).toBe(false)
+    expect(items(driver, 'state').at(-1)?.steerable).toBe(false)
+    expect(() => driver.steer('do not send')).toThrow(expect.objectContaining({ reason: 'chat-no-steer' }))
+  })
 })

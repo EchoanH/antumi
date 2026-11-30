@@ -13,6 +13,8 @@ export interface AcpTodos {
 export interface AcpSteer {
   readonly method: string
   readonly key: string
+  // ack (default) keeps the original prompt owning the turn; takeover hands it to this request.
+  readonly mode?: 'ack' | 'takeover'
   readonly meta?: Record<string, unknown>
   outcome(result: unknown): string | null
 }

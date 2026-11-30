@@ -91,9 +91,19 @@ Antumi 会根据当前运行时返回的 ACP `configOptions` 动态展示可用�
 - 每个桶按 `window`（或 `bucketId` 的后缀）分成 5 小时和每周两种窗口，`remainingFraction` 换算成已用百分比，标了 `disabled` 的桶不显示。Gemini 的桶是账号自己的额度；其他组（Claude 和 GPT 共用的额度）以组名标出。
 - Google 拒绝刷新（`invalid_grant`）时显示登录已过期，需要在 Antigravity 会话里重新登录。
 
+## 回合中插话
+
+2026-11-30 使用真实 Google 账号验证：
+
+- **agy 原生 ACP（agy 1.5.18）**支持「立刻插入」，可在工具执行或回复流式输出时追加文字和图片；连续插话按发送顺序接收。它没有在初始化中声明 `_meta.steering`，也不支持 `_session/steering` 或 `session/steer`，实际通过第二个 `session/prompt` 接管正在执行的回合。
+- 接管时，旧 prompt 约在 25–40 ms 内以 `end_turn` 返回，但工具和更新流仍继续，新 prompt 成为回合的所有者。Antumi 等最后一个 prompt 返回才结束这一轮，并合并各段用量；取消时仍保留已报告用量。插话被接收后，后续回复显示在插话消息下方。
+- 正在等待权限审批或问题回答时，暂时不能插话，请先回答；如果审批请求与插话交错，agy 会以 `-32603` 拒绝插话，原 prompt 继续负责这一轮。普通会话的这条消息会排到回合结束后；仅面向当前回合的委派插话会明确提示未发送。
+- 插话与原 prompt 的自然结束在传输中交错时，新 prompt 可能紧接着执行。Antumi 仍等它完成才交回结果，所有更新保留在同一轮。空闲时普通发送会开启新一轮，仅面向当前回合的插话则拒绝发送。
+- **独立 ACP Server（agy_acp_server 1.4.1）**不支持插话，运行中 `steerable: false`。它同样没有声明 `_meta.steering`；`session/steer` 返回方法不存在，`_session/steering` 虽返回 `null` 也不能证明支持。工具执行和文字输出期间并发发送第二个 `session/prompt` 均触发 `Concurrent receive_steps() calls are not supported on this connection.`，并输出连接丢失消息，因此 Antumi 不向它发送并发 prompt。
+
 ## 已知边界
 
-- 不能插话：官方文档说 `agy acp` 收到回合中的第二个 `session/prompt` 会当作插话，但两种后端都没能实测（需要 Google 账号），Antumi 不开放；回合中可以排队，或用「打断并发送」。
+- agy 原生 ACP 在等待审批或回答时不能插话；独立 ACP Server 1.4.1 全程不开放插话，可排队或用「打断并发送」。
 
 以下服务内部行为以独立 ACP Server 1.4.1 为准：
 

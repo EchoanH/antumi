@@ -6,6 +6,7 @@ const Command = z.looseObject({ CommandLine: text, command_line: text, commandLi
 
 // Google's Antigravity ACP server: standard ACP with its models and thinking levels in the session
 // config. Sign-in is its Google login, which opens the browser the first time.
+// agy_acp_server 1.4.1 rejects concurrent prompts: Concurrent receive_steps() calls are not supported.
 export const antigravityDialect: AcpDialect = {
   name: 'Antigravity',
   idPrefix: 'antigravity',
@@ -29,6 +30,7 @@ export const antigravityAgyCliDialect: AcpDialect = {
   modes: { ask: 'default', acceptEdits: 'accept-edits', auto: 'auto', plan: 'plan' },
   readOnlyMode: 'ask',
   processBypass: true,
+  steer: { method: 'session/prompt', key: 'prompt', mode: 'takeover', outcome: () => null },
   preferResume: true,
   authMethod: 'oauth-personal',
   isSessionLostError: (message) => /conversation not found|invalid session|session.*not found|does not exist|failed to read session/i.test(message),

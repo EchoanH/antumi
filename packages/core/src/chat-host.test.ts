@@ -596,6 +596,94 @@ describe('ChatHost', () => {
     expect(host.activity(STAGE.conversationId)).toBe('running')
   })
 
+  describe('Antigravity backend steering', () => {
+    async function startedAntigravity(backend: 'agy-cli' | 'managed-acp', now: () => number = Date.now) {
+      const recorded = recordingSink()
+      const prompts: string[] = []
+      const host = new ChatHost(daemon, root, attachments, { ...recorded.sink, prompt: (_stage, ref) => prompts.push(ref) }, now)
+      const stage: ChatStage = { ...STAGE, agent: 'antigravity', options: { ...STAGE.options, backend } }
+      daemon.deliver = (event) => {
+        if (event.event === 'data') host.handleData(event.sessionId, event.offset, event.data)
+        if (event.event === 'exit') host.handleExit(event.sessionId, event.exitCode)
+      }
+      const { sessionId } = await daemon.request('spawnPipe', { command: 'antigravity', args: [], cwd: '/work/repo', env: {} })
+      await host.open(stage, sessionId, 0, false)
+      daemon.emit(sessionId, { id: 'antigravity-init', result: { protocolVersion: 1, agentInfo: { version: backend === 'agy-cli' ? '1.5.18' : '1.4.1' } } })
+      await flushMicrotasks()
+      daemon.emit(sessionId, { id: 'antigravity-session', result: { sessionId: 'provider-session' } })
+      await flushMicrotasks()
+      const answer = (id: string, stopReason = 'end_turn') => daemon.emit(sessionId, { id, result: { stopReason } })
+      const text = (text: string) => daemon.emit(sessionId, { method: 'session/update', params: { sessionId: 'provider-session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } })
+      return { host, stage, sessionId, prompts, answer, text }
+    }
+
+    it('steers agy in place but sends idle and post-turn messages as ordinary new prompts', async () => {
+      const { host, stage, sessionId, prompts, answer, text } = await startedAntigravity('agy-cli')
+      await expect(host.steerInto(stage.conversationId, 'too early')).rejects.toMatchObject({ reason: 'chat-no-steer' })
+      await host.send(stage.conversationId, 'first', [], false, true, 'first')
+      expect(daemon.written(sessionId).at(-1)).toMatchObject({ id: 'antigravity-prompt-1', method: 'session/prompt' })
+      expect(host.items(stage).find((item) => item.kind === 'state')).toMatchObject({ steerable: true })
+      await host.send(stage.conversationId, 'change plan', [], false, true, 'steer')
+      expect(daemon.written(sessionId).at(-1)).toMatchObject({ id: 'antigravity-steer-1', method: 'session/prompt' })
+      expect(host.items(stage).filter((item) => item.kind === 'turn')).toEqual([])
+      answer('antigravity-prompt-1')
+      expect(host.activity(stage.conversationId)).toBe('running')
+      expect(host.lastTurn(stage.conversationId)).toBeNull()
+      expect(host.items(stage).find((item) => item.id === 'u:steer')).toMatchObject({ steer: true })
+      text('steered reply')
+      answer('antigravity-steer-1')
+      expect(host.items(stage).filter((item) => item.kind === 'turn')).toHaveLength(1)
+      expect(host.activity(stage.conversationId)).toBe('idle')
+      await expect(host.steerInto(stage.conversationId, 'too late')).rejects.toMatchObject({ reason: 'chat-no-steer' })
+      await host.send(stage.conversationId, 'next', [], false, true, 'next')
+      expect(daemon.written(sessionId).at(-1)).toMatchObject({ id: 'antigravity-prompt-2', method: 'session/prompt' })
+      expect(host.items(stage).find((item) => item.id === 'u:next')).toMatchObject({ text: 'next' })
+      expect(prompts).toEqual(['first', 'next'])
+      answer('antigravity-prompt-2')
+    })
+
+    it('settles managed agy steers only after FIFO ownership handovers and the final reply', async () => {
+      let now = 1000
+      const { host, stage, sessionId, prompts, answer, text } = await startedAntigravity('agy-cli', () => now)
+      await host.send(stage.conversationId, 'work', [], false, false, 'first')
+      const began = host.turnStartedAt(stage.conversationId)
+      await host.steerInto(stage.conversationId, 'first steer', [], 's1')
+      await host.steerInto(stage.conversationId, 'second steer', [], 's2')
+      expect(host.steerUnsettled(stage.conversationId)).toBe(true)
+      answer('antigravity-prompt-1')
+      expect(host.steerUnsettled(stage.conversationId)).toBe(true)
+      expect(host.activity(stage.conversationId)).toBe('running')
+      expect(host.turnStartedAt(stage.conversationId)).toBe(began)
+      expect(host.lastTurn(stage.conversationId)).toBeNull()
+      answer('antigravity-steer-1')
+      expect(host.steerUnsettled(stage.conversationId)).toBe(false)
+      expect(host.items(stage).filter((item) => item.kind === 'turn')).toEqual([])
+      expect(host.items(stage).filter((item) => item.kind === 'user')).toMatchObject([{ id: 'u:first' }, { id: 'u:s1', steer: true }, { id: 'u:s2', steer: true }])
+      text('all steers applied')
+      answer('antigravity-steer-2')
+      expect(host.lastTurn(stage.conversationId)).toMatchObject({ state: 'completed' })
+      expect(host.items(stage).filter((item) => item.kind === 'turn')).toHaveLength(1)
+      expect(host.steerUnsettled(stage.conversationId)).toBe(true)
+      now += STEER_TIMING.settleMs + 1
+      expect(host.steerUnsettled(stage.conversationId)).toBe(false)
+      expect(prompts).toEqual(['first'])
+      expect(daemon.written(sessionId).filter((frame) => JSON.stringify(frame).includes('session/prompt'))).toHaveLength(3)
+    })
+
+    it('refuses managed-acp steering during a running turn without sending a concurrent prompt', async () => {
+      const { host, stage, sessionId, answer } = await startedAntigravity('managed-acp')
+      await host.send(stage.conversationId, 'work')
+      expect(host.items(stage).find((item) => item.kind === 'state')).toMatchObject({ steerable: false })
+      const sent = daemon.written(sessionId).length
+      await expect(host.steerInto(stage.conversationId, 'unsafe concurrent prompt')).rejects.toMatchObject({ reason: 'chat-no-steer' })
+      await expect(host.send(stage.conversationId, 'ordinary steer', [], false, true)).rejects.toMatchObject({ reason: 'chat-no-steer' })
+      expect(daemon.written(sessionId)).toHaveLength(sent)
+      expect(host.steerUnsettled(stage.conversationId)).toBe(false)
+      expect(host.activity(stage.conversationId)).toBe('running')
+      answer('antigravity-prompt-1')
+    })
+  })
+
   describe('a message for the running turn alone', () => {
     const timing = { ...STEER_TIMING }
     beforeEach(() => { STEER_TIMING.settleMs = 40; STEER_TIMING.answerMs = 80 })

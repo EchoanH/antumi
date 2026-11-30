@@ -56,6 +56,20 @@ const TurnTokens = z.looseObject({
   inputTokens: z.number().int().nonnegative(), outputTokens: z.number().int().nonnegative(),
   thoughtTokens: z.number().int().nonnegative().nullish(), cachedReadTokens: z.number().int().nonnegative().nullish(), cachedWriteTokens: z.number().int().nonnegative().nullish()
 })
+type AccumulatedTokens = { inputTokens: number; outputTokens: number; thoughtTokens: number | null; cachedReadTokens: number | null; cachedWriteTokens: number | null }
+
+function mergeTurnTokens(previous: AccumulatedTokens | undefined, tokens: z.infer<typeof TurnTokens> | undefined): AccumulatedTokens | undefined {
+  if (!tokens) return previous
+  const optional = (a: number | null | undefined, b: number | null | undefined) => a == null && b == null ? null : (a ?? 0) + (b ?? 0)
+  return {
+    inputTokens: (previous?.inputTokens ?? 0) + tokens.inputTokens,
+    outputTokens: (previous?.outputTokens ?? 0) + tokens.outputTokens,
+    thoughtTokens: optional(previous?.thoughtTokens, tokens.thoughtTokens),
+    cachedReadTokens: optional(previous?.cachedReadTokens, tokens.cachedReadTokens),
+    cachedWriteTokens: optional(previous?.cachedWriteTokens, tokens.cachedWriteTokens)
+  }
+}
+
 // The session's cost so far, in a usage_update: a running total, so a turn's is the difference.
 const SessionCost = z.looseObject({ cost: z.looseObject({ amount: z.number().nonnegative(), currency: z.string() }).nullish() })
 const keyOf = (id: string | number) => `${typeof id}:${id}`
@@ -98,7 +112,7 @@ const PermissionOutcome = z.looseObject({ outcome: z.looseObject({ outcome: z.st
 type Pending = { rawId: string | number; itemId: string; kind: 'permission' | 'permissionQuestion' | 'question' | 'formQuestion' | 'plan'; options?: z.infer<typeof Permission>['options']; planRunMode?: ChatPermissionMode; multiple?: ReadonlySet<string> }
 const FORM = 'elicitation/create'
 type Request = { method: string; params: unknown }
-type Steering = { text: string; images: ChatImage[]; ref: string; strict: boolean }
+type Steering = { text: string; images: ChatImage[]; ref: string; turnRef: string | null; strict: boolean; steerBy: AcpSteer }
 type ThoughtLevel = { id: string; name: string; values: AcpOptionValue[] }
 
 // Speaks the Agent Client Protocol for any agent, asking its dialect for what the agent adds.
@@ -170,7 +184,8 @@ export class AcpDriver implements ChatDriver {
   private serial = 0
   private turns = 0
   private stopping = false
-  private turn: { id: string; ref: string; began: number; text: string; block: string | null; blocks: number } | null = null
+  private turn: { id: string; ref: string; began: number; text: string; block: string | null; blocks: number; usage?: AccumulatedTokens; interrupted?: boolean; error?: string | null; separateText?: boolean } | null = null
+  private lastTurnState: ChatTurnState | null = null
   private messages: StageMessage[] = []
   private execution: { text: string; images: ChatImage[]; ref: string; references?: ChatReference[] } | null = null
   private subagents = new Map<string, Subagent>()
@@ -245,7 +260,8 @@ export class AcpDriver implements ChatDriver {
       this.exited = true
       this.antumi.cancelAll(record.at)
       this.cancelPending(record.at)
-      this.finish(this.stopping ? 'interrupted' : 'failed', this.startError ?? (record.stderr.trim() || `${this.name} 进程已退出`), record.at)
+      for (const id of [...this.steering.keys()]) this.steered(id, `${this.name} 进程已退出`, record.at)
+      this.finish(this.stopping || this.turn?.interrupted ? 'interrupted' : 'failed', this.startError ?? (record.stderr.trim() || `${this.name} 进程已退出`), record.at, this.turnMetering(null))
     }
     this.state.set({ queued: this.queue.first, queue: this.queue.view, steerable: this.canSteer() })
     this.state.publish(record.at)
@@ -296,9 +312,10 @@ export class AcpDriver implements ChatDriver {
     const parsed = Frame.safeParse(frame)
     if (!parsed.success) return null
     const { method, id } = parsed.data
+    if (dir === 'out' && method === 'session/prompt' && id !== undefined && String(id).startsWith(this.id('steer-'))) return null
     if (dir === 'out') return method === 'session/prompt' ? 'prompt' : method && RESTORING.has(method) ? 'session-load' : method === 'session/new' || method === 'session/fork' ? 'session-new' : method === 'session/cancel' ? 'cancel' : null
     // Updates, the agent's own requests, and the answer to the prompt itself.
-    return method === 'session/update' || (method !== undefined && id !== undefined) || (id !== undefined && String(id).startsWith(this.id('prompt-'))) ? 'turn' : null
+    return method === 'session/update' || (method !== undefined && id !== undefined) || (id !== undefined && (String(id).startsWith(this.id('prompt-')) || String(id).startsWith(this.id('steer-')))) ? 'turn' : null
   }
 
   ready(): boolean { return this.session !== null && this.setup && this.modelsRead && this.initial.size === 0 && !this.startError && !this.exited }
@@ -308,7 +325,7 @@ export class AcpDriver implements ChatDriver {
 
   activity(): ChatTurnActivity { return this.pending.size || this.antumi.pending ? 'awaiting' : this.turn || this.changing() ? 'running' : 'idle' }
   providerSessionId(): string | null { return this.session }
-  canSteer(): boolean { return Boolean(this.steerBy && this.session && this.turn && !this.stopping) }
+  canSteer(): boolean { return Boolean(this.steerBy && this.session && this.turn && !this.stopping && !(this.steerBy.mode === 'takeover' && this.pending.size > 0)) }
 
   rewindTarget(ref: string): unknown { return this.dialect.rewind ? this.userMessages.get(ref) ?? null : null }
 
@@ -328,12 +345,14 @@ export class AcpDriver implements ChatDriver {
 
   steer(text: string, images: readonly ChatImageFile[] = []): ChatOutgoing {
     if (!this.steerBy) throw new Rejection('chat-no-steer', `${this.name} ACP 不支持向正在执行的回合追加消息`)
+    if (this.steerBy.mode === 'takeover' && this.turn && !this.stopping && this.pending.size > 0) throw new Rejection('chat-no-steer', '请先处理当前待确认请求，再插入消息')
     if (!this.canSteer()) throw new Rejection('chat-no-steer', '没有可以追加消息的回合')
     if (images.length && !this.images) throw new Rejection('chat-images-unsupported', `此 ${this.name} CLI 不支持图片输入`)
     const { method, key, meta } = this.steerBy
     const id = this.id(`steer-${this.steers + 1}`)
     const params = (prompt: unknown[]) => ({ sessionId: this.session, [key]: prompt, ...(meta ? { _meta: meta } : {}) })
     const wire = rpc(id, method, params([{ type: 'text', text }, ...images.map((image) => ({ type: 'image', mimeType: image.mime, data: Buffer.from(image.read()).toString('base64') }))]))
+    this.assertWireSize(wire)
     return { wire, logged: rpc(id, method, params([{ type: 'text', text }])) }
   }
   queuedToSend() { return this.ready() && !this.turn && !this.changing() ? this.execution ?? this.queue.next() : null }
@@ -351,10 +370,14 @@ export class AcpDriver implements ChatDriver {
     const start = this.turns === 0 ? [startNote({ instructions: this.options.instructions, knowledgeBase: this.options.knowledgeBase, todos: Boolean(this.options.mcp) && this.options.todos !== false }), this.dialect.startNote?.(this.options)].filter(Boolean).join('\n\n') : null
     const note = start ? `${start}\n\n` : ''
     const wire = rpc(this.id(`prompt-${this.turns + 1}`), 'session/prompt', { ...base, prompt: [{ type: 'text', text: `${note}${text}` }, ...images.map((image) => ({ type: 'image', mimeType: image.mime, data: Buffer.from(image.read()).toString('base64') }))] })
+    this.assertWireSize(wire)
+    return { wire, logged }
+  }
+
+  private assertWireSize(wire: unknown): void {
     const limit = this.dialect.maxLineBytes
     const size = limit ? Buffer.byteLength(JSON.stringify(wire)) + 1 : 0
     if (limit && size > limit) throw new Rejection('chat-prompt-too-large', `这条消息约 ${Math.ceil(size / 1024 / 1024)} MB，${this.name} 一次最多接收 ${Math.floor(limit / 1024 / 1024)} MB，请减少或缩小图片后再发`)
-    return { wire, logged }
   }
 
   // The folders the session works in besides its own: the conversation's other projects, and the
@@ -491,6 +514,24 @@ export class AcpDriver implements ChatDriver {
     return stripImageBytes(kept ?? frame)
   }
 
+  private isSteerRequest(frame: Frame): boolean {
+    if (!this.steerBy || frame.method !== this.steerBy.method || frame.id === undefined) return false
+    return frame.method !== 'session/prompt' || String(frame.id).startsWith(this.id('steer-'))
+  }
+
+  private nextTakeover(): [string, Steering] | undefined {
+    return this.turn ? [...this.steering].find(([, entry]) => entry.steerBy.mode === 'takeover' && entry.turnRef === this.turn?.ref) : undefined
+  }
+
+  private recordTakeoverSegment(result: unknown): void {
+    const stop = z.looseObject({ stopReason: z.string().optional() }).safeParse(result).data?.stopReason
+    if (this.turn) {
+      if (stop === 'cancelled') this.turn.interrupted = true
+      if (stop === 'refusal') this.turn.error ??= `${this.name} 拒绝了请求`
+      this.turn.usage = mergeTurnTokens(this.turn.usage, this.responseTokens(result))
+    }
+  }
+
   private sent(frame: Frame, at: number, ref: string | undefined, images: readonly ChatImage[], strict = false): void {
     if (frame.method) {
       if (frame.id !== undefined) {
@@ -498,11 +539,11 @@ export class AcpDriver implements ChatDriver {
         this.serial++
       }
       if (frame.method === this.dialect.rewind?.method && frame.id !== undefined) this.rewinds.set(keyOf(frame.id), 'pending')
-      if (frame.method === this.steerBy?.method && frame.id !== undefined) {
+      if (this.isSteerRequest(frame) && this.steerBy && frame.id !== undefined) {
         this.steers++
         const blocks = z.array(Content).safeParse(z.record(z.string(), z.unknown()).safeParse(frame.params).data?.[this.steerBy.key]).data ?? []
         const text = blocks.map((part) => part.text ?? '').join('')
-        this.steering.set(keyOf(frame.id), { text, images: [...images], ref: ref ?? this.id(`steer-${this.steers}`), strict })
+        this.steering.set(keyOf(frame.id), { text, images: [...images], ref: ref ?? this.id(`steer-${this.steers}`), turnRef: this.turn?.ref ?? null, strict, steerBy: this.steerBy })
         return
       }
       if (frame.method === 'initialize') this.initSent = true
@@ -573,9 +614,16 @@ export class AcpDriver implements ChatDriver {
       return
     }
     if (error) {
-      this.queue.add(message.text, message.ref, message.images)
+      const held = !this.turn && this.lastTurnState !== null && this.lastTurnState !== 'completed'
+      this.queue.add(message.text, message.ref, message.images, held)
       this.items.notice('info', `没能插进正在进行的这一轮（${error}），已排到回合结束后发送`, at)
       return
+    }
+    const block = this.turn?.block ? this.items.get(this.turn.block) : null
+    if (block?.kind === 'assistant' || block?.kind === 'reasoning') this.items.put({ ...block, streaming: false }, at)
+    if (this.turn) {
+      this.turn.block = null
+      if (this.turn.text && !this.turn.text.endsWith('\n')) this.turn.separateText = true
     }
     this.queue.sent(message.ref)
     this.items.put({ id: `u:${message.ref}`, kind: 'user', text: message.text, images: message.images, steer: true }, at)
@@ -614,9 +662,15 @@ export class AcpDriver implements ChatDriver {
       this.rewinds.set(id, frame.error ? frame.error.message : this.dialect.rewind.outcome(frame.result))
       return
     }
-    if (this.steering.has(id)) {
+    const entry = this.steering.get(id)
+    if (entry) {
       if (frame.error?.code === METHOD_NOT_FOUND) this.steerBy = null
-      this.steered(id, frame.error ? (frame.error.code === METHOD_NOT_FOUND ? `这个版本的 ${this.name} 不支持插话` : frame.error.message) : this.steerBy?.outcome(frame.result) ?? null, at)
+      if (frame.error) {
+        this.steered(id, frame.error.code === METHOD_NOT_FOUND ? `这个版本的 ${this.name} 不支持插话` : frame.error.message, at)
+        return
+      }
+      if (entry.steerBy.mode === 'takeover' && this.turn && entry.turnRef === this.turn.ref) this.recordTakeoverSegment(frame.result)
+      this.steered(id, entry.steerBy.outcome(frame.result), at)
       return
     }
     const probing = String(frame.id).startsWith(this.id('probe-'))
@@ -638,7 +692,18 @@ export class AcpDriver implements ChatDriver {
         return
       }
       if (['session/set_config_option', 'session/set_mode', 'session/set_model'].includes(request.method)) this.optionErrors.set(id, frame.error.message)
-      if (request.method === 'session/prompt') this.finish(this.stopping ? 'interrupted' : 'failed', frame.error.message, at)
+      if (request.method === 'session/prompt') {
+        if (this.turn?.id === id) {
+          const next = this.nextTakeover()
+          if (next) {
+            this.turn.error ??= frame.error.message
+            this.turn.id = next[0]
+            this.steered(next[0], null, at)
+            return
+          }
+          this.finish(this.stopping || this.turn.interrupted ? 'interrupted' : 'failed', frame.error.message, at, this.turnMetering(null))
+        }
+      }
       else if (!this.setup || String(frame.id).startsWith(this.id('initial-')) || OPENING.has(request.method)) {
         const detail = errorDetail(frame.error.data)
         const errorText = detail ?? frame.error.message
@@ -702,15 +767,23 @@ export class AcpDriver implements ChatDriver {
       // A log from before the catalog came second has it already.
       if (this.modelsRead) this.nextInitial(at)
     } else if (request.method === 'session/prompt') {
+      if (!this.turn || this.turn.id !== id) return
       const answered = z.looseObject({ stopReason: z.string().optional(), userMessageId: z.string().optional() }).safeParse(frame.result).data
       const stop = answered?.stopReason
       if (answered?.userMessageId && this.turn) this.userMessages.set(this.turn.ref, answered.userMessageId)
+      const next = this.nextTakeover()
+      if (next) {
+        this.recordTakeoverSegment(frame.result)
+        this.turn.id = next[0]
+        this.steered(next[0], null, at)
+        return
+      }
       // Some CLI releases report provider failures as a text chunk followed by end_turn, after any
       // reply they already wrote. The raw line is not the answer.
       const provider = this.peelProviderError(at)
       const ref = this.turn?.ref ?? null
-      const error = stop === 'refusal' ? `${this.name} 拒绝了请求` : provider?.summary ?? null
-      this.finish(this.stopping || stop === 'cancelled' ? 'interrupted' : error ? 'failed' : 'completed', error, at, this.turnMetering(frame.result))
+      const error = stop === 'refusal' ? `${this.name} 拒绝了请求` : provider?.summary ?? this.turn.error ?? null
+      this.finish(this.stopping || this.turn.interrupted || stop === 'cancelled' ? 'interrupted' : error ? 'failed' : 'completed', error, at, this.turnMetering(frame.result))
       if (provider && ref) {
         this.items.notice('warning', provider.detail, at, {
           id: `${this.id('provider')}:${ref}`,
@@ -916,7 +989,13 @@ export class AcpDriver implements ChatDriver {
         this.items.put({ id, kind, text, streaming: true }, at)
         this.turn.block = id
       } else this.items.append(previous.id, text)
-      if (kind === 'assistant') this.turn.text += text
+      if (kind === 'assistant' && text) {
+        if (this.turn.separateText) {
+          if (!text.startsWith('\n')) this.turn.text += '\n\n'
+          this.turn.separateText = false
+        }
+        this.turn.text += text
+      }
     } else if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') this.tool(update, frame, at)
     else if (update.sessionUpdate === 'subagent_spawned') this.spawned(update, null)
     else if (update.sessionUpdate === 'subagent_state_update') {
@@ -1162,8 +1241,12 @@ export class AcpDriver implements ChatDriver {
     return used.metering && this.options.providerModels ? { ...used, metering: withoutCost(used.metering) } : used
   }
 
+  private responseTokens(result: unknown): z.infer<typeof TurnTokens> | undefined {
+    return TurnTokens.safeParse(z.looseObject({ usage: z.unknown() }).safeParse(result).data?.usage).data
+  }
+
   private reportedMetering(result: unknown): Pick<Extract<ChatItem, { kind: 'turn' }>, 'usage' | 'metering'> {
-    const tokens = TurnTokens.safeParse(z.looseObject({ usage: z.unknown() }).safeParse(result).data?.usage).data
+    const tokens = mergeTurnTokens(this.turn?.usage, this.responseTokens(result))
     // To the micro-dollar: a difference of two totals leaves float dust (0.15000000000000002).
     const costUsd = this.turnCostReported && this.sessionCost !== null && this.turnCost !== null ? Math.max(0, Math.round((this.sessionCost - this.turnCost) * 1e6) / 1e6) : null
     if (!tokens) return costUsd ? { metering: { models: [], calls: null, callsEstimated: false, reportedCostUsd: costUsd } } : {}
@@ -1181,6 +1264,7 @@ export class AcpDriver implements ChatDriver {
   private finish(state: ChatTurnState, error: string | null, at: number, used: Pick<Extract<ChatItem, { kind: 'turn' }>, 'usage' | 'metering'> = {}): void {
     const turn = this.turn
     if (!turn) return
+    this.lastTurnState = state
     if (state !== 'completed') this.execution = null
     this.cancelPending(at)
     for (const item of this.items.list()) if ((item.kind === 'assistant' || item.kind === 'reasoning') && item.streaming) this.items.put({ ...item, streaming: false }, at)
