@@ -7,8 +7,8 @@ describe('close behavior bridge', () => {
   it('degrades outside Electron and with an older preload', async () => {
     for (const antumi of [undefined, {}]) {
       vi.stubGlobal('window', { antumi })
-      expect(await getCloseBehavior()).toEqual({ supported: false, behavior: 'tray' })
-      expect(await setCloseBehavior('ask')).toEqual({ supported: false, behavior: 'tray' })
+      expect(await getCloseBehavior()).toEqual({ supported: false, behavior: 'ask' })
+      expect(await setCloseBehavior('tray')).toEqual({ supported: false, behavior: 'ask' })
       await respondCloseConfirm({ action: 'cancel', remember: false })
       onCloseBehaviorChanged(vi.fn())()
       onCloseConfirmRequest(vi.fn())()
@@ -25,12 +25,12 @@ describe('close behavior bridge', () => {
     expect(set).toHaveBeenCalledWith('quit')
     get.mockResolvedValue({ supported: true, behavior: 'bad' })
     set.mockResolvedValue(null)
-    expect(await getCloseBehavior()).toEqual({ supported: false, behavior: 'tray' })
-    expect(await setCloseBehavior('tray')).toEqual({ supported: false, behavior: 'tray' })
+    expect(await getCloseBehavior()).toEqual({ supported: false, behavior: 'ask' })
+    expect(await setCloseBehavior('tray')).toEqual({ supported: false, behavior: 'ask' })
     get.mockRejectedValue(new Error('disconnected'))
     set.mockRejectedValue(new Error('disconnected'))
-    expect(await getCloseBehavior()).toEqual({ supported: false, behavior: 'tray' })
-    expect(await setCloseBehavior('tray')).toEqual({ supported: false, behavior: 'tray' })
+    expect(await getCloseBehavior()).toEqual({ supported: false, behavior: 'ask' })
+    expect(await setCloseBehavior('tray')).toEqual({ supported: false, behavior: 'ask' })
   })
   it('forwards only valid confirmation responses and propagates IPC failure', async () => {
     const respond = vi.fn().mockResolvedValue(undefined)

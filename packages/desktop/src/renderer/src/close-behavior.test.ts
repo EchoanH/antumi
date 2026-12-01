@@ -180,6 +180,26 @@ describe('close behavior store', () => {
     expect(readConfirm()).toBe('<div>false|false</div>')
   })
 
+  it('defaults to ask before hydration and preserves an explicitly saved preference', async () => {
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { createElement } = await import('react')
+    bridge.getCloseBehavior.mockResolvedValueOnce({ supported: true, behavior: 'tray' })
+    const mod = await loadModule()
+    function readState() {
+      function Probe() {
+        return createElement('div', null, `${mod.useCloseBehaviorSupported()}|${mod.useCloseBehavior()}`)
+      }
+      return renderToStaticMarkup(createElement(Probe))
+    }
+
+    expect(DEFAULT_CLOSE_BEHAVIOR).toBe('ask')
+    expect(readState()).toBe('<div>false|ask</div>')
+
+    mod.startCloseBehavior()
+    await flushMicrotasks()
+    expect(readState()).toBe('<div>true|tray</div>')
+  })
+
   it('degrades cleanly when unsupported', async () => {
     const { renderToStaticMarkup } = await import('react-dom/server')
     const { createElement } = await import('react')

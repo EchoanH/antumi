@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { supportsSystemTray, type CloseBehavior, type CloseConfirmResponse } from '../shared/close-behavior'
+import { DEFAULT_CLOSE_BEHAVIOR, supportsSystemTray, type CloseBehavior, type CloseConfirmResponse } from '../shared/close-behavior'
 import { trayIconPath, trayMenuTemplate, WindowCloseController } from './system-tray'
 
 describe('tray icons', () => {
@@ -35,7 +35,7 @@ describe('tray menu', () => {
   })
 })
 
-function setup(behavior: CloseBehavior = 'ask') {
+function setup(behavior: CloseBehavior = DEFAULT_CLOSE_BEHAVIOR) {
   const actions = {
     getBehavior: vi.fn(() => behavior),
     setBehavior: vi.fn(async (_behavior: CloseBehavior) => {}),
@@ -48,6 +48,16 @@ function setup(behavior: CloseBehavior = 'ask') {
 }
 
 describe('window closing', () => {
+  it('defaults to asking before hiding or quitting', async () => {
+    expect(DEFAULT_CLOSE_BEHAVIOR).toBe('ask')
+    const { actions, controller, event } = setup()
+    await controller.handleClose(event)
+    expect(event.preventDefault).toHaveBeenCalledOnce()
+    expect(actions.revealWindow).toHaveBeenCalledOnce()
+    expect(actions.requestRendererConfirm).toHaveBeenCalledOnce()
+    expect(actions.hideWindow).not.toHaveBeenCalled()
+    expect(actions.quitApp).not.toHaveBeenCalled()
+  })
   it.each(['tray', 'quit'] as const)('performs %s without asking', async (behavior) => {
     const { actions, controller, event } = setup(behavior)
     await controller.handleClose(event)

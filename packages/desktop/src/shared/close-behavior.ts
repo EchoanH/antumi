@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 export const CloseBehavior = z.enum(['tray', 'quit', 'ask'])
 export type CloseBehavior = z.infer<typeof CloseBehavior>
-export const DEFAULT_CLOSE_BEHAVIOR: CloseBehavior = 'tray'
+export const DEFAULT_CLOSE_BEHAVIOR: CloseBehavior = 'ask'
 export const CloseBehaviorState = z.object({ supported: z.boolean(), behavior: CloseBehavior })
 export type CloseBehaviorState = z.infer<typeof CloseBehaviorState>
 export const CloseConfirmAction = z.enum(['tray', 'quit', 'cancel'])
