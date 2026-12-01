@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ModelProviderId } from './model-provider-id'
 import { AgentProfile } from './agent-profile'
 import { AgentKind } from './agent'
 import { agentDescriptor } from './agents'
@@ -12,6 +13,7 @@ export const SquadMember = z.object({
   id: z.string().uuid(),
   name: z.string().trim().min(1).max(60),
   agent: AgentKind,
+  modelProvider: ModelProviderId.nullable().optional(),
   model: z.string().trim().min(1).max(200).nullable().default(null),
   effort: z.string().trim().min(1).max(200).nullable().default(null),
   role: z.string().trim().max(2000).default(''),
@@ -41,6 +43,30 @@ export const Squad = SquadFields.safeExtend({
 })
 export type Squad = z.infer<typeof Squad>
 
+export function agentSupportsReadOnly(agent: AgentKind): boolean {
+  return agentDescriptor(agent).capabilities.readOnly !== false
+}
+
+export function agentSupportsPlan(agent: AgentKind, backend?: string | null): boolean {
+  const descriptor = agentDescriptor(agent)
+  const modes = backend && descriptor.backendModes?.[backend] ? descriptor.backendModes[backend] : Object.keys(descriptor.modes)
+  return modes.includes('plan')
+}
+
+export type SquadReadOnlyIssue = { memberId: string; memberName: string; agent: AgentKind; leader: boolean }
+
+export function squadReadOnlyIssues(squad: Pick<Squad, 'members' | 'leaderId'>): SquadReadOnlyIssue[] {
+  const issues: SquadReadOnlyIssue[] = []
+  for (const member of squad.members) {
+    const leader = member.id === squad.leaderId
+    if ((!leader && member.capability !== 'readOnly') || agentSupportsReadOnly(member.agent)) continue
+    const issue = { memberId: member.id, memberName: member.name, agent: member.agent, leader }
+    if (leader) issues.unshift(issue)
+    else issues.push(issue)
+  }
+  return issues
+}
+
 export const SquadWork = z.object({
   id: z.string().uuid(),
   memberId: z.string().uuid(),
@@ -66,6 +92,7 @@ export const SquadRun = z.object({
   permissionMode: ChatPermissionMode,
   allowBypass: z.boolean(),
   summary: z.string().nullable(),
+  openingPending: z.object({ setup: z.boolean(), worktrees: z.array(z.string()).optional(), handoffPath: z.string().nullable().optional() }).nullable().optional(),
   delivery: z.object({ id: z.string(), workIds: z.array(z.string().uuid()), text: z.string() }).nullable().default(null),
   works: z.array(SquadWork),
   createdAt: z.number(),
@@ -81,9 +108,9 @@ export function squadModes(squad: Pick<Squad, 'members'>, allowBypass = false): 
     && squad.members.filter((member) => member.capability === 'develop').every((member) => agentDescriptor(member.agent).startModes.includes(mode) || (mode === 'bypass' && agentDescriptor(member.agent).capabilities.bypass)))
 }
 
-export function checkSquadStart(task: { status: string; repos: readonly unknown[] }, dependencies: readonly { status: string }[], plan = false): string | null {
+export function checkSquadStart(task: { status: string; repos: readonly unknown[]; sourceInvestigationOnly?: boolean }, dependencies: readonly { status: string }[], plan = false): string | null {
   if (task.status !== 'pending' && !(plan && task.status === 'running')) return 'not-pending'
-  if (!task.repos.length) return 'missing-repo'
+  if (task.sourceInvestigationOnly || !task.repos.length) return 'missing-repo'
   return dependencies.some((dependency) => dependency.status !== 'done') ? 'dependencies-unfinished' : null
 }
 

@@ -1,5 +1,5 @@
 import { t } from './i18n'
-import { conversationAlert, conversationAsking, conversationCrashed, conversationWaiting, conversationWorking, isHelper } from '@antumi/protocol'
+import { conversationAlert, conversationAsking, conversationCrashed, conversationWaiting, conversationWorking, isHelper, plainTeamMentions } from '@antumi/protocol'
 import { isScheduleOpen, limitOf, PLAN_TOOLS, type AgentKind, type Conversation, type ConversationRequest, type Routine, type ScheduledRun, type SquadRun, type Task } from '@antumi/protocol'
 
 // What waits on the user: a task or a conversation.
@@ -12,7 +12,7 @@ export type AttentionTarget = ActionableTarget | { kind: 'routines' } | { kind: 
 export const targetKey = (target: AttentionTarget): string =>
   target.kind === 'routines' ? 'routines' : target.kind === 'usage' ? `usage:${target.agent}` : target.kind === 'inbox' ? `inbox:${target.key}` : target.kind === 'pullRequest' ? `pullRequest:${target.taskId}` : `${target.kind}:${target.id}`
 
-export type Notice = { title: string; body: string; target: AttentionTarget }
+export type Notice = { title: string; body: string; target: AttentionTarget; turnKey?: string }
 
 export type Snapshot = {
   tasks: Readonly<Record<string, Task>>
@@ -176,23 +176,41 @@ export function named(conversation: Conversation, tasks: Snapshot['tasks'], runs
   return task ? { title: task.title, target: { kind: 'task', id: task.id } } : { title: conversation.title, target: { kind: 'conversation', id: conversation.id } }
 }
 
-// What to tell the user about between two states: an agent now waiting on them, a turn over, or
-// an agent gone. Judged on the turn, not the task, so a task's chat is told of once. A routine's
-// conversation is told of through its run (routineNoticesBetween), not here. Without tellWaiting
-// an agent now waiting goes untold: the card of waiting requests shows it instead; without
-// tellFinished a turn over goes untold too: the island kept up always shows the reply.
+// Team delivery follows the task entering review. The request card can replace waiting notices,
+// and the island can replace notices for ordinary turn completions.
 export function noticesBetween(prev: Snapshot, next: Snapshot, tellWaiting = true, tellFinished = true): Notice[] {
   const notices: Notice[] = []
-  for (const conversation of Object.values(next.conversations)) {
-    const alert = conversationAlert(prev.conversations[conversation.id], conversation, (taskId) => Boolean(next.tasks[taskId]?.squadId))
-    if (!alert) continue
-    const { title, target } = named(conversation, next.tasks, next.squadRuns)
-    if (alert === 'crashed') {
-      notices.push({ title, body: t('attention.agentExitedUnexpectedlyCodeSendAMessageTo', { value1: conversation.lastExit?.code }), target })
-    } else if (alert === 'waiting') {
-      if (tellWaiting) notices.push({ title, body: t('attention.agentNeedsYourApprovalOrAnswer'), target })
-    } else if (tellFinished) {
-      notices.push({ title, body: alert === 'finishedAsking' ? t('attention.agentFinishedThisTurnAndHasAQuestion') : t('attention.agentFinishedThisTurn'), target })
+  const runs = Object.values(next.squadRuns ?? {})
+  if (prev.conversations !== next.conversations) {
+    for (const conversation of Object.values(next.conversations)) {
+      const before = prev.conversations[conversation.id]
+      const alert = conversationAlert(before, conversation, (taskId) => Boolean(next.tasks[taskId]?.squadId))
+      if (!alert) continue
+      const { title: rawTitle, target } = named(conversation, next.tasks, next.squadRuns)
+      const title = plainTeamMentions(rawTitle)
+      if (alert === 'crashed') {
+        notices.push({ title, body: t('attention.agentExitedUnexpectedlyCodeSendAMessageTo', { value1: conversation.lastExit?.code }), target })
+      } else if (alert === 'waiting') {
+        if (!tellWaiting) continue
+        const memberRun = conversation.squadRunId ? next.squadRuns?.[conversation.squadRunId] : undefined
+        const run = memberRun ?? (conversation.taskId ? runs.find((run) => run.taskId === conversation.taskId && run.leaderConversationId === conversation.id && run.state === 'running') : undefined)
+        notices.push(run
+          ? { title: run.squad.name, body: t('attention.teamMemberNeedsYourApprovalOrAnswer'), target: memberRun ? { kind: 'conversation', id: conversation.id } : target }
+          : { title, body: t('attention.agentNeedsYourApprovalOrAnswer'), target })
+      } else if (tellFinished) {
+        const turn = conversation.lastTurn
+        notices.push({
+          title, body: alert === 'finishedAsking' ? t('attention.agentFinishedThisTurnAndHasAQuestion') : t('attention.agentFinishedThisTurn'), target,
+          ...(turn ? { turnKey: `${conversation.id}:${turn.stageId}:${turn.id}` } : {})
+        })
+      }
+    }
+  }
+  if (prev.tasks !== next.tasks) {
+    for (const task of Object.values(next.tasks)) {
+      if (!task.squadId || task.status !== 'review' || prev.tasks[task.id]?.status !== 'running') continue
+      const run = runs.find((run) => run.taskId === task.id && run.leaderConversationId === task.conversationId && run.state === 'review')
+      if (run) notices.push({ title: run.squad.name, body: t('attention.teamDeliveredForReview'), target: { kind: 'task', id: task.id } })
     }
   }
   return notices

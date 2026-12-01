@@ -18,6 +18,12 @@ export function conversationReference(id: string, title: string): string {
   return `[${label}](${conversationReferenceUrl(id)})`
 }
 
+// Titles saved by older versions may end in a team mention whose URL was clipped to fit.
+export function plainTeamMentions(text: string): string {
+  return text.replace(/\[((?:\\.|[^\]\\\r\n])*)\]\(antumi:\/\/squad\/(?:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\)|[\da-f-]*$)/gi,
+    (_link, label: string) => label.replace(/\\([\\[\]<>*_])/g, '$1'))
+}
+
 export type ConversationReferencePart = { kind: 'text'; text: string } | { kind: 'conversation'; id: string; title: string }
 
 // User messages keep literal text; only this app-owned link shape becomes a reference.

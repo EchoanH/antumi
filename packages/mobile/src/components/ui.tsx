@@ -218,7 +218,7 @@ export function ListGroup({ children, title }: { children: ReactNode; title?: st
   )
 }
 
-export function ListRow({ leading, title, subtitle, subtitleTone, subtitleLines = 1, trailing, onPress, chevron = Boolean(onPress) }: {
+export function ListRow({ leading, title, subtitle, subtitleTone, subtitleLines = 1, trailing, onPress, onLongPress, chevron = Boolean(onPress) }: {
   leading?: ReactNode
   title: string
   subtitle?: string | null
@@ -226,6 +226,7 @@ export function ListRow({ leading, title, subtitle, subtitleTone, subtitleLines 
   subtitleLines?: number
   trailing?: ReactNode
   onPress?: () => void
+  onLongPress?: () => void
   chevron?: boolean
 }) {
   const theme = useTheme()
@@ -234,6 +235,7 @@ export function ListRow({ leading, title, subtitle, subtitleTone, subtitleLines 
     <Pressable
       accessibilityRole={onPress ? 'button' : undefined}
       disabled={!onPress}
+      onLongPress={onLongPress}
       onPress={onPress ? () => {
         tap()
         onPress()
@@ -315,7 +317,7 @@ function LinkBanner({ inset = false }: { inset?: boolean }) {
   const computer = useSession(computerOf)
   if (!computer || status === 'online' || status === 'idle') return null
   const connecting = status === 'connecting'
-  const text = connecting ? t('connecting') : status === 'revoked' ? t('revoked')
+  const text = connecting ? t('connecting') : status === 'revoked' ? t('revoked') : status === 'disconnected' ? t('disconnected')
     : computer.lastOnlineAt ? t('offlineSince', { when: ago(computer.lastOnlineAt) }) : t('offline')
   return (
     <View style={[styles.banner, inset && styles.bannerInset, { backgroundColor: status === 'revoked' ? theme.dangerSoft : theme.surface, borderColor: theme.border }]} accessibilityLiveRegion="polite">
@@ -328,7 +330,8 @@ function LinkBanner({ inset = false }: { inset?: boolean }) {
           <Text style={[type.caption, { color: theme.textMuted }]}>{t('offlineHint')}</Text>
           <Button label={t('retry')} onPress={() => void connect(computer.key)} style={styles.bannerButton} />
         </>
-      ) : status === 'revoked' ? <Button label={t('rescan')} onPress={() => push({ name: 'pair' })} style={styles.bannerButton} /> : null}
+      ) : status === 'disconnected' ? <Button label={t('reconnect')} onPress={() => void connect(computer.key)} style={styles.bannerButton} />
+        : status === 'revoked' ? <Button label={t('rescan')} onPress={() => push({ name: 'pair' })} style={styles.bannerButton} /> : null}
     </View>
   )
 }

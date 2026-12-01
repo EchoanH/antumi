@@ -120,11 +120,11 @@ export function useComposerFiles({ conversationId, cwd, input, setValue, addImag
     setPasting((count) => count + 1)
     void keepPastedText(conversationId, text).then((target) => {
       setPasting((count) => count - 1)
+      const view = input.current
+      if (!view) return
       if (target) return place([target], null)
       // Nothing pasted is lost: it goes in as the text it was.
       useCore.setState({ error: t('composerFiles.pasteKeptAsText') })
-      const view = input.current
-      if (!view) return
       const { from, to } = view.state.selection.main
       view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, userEvent: 'input.paste' })
     })
@@ -149,7 +149,7 @@ export function useComposerFiles({ conversationId, cwd, input, setValue, addImag
       if (path) targets.push(pathTarget(path, kind, cwd))
       else if (put) puts.push(put.then((answer) => {
         if ('path' in answer) return pathTarget(answer.path, kind, cwd)
-        useCore.setState({ error: answer.error })
+        if (input.current) useCore.setState({ error: answer.error })
         return null
       }))
     }
@@ -161,7 +161,7 @@ export function useComposerFiles({ conversationId, cwd, input, setValue, addImag
       void Promise.all(puts).then((answers) => {
         setPasting((count) => count - 1)
         const put = answers.filter((target): target is MentionTarget => target !== null)
-        if (put.length > 0) place(put, null)
+        if (input.current && put.length > 0) place(put, null)
       })
     }
     return true

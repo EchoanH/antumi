@@ -6,7 +6,7 @@ import {
 } from 'lucide-react-native'
 import {
   CONTEXT_COMPACTED, agentResultCallIds, browserToolKind, commandExitCode, deliveredResults, diffCounts, formatTokens, isCommandTool, isPlanApproval, isPreviewTool, isSubagent,
-  isTerminalRunTool, parseHandoffMessage, parseQuotes, subagentBrief, terminalToolKind, toolDisplayStatus, toolRunStatus, withoutBranchSwitchNote,
+  isTerminalRunTool, parseHandoffMessage, parseQuotes, subagentBrief, terminalToolKind, toolDisplayStatus, toolRunStatus, withoutBranchSwitchNote, withoutDelegationWritingNote,
   type AgentKind, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatPermissionMode, type Conversation
 } from '@antumi/protocol'
 import { readableNotice, turnText, usageLimitText, workedFor } from '../chat-text'
@@ -59,7 +59,7 @@ export function UserMessage({ item, agent }: { item: Extract<ChatItem, { kind: '
   const theme = useTheme()
   if (agentResultCallIds(item).length > 0) return <DelegationResults item={item} />
   const handoff = parseHandoffMessage(item.text)
-  const said = handoff ? handoff.note || t('handoffNoNote', { agent: agentName(agent) }) : withoutBranchSwitchNote(item.text)
+  const said = handoff ? handoff.note || t('handoffNoNote', { agent: agentName(agent) }) : withoutBranchSwitchNote(withoutDelegationWritingNote(item.text))
   const { quotes, body } = parseQuotes(said)
   const label = handoff ? t('handoff') : item.steer ? t('steer') : null
   return (
@@ -409,8 +409,12 @@ export function QuestionDock({ item, conversation }: { item: Question; conversat
     if (top !== undefined) body.current?.scrollTo({ y: top, animated: true })
   }
   const complete = item.questions.every((question) => (picked[question.id]?.length ?? 0) > 0)
+  // Asked in passing, a question with nothing to pick is answered by a message from the composer,
+  // so the dock only shows it in full.
+  const unpickable = item.questions.some((question) => question.options.length === 0)
   return (
     <View style={[styles.dock, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+      {item.async ? <Text style={[type.caption, { color: theme.textMuted }]}>{t(unpickable ? 'asyncQuestionReplyBelow' : 'asyncQuestion')}</Text> : null}
       <DockBody ref={body}>
       {item.questions.map((question) => (
         <View key={question.id} style={styles.question} onLayout={(event) => { tops.current[question.id] = event.nativeEvent.layout.y }}>
@@ -432,7 +436,7 @@ export function QuestionDock({ item, conversation }: { item: Question; conversat
         </View>
       ))}
       </DockBody>
-      {canOperate() ? (
+      {canOperate() && !(item.async && unpickable) ? (
         <Button label={t('submitAnswer')} kind="primary" busy={busy} disabled={!complete} wide onPress={() => {
           confirmTap()
           setBusy(true)
@@ -484,10 +488,10 @@ export function ChatNotice({ item, conversationId }: { item: Extract<ChatItem, {
         <Pressable disabled={retrying} onPress={() => {
           confirmTap()
           setRetrying(true)
-          void retryTurn(conversationId, item.stageId, item.id).finally(() => setRetrying(false))
+          void retryTurn(conversationId, item.stageId, item.id, retry.sync).finally(() => setRetrying(false))
         }} style={[styles.retry, { backgroundColor: theme.raised }]}>
           <RotateCcw size={14} color={theme.text} />
-          <Text style={[type.caption, styles.stepName, { color: theme.text }]}>{retry.stop ? (retrying ? t('stopping') : t('stopAndRetry')) : retrying ? t('reconnecting') : t('reconnectAndRetry')}</Text>
+          <Text style={[type.caption, styles.stepName, { color: theme.text }]}>{retry.sync ? t('syncDelivery') : retry.stop ? (retrying ? t('stopping') : t('stopAndRetry')) : retrying ? t('reconnecting') : t('reconnectAndRetry')}</Text>
         </Pressable>
       ) : null}
     </View>

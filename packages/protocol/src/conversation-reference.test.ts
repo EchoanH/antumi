@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { conversationReference, conversationReferenceId, conversationReferenceParts, conversationReferenceUrl } from './conversation-reference'
+import { conversationReference, conversationReferenceId, conversationReferenceParts, conversationReferenceUrl, plainTeamMentions } from './conversation-reference'
 
 const id = 'aaaaaaaa-0000-4000-8000-000000000001'
 
@@ -31,5 +31,12 @@ describe('conversation references', () => {
     expect(conversationReferenceParts(conversationReference(id, '方案') + conversationReference(other, '方案'))).toEqual([
       { kind: 'conversation', id, title: '方案' }, { kind: 'conversation', id: other, title: '方案' }
     ])
+  })
+
+  it('removes team URLs from titles while keeping labels and surrounding text', () => {
+    const mention = conversationReference(id, '@开发 [值班]').replace('antumi://conversation/', 'antumi://squad/')
+    expect(plainTeamMentions(`请 ${mention} 检查通知`)).toBe('请 @开发 [值班] 检查通知')
+    expect(plainTeamMentions(mention.slice(0, -12))).toBe('@开发 [值班]')
+    expect(plainTeamMentions('[团队](https://example.com)')).toBe('[团队](https://example.com)')
   })
 })

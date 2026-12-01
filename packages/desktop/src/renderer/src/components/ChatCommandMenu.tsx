@@ -2,7 +2,7 @@ import { getLocale, t, tr } from '../i18n'
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type TextareaHTMLAttributes } from 'react'
 import type { EditorView } from '@codemirror/view'
 import { isolateHistory } from '@codemirror/commands'
-import { commandQuery, expandPrompt, matchCommands, typedAntumiCommand, type CommandEntry } from '../chat-commands'
+import { commandQuery, commandSelection, expandPrompt, matchCommands, typedAntumiCommand, type CommandEntry } from '../chat-commands'
 
 const ANTUMI_LABEL = () => t('ChatCommandMenu.myCommands')
 
@@ -46,16 +46,19 @@ function CommandOption({ entry, id, active, onHover, onPick }: {
 // then the agent's commands, then its skills. Enter runs the one picked (the user's own expands
 // into the input, an agent's command is sent, a skill waits in the input for what it is to do),
 // Tab only completes its name, Esc puts the list away until the text changes.
-export function useChatCommandMenu({ text, entries, agentLabel, input, sendCommand }: {
+export function useChatCommandMenu({ text, entries, agentLabel, input, sendCommand, completeOnly = false, loading = false }: {
   text: string
   entries: readonly CommandEntry[]
   agentLabel: string
   input: RefObject<EditorView | null>
   sendCommand: (text: string) => void
+  completeOnly?: boolean
+  loading?: boolean
 }): {
   menu: ReactNode
   inputProps: InputProps
   onKeyDown: (event: KeyboardEvent<HTMLElement>) => boolean
+  onPaste: (text: string) => void
   expand: (text: string) => string | null
 } {
   const listId = useId()
@@ -67,7 +70,7 @@ export function useChatCommandMenu({ text, entries, agentLabel, input, sendComma
     const agent = matches.flatMap((entry) => entry.source === 'agent' ? [entry] : [])
     return [...matches.filter((entry) => entry.source === 'antumi'), ...agent.filter((entry) => entry.kind !== 'skill'), ...agent.filter((entry) => entry.kind === 'skill')]
   }, [entries, query, getLocale()])
-  const open = query !== null && text !== closedAt && shown.length > 0
+  const open = query !== null && text !== closedAt && (shown.length > 0 || loading)
   const active = Math.min(highlight, shown.length - 1)
   useEffect(() => setHighlight(0), [query])
 
@@ -79,13 +82,12 @@ export function useChatCommandMenu({ text, entries, agentLabel, input, sendComma
     view.focus()
   }
   const pick = (entry: CommandEntry, complete: boolean) => {
-    if (complete || (entry.source === 'antumi' && entry.argumentHint) || (entry.source === 'agent' && entry.kind === 'skill')) {
-      replace(`/${entry.name} `)
-    } else if (entry.source === 'antumi') {
-      replace(expandPrompt(entry.command.prompt, ''))
+    const selected = commandSelection(entry, complete || (completeOnly && entry.source === 'agent'))
+    if (selected.send) {
+      setClosedAt(selected.text)
+      sendCommand(selected.text)
     } else {
-      setClosedAt(`/${entry.name}`)
-      sendCommand(`/${entry.name}`)
+      replace(selected.text)
     }
   }
 
@@ -94,7 +96,7 @@ export function useChatCommandMenu({ text, entries, agentLabel, input, sendComma
     const entry = shown[active]
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       const step = event.key === 'ArrowDown' ? 1 : -1
-      setHighlight((active + step + shown.length) % shown.length)
+      if (shown.length > 0) setHighlight((active + step + shown.length) % shown.length)
     } else if (event.key === 'Escape') {
       setClosedAt(text)
     } else if ((event.key === 'Enter' && !event.shiftKey) || (event.key === 'Tab' && !event.shiftKey)) {
@@ -104,6 +106,15 @@ export function useChatCommandMenu({ text, entries, agentLabel, input, sendComma
     }
     event.preventDefault()
     return true
+  }
+
+  const onPaste = (pasted: string) => {
+    const name = commandQuery(pasted)?.toLowerCase()
+    const view = input.current
+    if (!name || !view) return
+    const { from, to } = view.state.selection.main
+    // A pasted path can look like a partial command. Keep it literal until the user types again.
+    if (from === 0 && to === view.state.doc.length && !entries.some((entry) => entry.name.toLowerCase() === name)) setClosedAt(pasted)
   }
 
   // Before a message goes, the user's own command it names expands into the input instead.
@@ -139,7 +150,8 @@ export function useChatCommandMenu({ text, entries, agentLabel, input, sendComma
 
   const menu = open ? (
     <div className="menu menu-up chat-command-menu">
-      <ul id={listId} role="listbox" aria-label={t('ChatCommandMenu.slashCommands')} className="menu-list">
+      <ul id={listId} role="listbox" aria-label={t('ChatCommandMenu.slashCommands')} aria-busy={loading || undefined} className="menu-list">
+        {loading && <li role="presentation" className="menu-label">{t('ChatCommandMenu.loading')}</li>}
         {group('antumi', ANTUMI_LABEL(), (entry) => entry.source === 'antumi')}
         {group('command', t('ChatCommandMenu.commands', { agentLabel: agentLabel }), (entry) => entry.source === 'agent' && entry.kind !== 'skill')}
         {group('skill', t('ChatCommandMenu.skills'), (entry) => entry.source === 'agent' && entry.kind === 'skill')}
@@ -152,7 +164,7 @@ export function useChatCommandMenu({ text, entries, agentLabel, input, sendComma
     'aria-autocomplete': 'list',
     'aria-expanded': open,
     'aria-controls': open ? listId : undefined,
-    'aria-activedescendant': open ? optionId(active) : undefined
+    'aria-activedescendant': open && active >= 0 ? optionId(active) : undefined
   }
-  return { menu, inputProps, onKeyDown, expand }
+  return { menu, inputProps, onKeyDown, onPaste, expand }
 }

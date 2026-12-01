@@ -14,6 +14,7 @@ const TOOL_ID = /^[A-Za-z][\w-]*$/
 export const codeartsDialect: AcpDialect = {
   name: 'CodeArts',
   idPrefix: 'codearts',
+  literalSlashPrompt: true,
   modes: { ask: 'build', acceptEdits: CODEARTS_AGENTS.auto, plan: CODEARTS_AGENTS.plan, readOnly: CODEARTS_AGENTS.readOnly, bypass: CODEARTS_AGENTS.bypass },
   // An MCP tool is <server>_<tool>; Antumi knows its own as antumi.<tool>, as Codex and Cursor name
   // them. Its built-in tools are left to their kind; any other keeps its own name. A finished call

@@ -1,3 +1,4 @@
+import { t } from './i18n'
 import { attentionCount, noticesBetween, unseenConversations } from './attention'
 import { openConversationTarget, openUsageCard, selectTask, setInboxOpen, setInboxTab, setInspectorOpen, setRoutinesOpen, setTaskInspectorTab, useCore } from './core-store'
 import { prNoticesBetween } from './pr-notices'
@@ -18,6 +19,8 @@ import { activeInboxes } from './source-inboxes'
 export function startNotifications(): void {
   startRequestPopup()
   if (!canNotify()) return
+  const toldTurns = new Set<string>()
+  const toldFailures = new Set<string>()
   let prev = useCore.getState()
   let badge = -1
   useCore.subscribe((next) => {
@@ -29,8 +32,27 @@ export function startNotifications(): void {
       }
     }
     const away = usePreferences.getState().notifications && !document.hasFocus()
-    if (next.conversations !== prev.conversations && away) {
-      noticesBetween(prev, next, !popupOn(), !islandUp()).forEach(notify)
+    const failure = next.workFailure
+    if (failure && failure !== prev.workFailure && !toldFailures.has(failure.id)) {
+      toldFailures.add(failure.id)
+      if (toldFailures.size > 500) toldFailures.delete(toldFailures.values().next().value!)
+      if (away) {
+        const label = t(failure.kind === 'member' ? 'attention.teamMemberFailed' : 'attention.turnFailed')
+        const reason = failure.reason === 'model-unavailable' ? t('attention.modelUnavailable')
+          : failure.reason === 'credentials-invalid' ? t('attention.credentialsInvalid') : ''
+        notify({ title: 'Antumi', body: reason ? `${label} · ${reason}` : label,
+          target: { kind: 'conversation', id: failure.conversationId } })
+      }
+    }
+    if ((next.conversations !== prev.conversations || next.tasks !== prev.tasks) && away) {
+      for (const notice of noticesBetween(prev, next, !popupOn(), !islandUp())) {
+        if (notice.turnKey) {
+          if (toldTurns.has(notice.turnKey)) continue
+          toldTurns.add(notice.turnKey)
+          if (toldTurns.size > 500) toldTurns.delete(toldTurns.values().next().value!)
+        }
+        notify(notice)
+      }
     }
     if (next.schedules !== prev.schedules && away) {
       scheduleNoticesBetween(prev.schedules, next.schedules).forEach(notify)

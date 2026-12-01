@@ -32,7 +32,7 @@ CodeBuddy 另有 `dontAsk` 和 `fullAccess`，Antumi 不使用。命令只传 `-
 
 计划审批是 `ExitPlanMode` 的权限请求，计划正文取自它写的计划文件（请求里的 `codebuddy.ai/planFilePath`）。CodeBuddy 批准后会自己回到进入规划前的模式，却不通知客户端；Antumi 在批准的同时把模式切到「每次询问」，计划卡只提供这一执行模式。仅规划阶段可以保存或退回计划，不能批准执行。
 
-它没有只读工作模式，只读团队阶段会拒绝启动；群聊讨论使用规划。参考项目的明确文件修改请求由 Antumi 拒绝，命令的副作用仍由 CodeBuddy 自己的权限规则控制；这些模式不是操作系统沙箱。CodeBuddy 的提问工具只提供给声明了 ACP elicitation 的客户端，Antumi 尚未声明，所以它不会在聊天里提问。
+它没有只读工作模式，团队设置和启动会提前检查队长、只读成员是否支持只读模式，CodeBuddy 可担任开发测试成员；群聊讨论使用规划。参考项目的明确文件修改请求由 Antumi 拒绝，命令的副作用仍由 CodeBuddy 自己的权限规则控制；这些模式不是操作系统沙箱。CodeBuddy 的提问工具只提供给声明了 ACP elicitation 的客户端，Antumi 尚未声明，所以它不会在聊天里提问。
 
 会话绑定原工作目录，恢复使用 `session/load`，历史重放不会重复进入聊天。它不提供 ACP 分叉，分叉通过交接创建新会话。额外项目、参考项目和知识库目录通过 `--add-dir` 传入。
 
@@ -43,6 +43,10 @@ Antumi 的 MCP 和用户选择的 MCP 随会话传入，不改写 CodeBuddy 配�
 子 Agent 在主会话里运行，它的回复和调用都带 `_meta.codebuddy.ai/parentToolCallId`。dialect 的 `subagentOf` 据此把它们归到对应的 Task 卡片：卡片计数它的调用（同一调用会通知两次，只计一次）、显示它交回的结果，它的回复不进聊天；它请求的审批照常单独弹出，标题和参数取自它通知过的调用。
 
 可以接着聊在终端里用过的 CodeBuddy 会话：Antumi 读取 `~/.codebuddy/projects/<目录>/<会话>.jsonl`（随 `CODEBUDDY_CONFIG_DIR` 移动）。标题依次取 `/rename` 的自定义标题、AI 标题、话题，再退回第一条消息；系统代用户插入的消息（`isMeta`）不算提问，斜杠命令显示成输入的样子；图片从它的 `blobs/` 读取并按 SHA-256 校验，读不到的留一条提示。MCP 调用拆开 `DeferExecuteTool` 外壳，子 Agent 的记录在 `subagents/` 下，不单独列出。
+
+Agent 工作时可以插话：Antumi 用它 ACP 的 `session/steer` 把消息交给正在跑的这一轮，它在下一次请求模型前读到；回合刚结束（`idle`）或已换了一轮（`stale`）时消息排到回合结束后发送。不认识这个请求的旧版本回 `-32601`，那个进程之后只能排队或打断并发送。
+
+发过的消息可以在原处「编辑」后重发：Antumi 用 ACP 扩展 `_codebuddy.ai/session/rollback` 把会话截到那条消息之前（以 `session/prompt` 回应里的 `userMessageId` 指定），再发出改过的消息。它的文件回滚依赖桌面版沙箱的备份，命令行下不可用，所以只回退对话，文件保持原样。
 
 暂不注入 Antumi 技能库、不使用 Antumi 托管的模型服务商，也不支持额度查询。CodeBuddy 自己的 `models.json` 自定义模型照常生效；它的用户技能（`~/.codebuddy/skills`，随 `CODEBUDDY_CONFIG_DIR` 移动）会显示在 Antumi 的技能库旁边。
 

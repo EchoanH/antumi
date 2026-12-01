@@ -14,7 +14,7 @@ Open [**Settings → External agents**](antumi:settings/agents) to check install
 
 ### Projects and agents live in WSL (Windows)
 
-If you work inside WSL and your agents are installed only in the distro, run Antumi's backend there too: open **Settings → Backend location** (there only in the installed app on Windows), choose that distro under Run on, and Antumi restarts. From then on, choosing a project shows the distro's folders, and Antumi uses the git and agents inside it.
+If you work inside WSL and your agents are installed only in the distro, run Antumi's backend there too: open **Settings → Workspace → Runtime location** (there only in the installed app on Windows), choose that distro under Switch location, and Antumi restarts. From then on, choosing a project shows the distro's folders, and Antumi uses the git and agents inside it.
 
 - The distro must be WSL 2 and x64, with Node 24 or later as the default version of its login shell. When something is missing, the settings page says what and how to fix it, and this machine's backend is used for the time being.
 - Each place has its own tasks, conversations and settings, separate from the other's; switching back brings the earlier ones back.
@@ -36,11 +36,13 @@ Using Claude, Gemini or other subscription accounts through a proxy may break th
 
 ## Multiple accounts
 
-**Optional,** for Claude Code and Codex only.
+**Optional,** for Claude Code, Codex, Antigravity and CodeBuddy.
 
 ![Settings → Accounts: switching when an account runs out, and adding one](assets/guide/accounts.en.png)
 
-In [**Settings → Accounts**](antumi:settings/accounts), click **Add Claude Code account** (or Codex), then **Add and sign in**, finish in the terminal below and click **Make active**. When an account runs out, the conversation moves on to the next one by default.
+In [**Settings → Accounts**](antumi:settings/accounts), click **Add Claude Code account** (or Codex or Antigravity), then **Add and sign in**, finish in the terminal below and click **Make active**. When an account runs out, the conversation moves on to the next one by default.
+
+Antigravity authorizes your Google account in the browser, with progress in the terminal. Quota is shown separately for each account; a turn is not automatically retried when the server reports a limit as ordinary reply text.
 
 ## Task sources
 
@@ -167,6 +169,10 @@ Look up these features when the relevant situation comes up.
 ![The agent menu at the bottom left of the input box](assets/guide/handoff.en.png)
 
 Out of quota, or want another agent to carry on? Click the agent's name at the bottom left of the input box, pick another, add a note and click **Hand off**. The new agent gets the chat history and keeps working in the same folder.
+
+### Add a project to a conversation
+
+If you started chatting without a project, wait until the current turn ends, then choose **Add project…** above the message input and confirm the folder. The chat keeps its history and the next turn runs in the project folder. Existing files stay in the original folder, whose path appears in the confirmation.
 
 ### Cross-conversation references
 

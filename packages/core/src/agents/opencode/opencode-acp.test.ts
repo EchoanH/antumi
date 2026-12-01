@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { antumiToolName, ChatItem } from '@antumi/protocol'
+import { antumiToolName, ChatItem, CONTEXT_COMPACTED } from '@antumi/protocol'
 import type { ChatStageOptions } from '../../chat-driver'
 import { OpenCodeAcp } from './opencode-acp'
 import { parseChatRecord } from '../../chat-log'
@@ -36,10 +36,9 @@ const due = (driver: OpenCodeAcp) => {
 const update = (driver: OpenCodeAcp, content: unknown) => receive(driver, { method: 'session/update', params: { sessionId: 'ses_1', update: content } })
 const items = <K extends ChatItem['kind']>(driver: OpenCodeAcp, kind: K) => driver.items.list().filter((item): item is Extract<ChatItem, { kind: K }> => item.kind === kind)
 
-function opened(options: ChatStageOptions = OPTIONS): OpenCodeAcp {
-  const driver = new OpenCodeAcp('stage', options)
+function opened(options: ChatStageOptions = OPTIONS, initialized: unknown = INITIALIZED, driver = new OpenCodeAcp('stage', options)): OpenCodeAcp {
   due(driver)
-  receive(driver, { id: 'opencode-init', result: INITIALIZED })
+  receive(driver, { id: 'opencode-init', result: initialized })
   expect(due(driver).map((frame) => frame.method)).toEqual(['authenticate'])
   receive(driver, { id: 'opencode-auth', result: {} })
   const [session] = due(driver)
@@ -128,6 +127,49 @@ describe('OpenCode over ACP', () => {
     expect(driver.providerSessionId()).toBe('ses_1')
   })
 
+  const compaction = (status: string, messageId: string, extra: object = {}) => ({ sessionUpdate: 'session_info_update', _meta: { 'opencode/compaction': { status, messageId, reason: 'manual', ...extra } } })
+
+  it('shows a compaction going on, then a divider once, and a failure the user did not cause', () => {
+    const driver = opened()
+    driver.apply({ dir: 'out', at: 3, frame: driver.send('/compact').logged })
+    update(driver, compaction('started', 'msg_1'))
+    expect(items(driver, 'state').at(-1)).toMatchObject({ activity: '正在压缩上下文' })
+    update(driver, compaction('completed', 'msg_1'))
+    update(driver, compaction('completed', 'msg_1'))
+    expect(items(driver, 'state').at(-1)).toMatchObject({ activity: null })
+    expect(items(driver, 'notice')).toEqual([expect.objectContaining({ id: 'compact:msg_1', level: 'info', text: CONTEXT_COMPACTED })])
+
+    update(driver, compaction('started', 'msg_2'))
+    update(driver, compaction('failed', 'msg_2', { error: { type: 'aborted', message: 'The operation was aborted.' } }))
+    update(driver, compaction('started', 'msg_3'))
+    update(driver, compaction('failed', 'msg_3', { error: { type: 'compaction.interrupted', message: 'interrupted' } }))
+    expect(items(driver, 'notice')).toHaveLength(1)
+    expect(items(driver, 'state').at(-1)).toMatchObject({ activity: null })
+    update(driver, compaction('started', 'msg_4'))
+    update(driver, compaction('failed', 'msg_4', { error: { type: 'provider', message: 'context window exceeded' } }))
+    expect(items(driver, 'notice').at(-1)).toMatchObject({ level: 'warning', text: expect.stringContaining('context window exceeded') })
+
+    // Whatever else is going on, the turn's end clears it.
+    update(driver, compaction('started', 'msg_5'))
+    receive(driver, { id: 'opencode-prompt-1', result: { stopReason: 'cancelled' } })
+    expect(items(driver, 'state').at(-1)).toMatchObject({ activity: null })
+  })
+
+  it('leaves the compactions a loaded session replays out of the chat and its log', () => {
+    const driver = new OpenCodeAcp('stage', { ...OPTIONS, resume: 'ses_1' })
+    due(driver)
+    receive(driver, { id: 'opencode-init', result: INITIALIZED })
+    due(driver)
+    receive(driver, { id: 'opencode-auth', result: {} })
+    due(driver)
+    const replayed = { method: 'session/update', params: { sessionId: 'ses_1', update: compaction('completed', 'msg_old') } }
+    expect(driver.logged(replayed)).toBeNull()
+    receive(driver, replayed)
+    receive(driver, { id: 'opencode-session', result: { configOptions: config() } })
+    expect(items(driver, 'notice')).toEqual([])
+    expect(driver.logged(replayed)).toEqual(replayed)
+  })
+
   // Recorded from OpenCode 2.1.1 (fixtures/opencode-recordings.md).
   const replay = (file: string, options: ChatStageOptions) => {
     const records = readFileSync(new URL(`./fixtures/${file}`, import.meta.url), 'utf8').trim().split('\n').map(parseChatRecord)
@@ -155,4 +197,63 @@ describe('OpenCode over ACP', () => {
     expect(driver.providerSessionId()).toBe('ses_0001')
     expect(items(driver, 'turn').at(-1)).toMatchObject({ state: 'completed', usage: { input: expect.any(Number), output: expect.any(Number) } })
   })
+  it('takes no message into a running turn before 2.3, and steers it with _session/steering once initialize offers it', () => {
+    const old = opened()
+    old.apply({ dir: 'out', at: 3, frame: old.send('work').logged })
+    expect(old.canSteer()).toBe(false)
+    expect(() => old.steer('more')).toThrow()
+
+    const driver = opened(OPTIONS, { ...INITIALIZED, agentInfo: { name: 'OpenCode', version: '2.3.0' }, _meta: { steering: { supported: true } } })
+    driver.apply({ dir: 'out', at: 3, frame: driver.send('work').logged })
+    expect(driver.canSteer()).toBe(true)
+    const steer = Request.parse(driver.steer('skip the docs').logged)
+    expect(steer).toMatchObject({ method: '_session/steering', params: { sessionId: 'ses_1', prompt: [{ type: 'text', text: 'skip the docs' }], _meta: { steering: { idleBehavior: 'promptRequired' } } } })
+    driver.apply({ dir: 'out', at: 4, frame: steer, ref: 'docs' })
+    receive(driver, { id: steer.id, result: { outcome: 'injected' } })
+    expect(items(driver, 'user').at(-1)).toMatchObject({ id: 'u:docs', text: 'skip the docs', steer: true })
+
+    const late = Request.parse(driver.steer('and lint').logged)
+    driver.apply({ dir: 'out', at: 5, frame: late, ref: 'lint' })
+    receive(driver, { id: late.id, result: { outcome: 'promptRequired', reason: 'noRunningTurn' } })
+    expect(items(driver, 'state').at(-1)?.queue).toMatchObject([{ ref: 'lint', text: 'and lint' }])
+  })
+
+  it('places each message between the replies around it, by the ids its chunks carry, the same when rebuilt from its log', () => {
+    const records: Parameters<OpenCodeAcp['apply']>[0][] = []
+    const logged = new OpenCodeAcp('stage', OPTIONS)
+    const applied = logged.apply.bind(logged)
+    logged.apply = (record) => { records.push(record); applied(record) }
+    const driver = opened(OPTIONS, { ...INITIALIZED, agentInfo: { name: 'OpenCode', version: '2.3.0' }, _meta: { steering: { supported: true } } }, logged)
+    const apply = (record: Parameters<OpenCodeAcp['apply']>[0]) => driver.apply(record)
+    const chunk = (sessionUpdate: string, messageId: string) => apply({ dir: 'in', at: 2, frame: { method: 'session/update', params: { sessionId: 'ses_1', update: { sessionUpdate, messageId, content: { type: 'text', text: 'x' } } } } })
+    const turn = (ref: string, text: string) => apply({ dir: 'out', at: 3, frame: driver.send(text).logged, ref })
+    const done = (n: number) => apply({ dir: 'in', at: 4, frame: { id: `opencode-prompt-${n}`, result: { stopReason: 'end_turn' } } })
+
+    turn('a', 'first')
+    chunk('agent_thought_chunk', 'msg_02:reasoning:0')
+    chunk('agent_message_chunk', 'msg_02')
+    done(1)
+    // Stopped before any reply, then sent again under its ref: it keeps where it first went.
+    turn('b', 'second')
+    apply({ dir: 'in', at: 4, frame: { id: 'opencode-prompt-2', result: { stopReason: 'cancelled' } } })
+    apply({ dir: 'out', at: 3, frame: driver.send('second').logged, ref: 'b' })
+    chunk('agent_message_chunk', 'msg_05')
+    // Taken into the turn while its reply is still going: placed after that reply, not before it.
+    const steer = Request.parse(driver.steer('also this').logged)
+    apply({ dir: 'out', at: 4, frame: steer, ref: 'c' })
+    apply({ dir: 'in', at: 4, frame: { id: steer.id, result: { outcome: 'injected' } } })
+    chunk('agent_message_chunk', 'msg_05')
+    chunk('agent_message_chunk', 'msg_07')
+    done(3)
+
+    expect(driver.rewindTarget('a')).toEqual({ text: 'first', after: null, reply: 'msg_02' })
+    expect(driver.rewindTarget('b')).toEqual({ text: 'second', after: 'msg_02', reply: 'msg_05' })
+    expect(driver.rewindTarget('c')).toEqual({ text: 'also this', after: 'msg_05', reply: 'msg_07' })
+    expect(driver.rewindTarget('nope')).toBeNull()
+
+    const rebuilt = new OpenCodeAcp('stage', OPTIONS)
+    for (const record of records) rebuilt.apply(record)
+    expect(['a', 'b', 'c'].map((ref) => rebuilt.rewindTarget(ref))).toEqual(['a', 'b', 'c'].map((ref) => driver.rewindTarget(ref)))
+  })
 })
+

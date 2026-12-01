@@ -67,6 +67,7 @@ type Session = {
   socket: WebSocket
   link: MobileLink | null
   deviceId: string | null
+  access: MobileAccess | null
   core: WebSocket | null
   pending: Set<number | string>
   close(reason: Extract<MobileControl, { type: 'closing' }>['reason']): void
@@ -124,6 +125,7 @@ export class Gateway {
       if (!session.deviceId) continue
       const device = [...this.devices.values()].find((each) => each.id === session.deviceId)
       if (!device) session.close('revoked')
+      else if (device.access !== session.access) session.close('replaced')
     }
   }
 
@@ -203,6 +205,7 @@ export class Gateway {
       socket,
       link: null,
       deviceId: null,
+      access: null,
       core: null,
       pending: new Set(),
       close: (reason) => {
@@ -330,6 +333,7 @@ export class Gateway {
       return
     }
     session.deviceId = device.id
+    session.access = device.access
     await this.bridge(session, link, device, early)
   }
 

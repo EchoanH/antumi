@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { t } from '../i18n'
 import { openOverview, openSearch, setNewTaskOpen, useOverview } from '../core-store'
 import { useShortcutLabel } from '../keyboard-shortcuts'
+import { useCompactToolbar } from '../toolbar-layout'
 import { ContextMenu, MenuItem, type MenuPoint } from './ContextMenu'
 import { newConversation } from './ConversationActions'
 import { AgentIcon, BoardIcon, ChatIcon, PlusIcon, SearchIcon } from './icons'
@@ -12,8 +13,9 @@ import './window-frame.css'
 // card below it: the search, who is at work or waiting, new chats and tasks, and the dock's panels.
 // After the workspace and before the brand: where drag regions overlap, the later one wins.
 export function TitleBar() {
+  const bar = useCompactToolbar()
   return (
-    <header className="title-bar">
+    <header ref={bar} className="title-bar">
       <SearchField />
       <div className="title-bar-end">
         <Activity />

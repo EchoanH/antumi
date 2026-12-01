@@ -33,6 +33,8 @@ export type MobileConnectOptions = {
   // How long a pairing waits for the user's answer on the computer.
   confirmTimeoutMs?: number
   WebSocketImpl?: typeof WebSocket
+  signal?: AbortSignal
+  schedule?: (callback: () => void, delayMs: number) => () => void
 }
 
 export class MobileConnectError extends Error {
@@ -44,7 +46,16 @@ export class MobileConnectError extends Error {
 
 type Incoming = { next(timeoutMs: number): Promise<Uint8Array | string> }
 
-function queue(socket: WebSocket, closed: Promise<void>): Incoming & { push(data: Uint8Array | string): void } {
+function defaultSchedule(callback: () => void, delay: number): () => void {
+  const timer = setTimeout(callback, delay)
+  return () => clearTimeout(timer)
+}
+
+function cancelled(): MobileConnectError {
+  return new MobileConnectError('connection cancelled', 'unreachable')
+}
+
+function queue(closed: Promise<void>, schedule: typeof defaultSchedule): Incoming & { push(data: Uint8Array | string): void } {
   const waiting: ((value: Uint8Array | string | Error) => void)[] = []
   const held: (Uint8Array | string)[] = []
   let ended = false
@@ -63,13 +74,12 @@ function queue(socket: WebSocket, closed: Promise<void>): Incoming & { push(data
       if (ready !== undefined) return Promise.resolve(ready)
       if (ended) return Promise.reject(new MobileConnectError('connection closed', 'unreachable'))
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
+        const cancel = schedule(() => {
           waiting.splice(waiting.indexOf(settle), 1)
-          socket.close()
           reject(new MobileConnectError('no answer in time', 'timeout'))
         }, timeoutMs)
         const settle = (value: Uint8Array | string | Error) => {
-          clearTimeout(timer)
+          cancel()
           if (value instanceof Error) reject(value)
           else resolve(value)
         }
@@ -133,45 +143,65 @@ type Opened = { url: string; socket: WebSocket }
 function firstOpen(urls: readonly string[], options: MobileConnectOptions): Promise<Opened | null> {
   const Impl = options.WebSocketImpl ?? WebSocket
   const timeout = options.connectTimeoutMs ?? 5000
+  const schedule = options.schedule ?? defaultSchedule
   return new Promise((resolve) => {
     const trying = new Set<WebSocket>()
-    const timers = new Set<ReturnType<typeof setTimeout>>()
+    let nextAddress: (() => void) | undefined
+    const timers = new Map<WebSocket, () => void>()
     let next = 0
     let done = false
     const finish = (winner: Opened | null) => {
       done = true
-      timers.forEach(clearTimeout)
+      options.signal?.removeEventListener('abort', abort)
+      nextAddress?.()
+      timers.forEach((cancel) => cancel())
       for (const socket of trying) {
         if (socket === winner?.socket) continue
-        socket.onopen = socket.onclose = socket.onerror = null
-        socket.close()
+        abandon(socket)
       }
       resolve(winner)
     }
+    const abort = () => finish(null)
+    const abandon = (socket: WebSocket) => {
+      socket.onclose = socket.onerror = null
+      // RN may report a late open after close while CONNECTING.
+      socket.onopen = () => socket.close()
+      socket.close()
+    }
     const start = () => {
       if (done) return
+      nextAddress?.()
       const url = urls[next++]
       if (url === undefined) {
         if (trying.size === 0) finish(null)
         return
       }
-      const socket = new Impl(url)
+      let socket: WebSocket
+      try {
+        socket = new Impl(url)
+      } catch {
+        start()
+        return
+      }
       socket.binaryType = 'arraybuffer'
       trying.add(socket)
-      const giveUp = setTimeout(() => socket.close(), timeout)
-      timers.add(giveUp)
+      const failed = () => {
+        timers.get(socket)?.()
+        timers.delete(socket)
+        trying.delete(socket)
+        abandon(socket)
+        // An address that fails gives its turn to the next at once.
+        start()
+      }
+      timers.set(socket, schedule(failed, timeout))
       socket.onopen = () => {
         if (!done) finish({ url, socket })
       }
-      socket.onerror = () => socket.close()
-      socket.onclose = () => {
-        clearTimeout(giveUp)
-        trying.delete(socket)
-        // One that fails gives its turn to the next at once.
-        start()
-      }
-      timers.add(setTimeout(start, HEAD_START_MS))
+      socket.onerror = socket.onclose = failed
+      nextAddress = schedule(start, HEAD_START_MS)
     }
+    if (options.signal?.aborted) return abort()
+    options.signal?.addEventListener('abort', abort, { once: true })
     start()
   })
 }
@@ -179,16 +209,21 @@ function firstOpen(urls: readonly string[], options: MobileConnectOptions): Prom
 async function secure({ url, socket }: Opened, options: MobileConnectOptions): Promise<MobileConnection> {
   let markClosed: () => void = () => {}
   const closed = new Promise<void>((resolve) => (markClosed = resolve))
-  const incoming = queue(socket, closed)
+  const incoming = queue(closed, options.schedule ?? defaultSchedule)
   let link: MobileLink | null = null
   let afterWelcome: ((text: string) => void) | null = null
+  const close = () => {
+    socket.onmessage = null
+    markClosed()
+    socket.close()
+  }
   socket.onclose = () => markClosed()
-  socket.onerror = () => socket.close()
+  socket.onerror = close
   socket.onmessage = (event: MessageEvent) => {
     const data: unknown = event.data
     const message = typeof data === 'string' ? data : data instanceof ArrayBuffer ? new Uint8Array(data) : null
     if (message === null) {
-      socket.close()
+      close()
       return
     }
     if (!afterWelcome || !link) {
@@ -200,7 +235,7 @@ async function secure({ url, socket }: Opened, options: MobileConnectOptions): P
       text = link.receive(binary(message))
     } catch {
       // Out of order, forged or too big: the link cannot go on.
-      socket.close()
+      close()
       return
     }
     // A listener's own error is not the link's.
@@ -215,6 +250,8 @@ async function secure({ url, socket }: Opened, options: MobileConnectOptions): P
   const timeout = options.connectTimeoutMs ?? 5000
 
   try {
+    if (options.signal?.aborted) throw cancelled()
+    options.signal?.addEventListener('abort', close, { once: true })
     // Gone again while the others were being closed.
     if (socket.readyState !== OPEN) throw new MobileConnectError(`cannot reach ${url}`, 'unreachable')
     const opening: MobileOpening = { antumi: 'mobile', v: MOBILE_PROTOCOL_VERSION, mode: options.mode, ...(options.pairing ? { pairing: options.pairing.id } : {}) }
@@ -267,12 +304,16 @@ async function secure({ url, socket }: Opened, options: MobileConnectOptions): P
       client.failAll(new Error('connection closed'))
       return reason
     })
-    return { ...client, welcome, url, close: () => socket.close(), closed: ended }
+    if (options.signal?.aborted) throw cancelled()
+    return { ...client, welcome, url, close, closed: ended }
   } catch (error) {
-    socket.close()
+    close()
+    if (options.signal?.aborted) throw cancelled()
     if (error instanceof MobileConnectError) throw error
     if (error instanceof NoiseError) throw new MobileConnectError(error.message, 'protocol')
     throw error
+  } finally {
+    options.signal?.removeEventListener('abort', close)
   }
 }
 
@@ -283,6 +324,10 @@ export async function connectMobile(options: MobileConnectOptions): Promise<Mobi
   let last: unknown = new MobileConnectError('no address to try', 'unreachable')
   while (left.length > 0) {
     const opened = await firstOpen(left, options)
+    if (options.signal?.aborted) {
+      opened?.socket.close()
+      throw cancelled()
+    }
     if (!opened) {
       last = new MobileConnectError(`cannot reach ${left.join(', ')}`, 'unreachable')
       break
@@ -292,7 +337,7 @@ export async function connectMobile(options: MobileConnectOptions): Promise<Mobi
       return await secure(opened, options)
     } catch (error) {
       last = error
-      if (error instanceof MobileConnectError && (error.reason === 'rejected' || error.reason === 'wrong-computer')) throw error
+      if (options.signal?.aborted || error instanceof MobileConnectError && (error.reason === 'rejected' || error.reason === 'wrong-computer')) throw error
     }
   }
   throw last

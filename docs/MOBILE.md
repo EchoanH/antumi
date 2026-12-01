@@ -4,9 +4,47 @@
 
 手机端是 Antumi 的又一个客户端，用来离开电脑时跟进会话：看 Agent 在做什么、回答它的确认和提问、发一句话让它继续、必要时打断它。写代码、看 diff、管理 Git 和设置仍在电脑上做。
 
-目前只有 Android 版，不上应用商店，在 GitHub Releases 提供 APK 下载；iOS 见「分发」。
+目前有 Android 版和鸿蒙原生版，都不上应用商店，在 GitHub Releases 提供安装包：Android 版是 APK，鸿蒙版是未签名的 HAP，要用自己的华为账号签名后安装（见「鸿蒙原生版」）；iOS 见「分发」。
 
-不需要服务器：手机和电脑在同一个局域网，或者都连着用户自己的 Tailscale / ZeroTier 时可用；有自己的服务器时也可以经它转发（见「经自己服务器上的 Antumi 中转」和「经自己的服务器中转」）。App 关着时的提醒走 ntfy 这类推送地址（见「通知」）。不装这类工具、在外面直接连回电脑，不在范围内。
+不需要服务器：手机和电脑在同一个局域网，或者都连着用户自己的 Tailscale / ZeroTier 时可用；有自己的服务器时也可以经它转发（见「经自己服务器上的 Antumi 中转」和「经自己的服务器中转」）。Android 开着「后台连接」时，不装推送工具也能收到本地会话通知。App 关着时的提醒经手机上的 UnifiedPush 应用（如 ntfy）推给 App，或者发到一个 ntfy 这类推送地址（见「通知」）。不装这类工具、在外面直接连回电脑，不在范围内。
+
+## 个人微信远程
+
+在桌面端「设置 → 手机 → 连接方式 → 微信远程」，用个人微信扫码，按提示填写验证码，选择一个普通对话并确认授权。每个 core 支持一个账号。配对后，可以在「微信可用对话」授权至多 12 个普通对话，微信一次操作其中一个。此入口独立于 Antumi Mobile 的设备配对，使用期间保持 core 在线。
+
+### 在微信里操作
+
+打开微信机器人私聊，发送 `/status` 开始。微信发起的轮次会回传最终文本，桌面发起的轮次按通知设置发送结束、失败和待确认提醒。
+
+| 发送 | 操作 |
+| --- | --- |
+| 一条普通文字消息 | 发给绑定的对话 |
+| `/status` | 查看当前动作和待确认请求，也可用来恢复收发 |
+| `/sessions` | 列出桌面授权的对话及切换命令 |
+| `/use <编号>` | 切换到指定的授权对话 |
+| `/resume` | 恢复当前已停止的对话。首次启动或需要全部放行的会话从桌面操作 |
+| `/stop` | 打断正在运行的轮次 |
+| `/help` | 查看用法 |
+
+### 设置微信通知
+
+在「微信远程 → 微信通知」选择是否接收桌面轮次结束、桌面轮次失败、等待审批或回答的主动提醒。三个开关默认开启。关闭待确认提醒后，发送 `/status` 仍可查看最新的待确认请求。
+
+`/status` 概括当前动作，例如正在运行测试、修改文件或等待确认。运行进度使用操作类别，命令参数和工具输出留在桌面。微信发起的轮次会在微信中收到最终答复或运行结果。
+
+### 处理审批
+
+机器人会为支持的单次文件操作（包括 Claude Code 的已存在文件操作和 Codex 修改单个已有文件）发送操作摘要、文件路径和审批码。复制提醒里的 `/approve <码>` 或 `/deny <码>`，只发送命令和实际审批码。审批码仅可用一次，发起后 5 分钟内有效。需要看完整改动或处理其他审批时，打开桌面上的绑定对话。审批码过期后，也可以直接在该对话处理仍待确认的请求。
+
+### 回答 Agent 提问
+
+在微信中看到单道选择题时，按照通知发送 `/answer <码> <选项编号>`。多选题用英文逗号分隔编号，例如 `/answer <码> 1,3`。回答码发起后 5 分钟内有效。多道问题、自由文本及无法安全展示的提问在桌面处理。
+
+### 断线和换绑
+
+设置页显示「等待微信消息」时，在机器人私聊里再发送一次 `/status`。待发结果最多保留 10 分钟。切换会清除上一个对话的待发内容、审批码和回答码，并保留桌面授予的对话权限。可在「微信可用对话」撤销授权。重启后旧审批码和回答码会失效。关闭功能可保留配对，解除配对会清除本地凭据。
+
+core 按[腾讯 iLink 协议](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol.md)核对扫码账号及私聊发送者，使用独立的传输子进程。回复依赖 iLink 提供的会话上下文。发送结果无法确认时，Antumi 不自动重发。
 
 ## 信任模型
 
@@ -24,10 +62,10 @@
 | 会话列表（等你、在跑、最近）、读聊天记录、加载更早的消息 | 终端、文件编辑、Git |
 | 回答请求（全部选项）、回答问答卡 | 内置浏览器 |
 | 发文字和图片、打断本轮、继续已停的会话；把聊天里的图片存到相册 | 设置、账号、服务商、MCP、插件、来源凭据 |
-| 改权限模式、模型和推理强度 | 删除会话、添加任意项目路径 |
+| 改权限模式、模型和推理强度；归档、删除独立会话 | 添加任意项目路径 |
 | 在最近项目里新建会话（可选 worktree、权限模式、模型和推理强度） | 结束 Agent 进程、停后台工具 |
 | 任务看板：在最近项目里新建任务、开始、接受或标记完成、取消 | 不经局域网、Tailscale 或中转服务器的远程连接；内置地址、对所有人开放的公共中转 |
-| ntfy 推送、打开时验证指纹或面容、检查更新 | |
+| App 自己的推送（UnifiedPush）和 ntfy 推送、打开时验证指纹或面容、检查更新 | |
 
 Agent、任务和会话仍在电脑上跑，手机断开不影响它们。电脑休眠或关机时手机只能显示离线。
 
@@ -77,6 +115,8 @@ Agent、任务和会话仍在电脑上跑，手机断开不影响它们。电脑
 
 ## 网络与发现
 
+「设置 → 手机」的「连接方式」下可查看局域网、Tailscale、WireGuard、Antumi 中转和微信远程。前四个标签页共用 Antumi 手机 App 的设备配对、端口和通知设置。
+
 - 网关监听所有网卡（`::`，不支持 IPv6 时退回 `0.0.0.0`）上的固定端口（默认 7820，可改），只接受私有地址来的连接。没有做「选择网卡」的设置：监听全部、靠地址过滤，电脑换网络时不用重新配置。
 - 来源地址过滤只是减少暴露面的辅助手段，身份只认配对密钥：
   - 只接受私有地址：`10/8`、`172.16/12`、`192.168/16`、`100.64/10`、`127/8`、链路本地、IPv6 ULA；IPv4 映射的 IPv6 地址先还原再判断。
@@ -93,7 +133,7 @@ Agent、任务和会话仍在电脑上跑，手机断开不影响它们。电脑
 
 ### 经自己服务器上的 Antumi 中转
 
-设置 → 手机 → 连接方式 里的「自己的服务器（Antumi 中转）」：用户在自己的 Linux 服务器上装一个 Antumi 中转（bridge），电脑的网关主动连过去，手机经它连回电脑。手机上不用装别的，走 TCP，不占手机的 VPN。中转只按消息转发手机连接里的 Noise 密文，没有任何一方的密钥，读不了也改不了内容，冒充不了电脑（手机核对配对时记下的公钥）。作者的中转按邀请共用：设置页给出作者的微信，地址在微信里给，不写进 App，这样人数、带宽和滥用都控制在作者手里；它只是一台普通的 Antumi 中转，没有别的机制。
+设置 → 手机 → 连接方式 里的「Antumi 中转」：用户在自己的 Linux 服务器上装一个 Antumi 中转（bridge），电脑的网关主动连过去，手机经它连回电脑。手机上不用装别的，走 TCP，不占手机的 VPN。中转只按消息转发手机连接里的 Noise 密文，没有任何一方的密钥，读不了也改不了内容，冒充不了电脑（手机核对配对时记下的公钥）。作者的中转按邀请共用：设置页给出作者的微信，地址在微信里给，不写进 App，这样人数、带宽和滥用都控制在作者手里；它只是一台普通的 Antumi 中转，没有别的机制。
 
 - **连接**（`core/src/bridge-protocol.ts`）：网关对 `/v1/computer/<id>` 保持一条控制连接；手机连 `/v1/phone/<id>`，中转在控制连接上告诉网关 `incoming` 和一个流编号，网关再开 `/v1/accept/<id>/<流>`，中转把两条连接按消息原样对接，文本和二进制都保留。网关拿到的这条连接和端口上来的手机连接一样走握手（`gateway.ts` 的 `admit`），只是不查来源地址，失败限速按 `bridge:<手机地址>` 分开算。
 - **身份**：中转 ID（16 字节随机数）只出现在二维码和欢迎消息里；电脑另有 32 字节的密钥，只留在电脑上（`<home>/mobile/bridge.json`，0600）。中转第一次见到某个 ID 时记下密钥的 SHA-256，之后别的密钥一律拒绝，所以知道 ID 的人（比如被撤销的手机）也冒充不了电脑。半年没出现的 ID 会被中转忘掉。
@@ -104,7 +144,7 @@ Agent、任务和会话仍在电脑上跑，手机断开不影响它们。电脑
 
 ### 经自己的服务器中转
 
-设置 → 手机 → 连接方式 里的「自己的服务器（WireGuard）」：用户自己的 Linux 服务器跑 WireGuard，在手机和电脑之间转发。电脑上不装 VPN、不要管理员权限；内容照旧是 Noise 端到端加密，服务器只经手密文，也冒充不了电脑（手机核对配对时记下的公钥）。
+设置 → 手机 → 连接方式 里的「WireGuard」：用户自己的 Linux 服务器跑 WireGuard，在手机和电脑之间转发。电脑上不装 VPN、不要管理员权限；内容照旧是 Noise 端到端加密，服务器只经手密文，也冒充不了电脑（手机核对配对时记下的公钥）。
 
 - **密钥**：填好服务器地址后，core 生成服务器、电脑、手机三对 WireGuard 密钥（X25519，Node 的 `crypto`），存进 `<home>/mobile/relay.json`（0600）。换服务器时密钥不变；停用时删除。
 - **服务器**：设置页复制的脚本（`relay-config.ts` 的 `relayServerScript`）装 `wireguard-tools`，写 `/etc/wireguard/wg-antumi.conf`，打开 `ip_forward`，用 iptables 放行隧道内的转发，systemd 开机启动，开着 firewalld 或 ufw 时一并放行。脚本里只有服务器自己的私钥和另外两方的公钥；可以重复执行。
@@ -164,21 +204,26 @@ Noise 的一条传输消息最多 65535 字节，而一个附件块是 512 KiB�
 - 每台设备最多 2 个并发连接（第三个连上时关掉最早的）、16 个未完成请求（超出的直接回 `mobile-busy`）；全局最多 8 台设备同时在线。
 - 网关按 WebSocket 的发送缓冲做背压：手机读得慢、缓冲超过 4 MiB 时暂停从 core 读取，而不是无限堆积。
 
-聊天记录一页原本就是一整个阶段（stage），没有条目数上限。`watchChat` / `chatItems` 加了可选的 `limit`（手机用 200）：整段放不下的旧阶段留到下一页；最旧那个阶段被截断时结果带 `truncated`，它前面被截掉的部分没法再往前翻到，手机提示「更早的内容较长，请在电脑上查看」。这是分页游标以阶段为单位决定的。
+聊天记录一页原本就是一整个阶段（stage），没有条目数上限。`watchChat` / `chatItems` 加了可选的 `limit`（手机用 200）：整段放不下的旧阶段留到下一页；最旧那个阶段被截断时结果带 `truncated`，它前面被截掉的部分没法再往前翻到，手机提示「更早的内容较长，请在电脑上查看」。这是分页游标以阶段为单位决定的。被截断的阶段仍保留它的 `state` 条目（排在阶段最前，记着这一阶段能选的模式、模型、推理强度和排队消息）：早先它跟着被截掉，一个超过 200 条的长会话在手机上就没有选项按钮、换不了模型。
 
 ## 手机能调用什么
 
 | 用途 | 方法 / 通知 | 可操作 | 只读 |
 |---|---|---|---|
 | 读会话 | `conversations.list` `get` `watchChat` `unwatchChat` `chatItems` `messages` `search` `chatCatalog` `configuration` | ✓ | ✓ |
-| 读其他 | `attachments.stat` `read`、`tasks.list`、`usage.list`、`projects.recent`、`system.environment` | ✓ | ✓ |
+| 读其他 | `attachments.stat` `read`、`tasks.list`、`usage.list`、`projects.recent`、`system.environment`、`todos.list`（会话的待办，core 说 `mobile-todos` 时才有） | ✓ | ✓ |
 | 回答请求 | `conversations.respond`（全部参数，和电脑上一样） | ✓ | |
 | 发消息 | `conversations.send` `cancelQueued` `sendQueued` `retryTurn`、`attachments.begin` `append` `commit` | ✓ | |
-| 会话控制 | `conversations.interrupt`（结束本轮）、`continue`、`setOption`、`handoff`（只限独立会话）、`create`（只能用最近项目）、`projects.branches`（同样只限最近项目） | ✓ | |
-| 任务 | `tasks.create`（只能用最近项目）、`start`、`move`（只到完成）、`cancel` | ✓ | |
-| 通知 | `conversations.changed` `deleted` `chatItems` `chatDelta`、`tasks.changed` `deleted`、`usage.changed` | ✓ | ✓ |
+| @ 和 / | `conversations.searchFiles`（只搜这个会话自己的项目目录）、`agentCalls.targets` `squadCalls.targets`、`chatCommands.list`（只读，不能保存或删除），core 说 `mobile-mentions` 时才有 | ✓ | |
+| 会话控制 | `conversations.interrupt`（结束本轮）、`continue`、`setOption`、`handoff`（只限独立会话）、`create`（只能用最近项目）、`projects.branches`（同样只限最近项目）、`translate`（用会话 Agent 的小模型翻译回复，core 说 `mobile-translate` 时才有）、`stopBackground`（单独停下一项后台工作，core 说 `mobile-background` 时才有）、`todos.check`（勾掉或改回一项待办，增删改留在电脑上） | ✓ | |
+| 会话管理 | `conversations.setArchived`、`delete`（任务会话仍由任务管理） | ✓ | |
+| 任务 | `tasks.create`（只能用最近项目）、`start`、`resumeChat`（core 声明 `mobile-task-chat-resume` 时）、`move`（只到完成）、`cancel` | ✓ | |
+| 推送 | `mobile.pushKey` `mobile.setPush`（只能由手机调用，登记它自己的推送地址） | ✓ | ✓ |
+| 通知 | `conversations.changed` `deleted` `chatItems` `chatDelta`、`tasks.changed` `deleted`、`usage.changed`、`todos.changed` | ✓ | ✓ |
 
 说明：
+
+- Android 会话列表长按或左滑打开归档、删除菜单；仅在可操作且 core 声明 `mobile-conversation-actions` 时提供。正在工作的会话等本轮结束才能归档，删除前确认并提示会同时删除委派、停止 Agent，项目文件和 worktree 保留。任务会话、委派成员、小队和群聊成员不提供此菜单。归档的会话可在电脑端恢复。
 
 - 回答请求的选项照着请求里给出的画（`choices`，没有时按 `decisions`），执行计划时可以选它给出的权限模式（`runModes`）。问答卡按电脑上的方式回答（`allow` 加 `answers`）。
 - 手机新建会话时，core 检查每个项目路径都在 `projects.recent()` 里，并且不能带 `helperOf` 和 `profileId`，否则以 `mobile-project-not-recent` 拒绝。`projects.branches` 也只答最近项目，手机用它判断项目是不是 Git 仓库，不是就不提供 worktree（和桌面端一样）；电脑答不了时照旧提供。
@@ -186,6 +231,7 @@ Noise 的一条传输消息最多 65535 字节，而一个附件块是 512 KiB�
 - 新建会话页的模型和推理强度来自 `conversations.chatCatalog`，能选的权限模式和默认模式用 protocol 的 `startModes`、`defaultStartMode`，和电脑上的新会话一样；没选的模型和推理强度不传，由 Agent 用自己的默认。项目放在弹出的列表里选，最近项目再多也不会把发送按钮挤到下面；可以选多个，先选的是主项目（Agent 的工作目录），其他作为附加目录。开 worktree 时 core 给每个项目各建一个，所以选中的都是 Git 仓库才提供。新建任务同样可以选多个仓库，第一个是主仓库。
 - 「停下」按钮对应 `interrupt`，只结束本轮。
 - 手机新建任务同样只能用最近项目，也不能带 `squadId`（小队连同它用的 Agent 配置都在电脑上设）。开始任务和电脑上从任务详情点开始一样：用任务保存的权限模式，没有就是规划，依赖的任务还没验收时也是规划（`mobile/src/task-start.ts`）；按钮文字也一样（开始规划、开始分析、直接执行）。开始后直接打开任务的会话，规划结果作为确认请求出现在那里。手动改状态只有到完成这一种（`manualMoves`），取消对应 `tasks.cancel`，重新打开、重做、删除留在电脑上。
+- 已有任务会话由 `tasks.resumeChat` 按任务状态和依赖恢复，再发消息。Android 连接不支持恢复的 core 时会保留草稿并提示从电脑任务页继续。任务回合的 `retryTurn` 也经过相同的任务规则，手机需要等 core 声明 `task-turn-retry` 才能调用。
 - 手机不调 `system.hello`：网关替它做，握手后把服务端版本、能力列表、电脑的主目录和当前地址放进欢迎消息。
 
 测试里检查了白名单里每个方法和通知都真实存在，只读设备调写方法被拒绝，名单外的方法和通知到不了手机（`mobile-access.test.ts`、`mobile-link.test.ts`）。
@@ -194,11 +240,20 @@ Noise 的一条传输消息最多 65535 字节，而一个附件块是 512 KiB�
 
 不做断点续传，**重连就全量刷新**：
 
+- 聊天页发送时立即清空草稿并显示本地消息与发送状态；按会话顺序提交，收到送达回执或排队记录后合并为服务端记录。发送未确认时保留原文和图片，可恢复到输入框，不覆盖正在写的新内容；本地发送记录仅在本次应用运行期间保留。运行中的新消息进入队列，在输入框上方显示，可逐条取消，失败回合暂停的消息可继续发送。
 - 重连后重新拉会话列表和任务，对正在看的会话重新 `watchChat` 拿权威快照。离线时缓存的会话和请求卡片照常显示，但回答、发送都会提示离线。
 - 合并聊天条目用 `(stageId, itemId)`，`replaceStage` 时整段替换；这部分从桌面端 `chat-state.ts` 抽到了 `protocol/src/chat-merge.ts`，两端共用。
 - `send` 带 `ref`，重试时不会重复发。其他写操作在断线中结果不明时不自动重发。
 - 上传中的图片绑定在连接上，断线后要重新上传。
-- 重连按 1、2、5、10、30 秒退避，只在 App 处于前台时进行；回到前台立即重连。
+- 重连按 1、2、5、10、30 秒退避。回到前台立即重连，Android 已启动后台连接时也会在后台退避，并在默认网络变化后检查现有链路。手动断开与撤销都会暂停对应电脑的自动重连，手动断开的电脑可主动重连，撤销的电脑需要重新配对。
+
+### Android 后台连接
+
+在手机设置里开启「后台连接」，可从当前电脑的设置查看运行状态。首次配对成功或重新打开 App 时，待 Activity 进入前台后按已保存的设置启动。可见的 Activity 请求启动 `connectedDevice` 前台服务，使用固定编号的低优先级系统状态通知，点开回到 Antumi。服务声明 `FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_CONNECTED_DEVICE` 和普通权限 `CHANGE_NETWORK_STATE`，后者满足 Android 对该服务类型的网络权限前置条件。`ACCESS_NETWORK_STATE` 用于监听当前默认网络，局域网和已有的中转地址照常参与连接。[Android 前台服务类型](https://developer.android.com/develop/background-work/services/fgs/service-types)
+
+服务用原生计时事件驱动同一个 React Native 运行时里的连接控制器。地址竞速、Noise 握手超时、退避和探活都可在 Activity 暂停后运行。网络变化时用现有只读 RPC 探测加密链路，超时后重连并刷新会话、任务和正在看的聊天。关闭后台连接时停止服务，App 已在后台时同时关闭链路。Android 系统或厂商省电策略会推迟计时或限制网络，深度休眠、进程被杀和系统强制停止期间连接无法保证。滑掉最近任务时关闭服务，系统重启进程时也不会自动拉起它。若系统拒绝启动，可回到 App 前台后在设置中点「启动后台连接」。iOS 继续使用前台重连。[Android Doze 与 App Standby](https://developer.android.com/training/monitoring-device-state/doze-standby)
+
+参考了 SmsForwarder 的启动与停止入口、固定状态通知编号、独立渠道和点回应用的模式，Antumi 的服务与通知代码是独立实现。[SmsForwarder 上游（BSD 2-Clause）](https://github.com/pppscn/SmsForwarder/tree/a142f9270624e96b15ecfae53035581354fb6434)
 
 多个设备回答同一个请求时，core 是最终裁决者：第一份有效回答生效，后到的收到 `chat-request-gone`，手机提示「这个请求已在其他设备处理」并重新拉取这段聊天。各种 Agent 下的并发回答还没有逐一验证。
 
@@ -234,6 +289,23 @@ Noise 的一条传输消息最多 65535 字节，而一个附件块是 512 KiB�
 - **iOS**（做 iOS 版时才涉及）：`app.json` 已写好本地网络、相机、面容的用途说明；还要处理 ATS 对明文 `ws://` 的限制。进入后台后连接能维持多久由系统决定，回到前台一律重新同步。
 - 真机验证清单：拒绝和恢复本地网络授权、Wi‑Fi 与蜂窝切换、和其他 VPN 同时开着、电脑换 IP、电脑休眠唤醒。
 
+## 鸿蒙原生版
+
+`packages/harmony` 是 HarmonyOS NEXT 上的原生 App（ArkTS，stage 模型，API 26）。纯血鸿蒙不能装 APK（要经卓易通这类兼容层），所以另写了一个。它连同一个网关、走同一套配对和授权，电脑上把它当成又一部手机。
+
+- **功能**：配对（扫码或粘贴配对链接）、会话列表、聊天、回答请求、发文字和图片、新建会话和移交、任务看板、额度、多台电脑、App 锁和离线缓存；另有和桌面端一样的配色、深浅色、自定义背景、Markdown 主题和回复翻译。界面照 Android 版的组件和桌面端的 `DESIGN.md` 画，颜色取所选配色。
+- **@ 和 /**：输入 `@` 列出这个会话能叫的智能体和团队，以及它项目里名字对得上的文件和文件夹（`conversations.searchFiles`，手机不能用可搜任意目录的 `projects.searchFiles`）；开头输入 `/` 列出你自己的命令、Agent 自带的命令和技能（阶段 `state` 的 `commands`）。点一项就把它按 Agent 读得懂的写法放进输入框：能直接读 `@path` 的 Agent（Claude Code、Gemini）写 `@路径`，其余写路径本身；团队写成 `antumi://squad/<id>` 链接；你自己的命令发出时展开成它的提示词，要参数的先只放名字。手机的输入框是纯文本，不像电脑那样显示成小标签。规则照电脑端 `chat-mentions.ts` / `chat-commands.ts`，在 `model/mentions.ts`。
+- **立刻插入**：Agent 正在工作、而且能接收插话（阶段的 `steerable`，如 Claude Code）时，输入框里有字就在发送键旁多一个「立刻插入」，用 `conversations.send` 的 `steer` 直接交给正在进行的这一轮；排队中的消息也可以「立刻插入」（`sendQueued` 带 `now`）。不能插话的 Agent 照旧排到回合结束后发送，和电脑端一样。
+- **动效**：照 `DESIGN.md`，只给进行中和等你处理的：在跑的 Agent 头像外一圈运行色缓慢呼吸，列表里等你确认或回答的卡片底色缓慢呼吸；新出现的行和卡片、确认和提问卡片用弹簧轻轻升起，按钮按下有回弹，清单里打勾的那一步跳一下。动效集中在 `common/Motion.ets`；系统打开「减少动画」（辅助功能）时全部停下，状态仍由颜色和文字表达。贴了自定义背景时，聊天输入框用系统的模糊材质（`backgroundBlurStyle`），透出背后的画面。
+- **桌面角标**：App 图标上的数字是等你确认或回答的会话数，就是列表第一段的条数。App 开着时手机自己按列表更新（`platform/Badge.ets`，`notificationManager.setBadgeNumber`，不用权限），只在连上电脑时更新，离线缓存可能是旧的；App 关着时，电脑每发一条华为推送都带上当前数（见「鸿蒙推送」）。两边按同一规则数：protocol 的 `waitingCount` 和手机 `model/conversation.ts` 的 `waitingCount`，测试里核对两者一致。
+- **代码**：ArkTS 编译器不打包 npm 代码，所以 Noise 和它用的 BLAKE2s、ChaCha20-Poly1305、X25519 用 ArkTS 接受的普通 TypeScript 重写（`entry/src/main/ets/link/`），配对、会话、聊天合并等逻辑也在普通 `.ts` 里（`session/`、`model/`）。这些文件在 Node 里由 `packages/harmony/test` 测：对 RFC 和 cacophony 测试向量、和 @noble 逐字节对照、和 protocol 的 Noise 互相握手，会话对着真的网关和 core 跑。界面（`.ets`）只在手机上验证。根目录的 `pnpm typecheck` 和 `pnpm test` 包含这些。
+- **华为的 Kit**：扫码（Scan Kit）和推送（Push Kit）在手机上有，开放的 SDK 里没有，所以运行时按名字加载（`platform/HmsKits.ets`），类型手写；手机上没有时，配对页只给粘贴链接。
+- **构建**：用 HarmonyOS 命令行工具里的 hvigor 在 `packages/harmony` 里跑 `assembleHap -p product=default`，SDK 的位置写在 `local.properties` 的 `sdk.dir`（git 忽略）。打出的是未签名的 HAP，发布步骤见 `docs/RELEASING.md` 的「鸿蒙手机端」。
+- **分发**：鸿蒙手机的普通用户只能从华为应用市场装 App，从外面拿到的包要手机开着开发者模式、并且是给这部手机签过名的才装得上（华为文档 bm 工具的错误码 9568401）。所以 Releases 里放的是**未签名**的 HAP（`Antumi-X.Y.Z-harmony-unsigned.hap`），用户用自己的华为开发者账号（要实名认证）签名后装到自己的手机上。最省事的是「小白调试助手」这类第三方工具（likuai2010/auto-installer，免费，不开源，要登录华为账号）：选中 HAP，它申请调试证书和 profile、签名并安装。用 DevEco Studio 或 SDK 里的 `hap-sign-tool` 手动签也可以。调试签名的包只能装在 profile 里登记过的手机上（每个 profile 最多 100 台），手机要一直开着开发者模式。调试证书和 profile 都会过期：2026-11 用 DevEco 自动签名（勾「Support HarmonyOS」）拿到的证书和 profile 都是 14 天，账号还没实名认证；有文章说实名认证后是 180 天，没核实。过期后 App 打不开，用同一个账号重签再装，配对和设置都在。
+- **推送要自己登记**：推送令牌只发给在 AppGallery Connect 登记过、开了推送服务的 App，电脑也要用同一个项目的服务账号才发得出去（见「鸿蒙推送（Push Kit）」）。下载的包没有客户端 ID，装上后其余功能照常，App 关着时收不到提醒。要推送就自己构建：在自己的 AGC 里建 App、开推送服务，在 `packages/harmony/agc.local.json`（git 忽略）里写 `{ "bundleName": "…", "clientId": "…" }`（`clientId` 是该 App 的 OAuth 客户端 ID），`hvigorfile.ts` 构建时把它们写进 app.json 和 module.json，再用这个包名的 profile 签名。不写时包名是 `app.antumi.harmony`，不关联任何人的 AGC 应用：用不关联 AGC 应用的调试 profile 就能给它签名（`verify-app` 通过），谁都能用自己的账号签，但它也拿不到推送令牌。
+- **限制**：App 离开前台后很快被系统冻结，连接和本地通知都停，App 关着时只靠电脑经华为推送；华为不允许 App 为此保活。界面文字只有中文；没有检查更新，新版本要到 Releases 下载、重新签名安装。
+- **验证**：`packages/harmony/test` 的 70 个测试。HarmonyOS 7（API 26）真机上装调试证书签名的包：配对、会话列表、读聊天、翻译回复，经华为推送收到提醒、点开进入那个会话。没在真机上试过：在手机上新建会话或任务、移交、App 锁、第二台电脑、背景图片。
+
 ## 代码组织
 
 - 手机端在 `packages/mobile`，是 pnpm workspace 的正式成员。根目录的 `pnpm typecheck` 包含它；`pnpm test` 跑它不依赖 React Native 的纯逻辑测试。
@@ -262,10 +334,40 @@ Noise 的一条传输消息最多 65535 字节，而一个附件块是 512 KiB�
 
 ## 通知
 
-- App 处于前台时，会话列表和聊天页实时更新。App 关着时收不到，除非设置了推送地址。
+Android 的「会话通知」默认关闭，可在手机设置里单独开启。Android 13 及以上在开启时请求通知权限，拒绝后可从设置打开系统权限页。会话通知和前台服务状态通知使用各自的渠道。拒绝通知权限时前台服务仍可运行，其状态可能只出现在系统的「活动应用」里。[Android 通知权限](https://developer.android.com/develop/ui/views/notifications/notification-permission)
+
+连着电脑时，手机拿收到的每次会话变化和自己手里的上一份比，按桌面端和推送共用的 `conversationAlert` 判断提醒什么（等你确认、本轮结束、本轮结束并留了问题、Agent 意外退出），不另立规则，也不需要电脑升级。上一份只认这条连接拿到会话列表之后的：缓存可能是几小时前的，拿它比会误报；列表到手前的变化和离线时错过的都不补。这台电脑的「App 推送」开着时本地通知让给推送，避免一件事提醒两次；正在看的那个会话也不提醒，和推送一致。
+
+通知标题是会话标题，正文是提醒种类，锁屏采用私密可见性。点按通知只打开 App 内的会话，等待应用启动及生物识别解锁，再通过当前配对的加密连接确认会话仍可访问。关闭通知、断开或撤销会清理相应提醒及待打开的通知目标。
+
+- App 处于前台时，会话列表和聊天页实时更新。App 关着时靠推送：手机自己的推送（下面的「App 推送」），或电脑上填的推送地址。
 - 「该提醒什么」的规则抽成了 `protocol/src/conversation-alerts.ts` 的 `conversationAlert`（等你确认、本轮结束、本轮结束并留了问题、Agent 意外退出），桌面端的 `noticesBetween` 改为调用它，文案由各端自己写。例程、额度等提醒仍在桌面端。
 - 推送由 core 的 `MobileService` 判断，而不是原计划的网关：core 本来就一直在线、本来就收到每次会话变化，放在网关里还得多开一个订阅连接。core 启动时先把已经在等的请求补发一次，按「会话 + 提醒种类 + 请求 ID」去重，同一条 30 秒内不重复。
 - 推送地址填 ntfy 主题地址（设置 → 手机 → 推送），core 用 HTTP POST 发一句话（如「有会话在等你确认或回答」），不带会话标题、代码或对话内容：公共 ntfy 服务器看得到推送的内容。Bark 等其他服务只要接受同样的 POST 也能用，没有单独适配。
+- 推送地址的推送带 ntfy 的 `Click` 头，点开就是 `antumi://chat?c=<电脑公钥>&id=<会话 ID>`（`protocol/src/mobile.ts` 的 `encodeChatLink`）：App 连上这台电脑并打开那个会话；电脑没在这部手机上配对过就不处理。链接里只有电脑的公钥和随机的会话 ID，不带标题或内容。手机访问没打开过（电脑还没有密钥）时不带这个头。Bark 等不认 `Click` 的服务照旧只显示那句话。
+
+### App 推送（UnifiedPush）
+
+手机设置 → 通知 → 推送通知。推送由手机上的 UnifiedPush 分发应用（ntfy 最常见，F-Droid、应用商店和 GitHub 都有，不需要 Google 服务）收下，再交给 Antumi App 解密并显示，App 关着也能收到。通知标题是会话标题，正文按提醒种类由手机用自己的语言写，点开进入那个会话。
+
+- **登记**：手机用 connector 库（`org.unifiedpush.android:connector`，本地 Expo 模块 `packages/mobile/modules/antumi-push`）向分发应用登记，每台配对过的电脑一个 instance（电脑公钥），并带上这台电脑的 VAPID 公钥（`mobile.pushKey`，私钥在 `<home>/mobile/vapid.json`，0600）。分发应用给出推送地址，connector 生成 Web Push 密钥；手机经 `mobile.setPush` 把地址和公钥交给电脑，core 按设备存在 `mobile_settings` 里（`subscriptions`）。只在连上电脑或刚打开开关时登记，分发应用之后的回复只转交，失败不会反复重试。
+- **发送**：core 在发推送地址的同一时刻，把 `{ v, c: 电脑公钥, id: 会话 ID, alert, title }` 按 RFC 8291（aes128gcm）加密给每台登记过的手机，带 RFC 8292 的 VAPID 签名（`core/src/web-push.ts`，加密对照了 RFC 8291 附录的中间值）。推送服务回 404 或 410 时删掉这个地址；手机下次连上会重新交。ntfy 服务器只看得到密文。
+- **显示**：原生服务（`AntumiPushService`）只认解密成功、电脑公钥和 instance 一致的消息；App 在前台且正看着那个会话时不弹。点通知以新任务打开 `antumi://chat?…`（旧任务带着它最初的链接，进程没了以后会用那个链接重建）。
+- **撤销与停用**：电脑上撤销设备时删掉它的地址；手机取消配对时先告诉电脑再注销那个 instance；关掉开关时注销全部并告诉当前电脑，其他电脑的旧地址之后发不到手机（分发应用丢弃）。
+- **限制**：只有 Android。刚装的 ntfy 没打开过时处于系统的停止状态，收不到登记请求，要先打开一次。小米、华为、OPPO 等系统会拦下唤醒已关闭 App 的请求，Antumi 和 ntfy 都要允许自启动、不限制省电；设置里有一行直达 App 的系统详情页。两种推送都开着时同一件事会收到两条，用 App 推送时可以清空电脑上的推送地址。
+- **验证**：在 Android 模拟器（API 36）上用 ntfy 1.25.2（F-Droid 版）和 ntfy.sh：登记后电脑拿到地址；App 进程被杀掉后推送仍弹出通知、标题正文正确；冷启动点开进入对应会话；正看着的会话不弹，别的照弹。没在小米、华为等真机上验证过后台限制。
+
+### 鸿蒙推送（Push Kit）
+
+鸿蒙原生版（`packages/harmony`）不能用 UnifiedPush：HarmonyOS NEXT 上 App 关着时只有系统收得到推送，而系统只收华为 Push Kit 发来的。所以 core 用用户自己的华为服务账号直接调 Push Kit。
+
+- **准备**：在 AppGallery Connect 为 App 开通推送服务，在 API Console 建「服务账号密钥」。建密钥时把公钥以**不带页头页尾的一行 base64** 交给华为：带 `-----BEGIN PUBLIC KEY-----` 页头的 PEM 会被华为存坏，此后签的令牌都报 80200001 认证错误。把下载的 JSON 补上私钥（`private_key`），存成 `<home>/mobile/harmony-push.json`（0600）。core 启动时读一次；没有这个文件或读不出时，welcome 里不带 `mobile-push-harmony`，手机不交令牌。
+- **登记**：手机每次连上电脑都调 `pushService.getToken()`，再经同一个 `mobile.setPush` 交给电脑，订阅是 `{ harmony: <token> }`，和 Android 的 `{ endpoint, p256dh, auth }` 并列存在 `mobile_settings.subscriptions`。令牌可能变，所以每次都交。core 没有服务账号时拒绝这种订阅（`mobile-push-unsupported`）。
+- **发送**：和 Web Push 同一时刻、同一组提醒（`conversationAlert`）。Huawei 替 App 显示通知，所以通知带文字：标题是会话标题，正文像聊天 App 的通知那样引用内容：本轮结束时是 Agent 这一轮最后说的那段话，等你回答或留了问题时是那个问题（前面加「等你回答：」「留了一个问题：」）。等你确认的操作不写命令和路径，只说「在等你确认或回答」；Agent 什么都没说、意外退出，或者 core 读不到那段话时，也按提醒种类写，和 ntfy 的说法一致。引用的文字去掉 Markdown 记号和代码块，合成一行，最多 200 个字符（`core/src/notice-excerpt.ts`）；先像频道回复那样遮掉看着像密钥的字串、把项目路径换成项目名、主目录换成 `~`（`redact`、`withoutMachinePaths`）。「最后说的那段话」取自正在运行的阶段的聊天记录（`ChatHost.turnReply`）：从这一轮的结束项往回找最近的一段 Agent 正文，碰到用户消息就停，所以中途说的「先看看文件」不算；不用存下来的消息，因为有的 Agent 存的是整轮拼在一起的文字。`notifyId` 取自会话 ID，同一会话新的提醒替换旧的；`foregroundShow: false`，App 在前台时不弹；`clickAction.data.open` 带 `encodeChatLink` 的链接，点开时 `EntryAbility`（`launchType: singleton`）从 want 里取出，连上那台电脑并打开会话。华为能看到标题和这段文字，和经它推送的任何 App 一样；不想让它看到，就不放 `harmony-push.json`，电脑不发华为推送。华为答 80300007 且令牌格式不对时删掉这个订阅，手机下次连上会再交。
+- **通知类别**：没开「通知消息自分类权益」的 App，所有通知都按资讯营销类（`MARKETING`）处理：静默，只在通知中心的「更多通知」里，每台手机每天 2 到 5 条。所以默认发**测试消息**（`testMessage: true`，整个项目每天 1000 条，不受这个限制）。在 AGC 申请到「工作事项提醒」后，在 `harmony-push.json` 里加 `"category": "WORK"`，通知就会响铃、弹横幅，测试消息随之关闭；`"test_message"` 可以单独指定。
+- **角标**：每条通知带 `badge.setNum`，是此刻等你确认或回答的会话数（protocol 的 `waitingCount`，最多 99），手机收到后桌面图标显示这个数。华为另有单独的「角标刷新消息」，只给开了「即时聊天」自分类权益的 App，这里不用：角标跟着已有的通知一起走，等的会话被别处回答了，图标上的数要等下一条通知或打开 App 时才更新。
+- **撤销与停用**：电脑上撤销设备时删掉它的令牌；手机忘掉电脑前先发 `mobile.setPush(null)`，最多等 3 秒。
+- **验证**：服务账号签名、请求体和失效令牌的处理有单测（`core/src/harmony-push.test.ts`），推送的文字和链接、引用回复和问题时遮掉密钥和路径、不写待确认的命令、令牌失效后删掉订阅、没有服务账号时拒绝令牌在 `core/src/mobile-service.test.ts` 里，取这一轮最后一段话在 `core/src/chat-host.test.ts`，去掉 Markdown 在 `core/src/notice-excerpt.test.ts`；手机交令牌、忘掉电脑时撤回、点开链接打开会话在 `packages/harmony/test/session.test.ts` 里对着真的网关和 core 测。鸿蒙真机上用调试证书的 App：Push Kit 返回 80000000，通知出现在「更多通知」里。
 
 ## 分阶段
 
@@ -299,9 +401,15 @@ Noise 的一条传输消息最多 65535 字节，而一个附件块是 512 KiB�
 - 手机端通过 TypeScript 类型检查，`expo export --platform android` 能打出 Hermes 字节码包。
 
 - Android 模拟器（API 36.1，arm64）上的 release 包，连临时 `ANTUMI_HOME` 的真实 core 和 Claude Code：配对链接打开 App 并完成配对、两边确认码一致、会话列表（等你 / 在跑 / 最近）、聊天页实时更新、在手机上批准写文件（Agent 真的写出了文件）、发文字、发图片（Agent 看到了图）、改权限模式（core 里生效）、在最近项目里新建会话、检查更新、core 退出后显示离线并在它回来后自动重连、撤销后显示被撤销并清掉缓存、同一部手机重新配对沿用原来的设备 ID、中文和英文界面、深色模式。
+- Android 模拟器（API 36.1，arm64）上的独立调试包，连接临时 `ANTUMI_HOME` 的真实 core：长按和左滑打开会话菜单、归档后列表与电脑端记录同步、确认删除和取消删除、纵向滚动不触发菜单、只读连接不提供菜单、权限切换后自动重连并刷新菜单。
 - 桌面端的 设置 → 手机 页面：截图核对了开关、状态、二维码、确认框和设备列表。
 
 还没有验证的：
 
 - **没在真机上跑过**：相机扫码（模拟器没有可用的相机画面）、指纹 / 面容、真实局域网和 Tailscale、App 退到后台再回来。
 - 各种 Agent 下多设备并发回答同一个请求的行为。
+
+
+### 服务商选择
+
+core 声明 `provider-selection-v2` 时，手机通过只读的 `modelProviders.list` 获取不含 API Key 的服务商列表，并订阅 `modelProviders.changed`。新建任务、会话和移交共用服务商、模型与推理强度选择，选择按电脑和 Agent 记住；服务商不可用时不改查本机模型。聊天选项可在空闲时调用 `conversations.setModelProvider` 更换非托管会话的服务商。手机不开放服务商配置写入，添加或修改仍在电脑端进行。

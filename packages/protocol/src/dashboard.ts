@@ -75,6 +75,8 @@ export const DashboardParams = z.object({
   includeSmallModels: z.boolean().optional(),
   // Opt-in keeps the new title category out of older clients' enum schemas.
   includeTitleCosts: z.boolean().optional(),
+  // The same for the memory review's category (feature agent-memory-review).
+  includeMemoryCosts: z.boolean().optional(),
   timeZone: z.string().refine(isTimeZone, 'unknown time zone')
 })
 

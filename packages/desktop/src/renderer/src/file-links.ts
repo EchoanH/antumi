@@ -85,6 +85,10 @@ export function isImagePath(path: string): boolean {
   return IMAGE_EXTENSIONS.has(path.split('.').at(-1)?.toLowerCase() ?? '')
 }
 
+export function isMarkdownPath(path: string): boolean {
+  return /\.(?:md|markdown|mdown|mkd)$/i.test(path)
+}
+
 // An absolute path as a URL's path, each part escaped so a # or a space stays part of the name.
 // A Windows one goes as /C:/x, the drive left as it is.
 export function urlPath(path: string): string {

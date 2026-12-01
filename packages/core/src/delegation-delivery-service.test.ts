@@ -2,18 +2,21 @@ import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Conversation } from '@antumi/protocol'
 import { DelegationDeliveryService, type DelegationEntry, type DelegationResultSource } from './delegation-delivery-service'
 import type { ConversationService } from './conversation-service'
 import { TaskStore } from './task-store'
+import { Rejection } from './rejection'
 
 describe('durable delegation result delivery', () => {
   let root: string
   let tasks: TaskStore
   let delivery: DelegationDeliveryService
   let parent: Conversation
-  let chats: Pick<ConversationService, 'get' | 'turnOver' | 'capacityAvailable' | 'resumeDelegation' | 'send' | 'sentRef' | 'agentIdle' | 'stop'>
+  let chats: Pick<ConversationService, 'get' | 'turnOver' | 'capacityAvailable' | 'resumeDelegation' | 'send' | 'delegationReceipt' | 'agentIdle' | 'awaitingMessage' | 'stop'>
+  let now: number
   let entries: DelegationEntry[]
   let acknowledgeFails: boolean
   let accepted: Map<string, string>
@@ -29,17 +32,22 @@ describe('durable delegation result delivery', () => {
       entries = entries.filter((entry) => !ids.has(entry.key))
     }, active: () => false, writing: () => false
   })
+  function openDelivery() {
+    const service = new DelegationDeliveryService(path.join(root, 'antumi.db'), chats, undefined, () => now)
+    service.register(source('agent'))
+    service.register(source('squad'))
+    return service
+  }
   beforeEach(() => {
     root = mkdtempSync(path.join(os.tmpdir(), 'antumi-delegation-delivery-'))
     tasks = new TaskStore(path.join(root, 'antumi.db'))
     parent = Conversation.parse({ id: randomUUID(), title: 'Parent', titleLocked: false, agent: 'claude', workspacePath: root,
       projectPaths: [root], managedWorkspace: false, sessionId: 'session', createdAt: 1, updatedAt: 1, chat: { turn: 'idle' } })
-    entries = []; accepted = new Map(); acknowledgeFails = false
+    entries = []; accepted = new Map(); acknowledgeFails = false; now = Date.now()
     chats = { get: () => parent, turnOver: () => true, capacityAvailable: () => true, resumeDelegation: async () => parent,
       send: vi.fn(async (_id, text, _images, _bypass, _interrupt, ref) => { if (ref && !accepted.has(ref)) accepted.set(ref, text); }),
-      sentRef: (_id, ref) => accepted.has(ref), agentIdle: () => true, stop: vi.fn(async () => parent) }
-    delivery = new DelegationDeliveryService(path.join(root, 'antumi.db'), chats)
-    delivery.register(source('agent')); delivery.register(source('squad'))
+      delegationReceipt: (_id, ref) => accepted.has(ref) ? 'submitted' : null, agentIdle: () => true, awaitingMessage: () => false, stop: vi.fn(async () => parent) }
+    delivery = openDelivery()
   })
   afterEach(async () => { await delivery.close(); tasks.close(); rmSync(root, { recursive: true, force: true }) })
   it('batches agent and team results into one caller turn through the same source interface', async () => {
@@ -61,8 +69,8 @@ describe('durable delegation result delivery', () => {
     const firstText = accepted.get(firstRef)
     await delivery.close()
     entries.push(result('agent')); acknowledgeFails = false
-    delivery = new DelegationDeliveryService(path.join(root, 'antumi.db'), chats)
-    delivery.register(source('agent')); delivery.register(source('squad'))
+    delivery = openDelivery()
+    now += 2_000
     delivery.tick()
     await expect.poll(() => entries.length).toBe(1)
     expect(accepted.size).toBe(1)
@@ -87,6 +95,15 @@ describe('durable delegation result delivery', () => {
     delivery.register(source('agent')); delivery.tick()
     await expect.poll(() => accepted.size).toBe(1)
   })
+  it('lets an idle caller go while its members work, unless it was woken for a message not yet sent', async () => {
+    delivery.register({ ...source('agent'), active: () => true })
+    chats.awaitingMessage = () => true
+    delivery.tick(); await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(chats.stop).not.toHaveBeenCalled()
+    chats.awaitingMessage = () => false
+    delivery.tick()
+    await expect.poll(() => vi.mocked(chats.stop).mock.calls.length).toBe(1)
+  })
   it('does not replay an unsent result read while the caller could not resume', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     parent.sessionId = null
@@ -95,6 +112,7 @@ describe('durable delegation result delivery', () => {
     delivery.tick()
     await expect.poll(() => error.mock.calls.length).toBe(1)
     entries = []
+    now += 2_000
     chats.resumeDelegation = vi.fn(async () => parent)
     delivery.tick()
     await new Promise((resolve) => setTimeout(resolve, 20))
@@ -107,5 +125,143 @@ describe('durable delegation result delivery', () => {
     delivery.register(source('another')); delivery.tick()
     await expect.poll(() => accepted.size).toBe(1)
     expect(entries).toEqual([])
+  })
+
+  it('backs off failures that trigger their own tick, persists the pause and can retry', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      parent.sessionId = null
+      entries = [result('squad')]
+      const resume = vi.fn(async () => {
+        delivery.tick()
+        throw new Rejection('session-not-found')
+      })
+      chats.resumeDelegation = resume
+      delivery.tick()
+      await expect.poll(() => resume.mock.calls.length).toBe(1)
+      await delivery.close()
+      delivery = openDelivery()
+      now += 1_999
+      delivery.tick()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(resume).toHaveBeenCalledTimes(1)
+      for (const [index, delay] of [1, 10_000, 30_000].entries()) {
+        now += delay
+        delivery.tick()
+        await expect.poll(() => resume.mock.calls.length).toBe(index + 2)
+      }
+      const status = delivery.status(parent.id)
+      expect(status).toMatchObject({ state: 'paused', reason: 'session-not-found', callIds: [entries[0]!.key] })
+      await delivery.close()
+      delivery = openDelivery()
+      expect(delivery.status(parent.id)).toEqual(status)
+      if (!status) throw new Error('expected a paused batch')
+      chats.resumeDelegation = async () => { parent.sessionId = 'restored'; return parent }
+      await delivery.resolve(parent.id, status.batchId, 'retry')
+      await expect.poll(() => accepted.size).toBe(1)
+      expect(delivery.status(parent.id)).toBeNull()
+    } finally { error.mockRestore() }
+  })
+
+  it('preserves an uncertain batch without relaunching, then acknowledges a late receipt', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      entries = [result('agent'), result('squad')]
+      let ref: string | undefined
+      const send = vi.fn<ConversationService['send']>(async (_id, _text, _images, _queue, _steer, attempt) => {
+        ref = attempt
+        throw new Rejection('delivery-uncertain')
+      })
+      chats.send = send
+      delivery.tick()
+      await expect.poll(() => delivery.status(parent.id)?.state).toBe('uncertain')
+      const status = delivery.status(parent.id)
+      expect(status?.callIds).toEqual(entries.map((entry) => entry.key))
+      if (!status || !ref) throw new Error('expected an uncertain batch')
+      await expect(delivery.resolve(parent.id, status.batchId, 'retry')).rejects.toMatchObject({ reason: 'delegation-delivery-state-changed' })
+      const resume = vi.fn(async () => parent)
+      chats.resumeDelegation = resume
+      parent.sessionId = null
+      entries.shift()
+      chats.delegationReceipt = (_id, current) => current === ref ? 'uncertain' : null
+      await delivery.close()
+      delivery = openDelivery()
+      delivery.tick()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(resume).not.toHaveBeenCalled()
+      expect(delivery.status(parent.id)).toEqual(status)
+      chats.delegationReceipt = (_id, current) => current === ref ? 'submitted' : null
+      delivery.tick()
+      await expect.poll(() => entries.length).toBe(0)
+      expect(delivery.status(parent.id)).toBeNull()
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(resume).not.toHaveBeenCalled()
+    } finally { error.mockRestore() }
+  })
+
+  it.each(['markHandled', 'alreadyRead'] as const)('unblocks an old in-flight batch with no receipt when %s', async (action) => {
+    await delivery.close()
+    const old = result('squad')
+    const next = result('squad')
+    entries = [old, next]
+    const id = randomUUID()
+    const ref = `agent-result:${old.key}#${old.version}`
+    const db = new DatabaseSync(path.join(root, 'antumi.db'))
+    try {
+      db.prepare('INSERT INTO delegation_deliveries(id, parent_id, data) VALUES (?, ?, ?)')
+        .run(id, parent.id, JSON.stringify({ id, parentId: parent.id, entries: [old], text: 'old batch' }))
+    } finally { db.close() }
+    parent.sessionId = null
+    const resume = vi.fn(async () => { parent.sessionId = 'restored'; return parent })
+    chats.resumeDelegation = resume
+    chats.delegationReceipt = (_id, provided) => provided === ref ? 'uncertain' : null
+    delivery = openDelivery()
+    delivery.tick()
+    await expect.poll(() => delivery.status(parent.id)).toMatchObject({ batchId: id, state: 'uncertain' })
+    expect(resume).not.toHaveBeenCalled()
+    expect(accepted.size).toBe(0)
+
+    if (action === 'markHandled') {
+      await expect(delivery.resolve(parent.id, randomUUID(), 'markHandled')).rejects.toMatchObject({ reason: 'delegation-delivery-state-changed' })
+      await delivery.resolve(parent.id, id, 'markHandled')
+    } else {
+      entries = [next]
+      delivery.tick()
+    }
+    await expect.poll(() => accepted.size).toBe(1)
+    expect([...accepted.keys()]).toEqual([`agent-result:${next.key}#${next.version}`])
+    expect(entries).toEqual([])
+    expect(resume).toHaveBeenCalledTimes(1)
+    expect(delivery.status(parent.id)).toBeNull()
+  })
+
+  it('wakes a deferred batch by its timer and delivers another parent without waiting for it', async () => {
+    vi.useFakeTimers()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const other = { ...parent, id: randomUUID() }
+      const first = { ...parent, sessionId: null }
+      const messages = [result('squad'), result('squad')]
+      const resume = vi.fn(async () => { throw new Rejection('session-not-found') })
+      chats.get = (id) => id === first.id ? first : other
+      chats.resumeDelegation = resume
+      delivery.register({
+        ...source('squad'), parents: () => [first.id, other.id],
+        pending: (id) => messages.filter((entry, index) => id === [first.id, other.id][index]),
+        acknowledge: () => {}
+      })
+      delivery.tick()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(resume).toHaveBeenCalledTimes(1)
+      expect(accepted.size).toBe(1)
+      now += 2_000
+      await vi.advanceTimersByTimeAsync(2_001)
+      expect(resume).toHaveBeenCalledTimes(2)
+    } finally {
+      await vi.advanceTimersByTimeAsync(1)
+      vi.useRealTimers()
+      error.mockRestore()
+    }
   })
 })

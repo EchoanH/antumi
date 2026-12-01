@@ -1,4 +1,4 @@
-import type { ChatPermissionMode } from '../chat'
+import type { ChatCommand, ChatPermissionMode } from '../chat'
 import type { ModelPrice } from '../model-cost'
 import type { ProviderWire } from '../model-provider'
 
@@ -8,7 +8,7 @@ export type AgentModeText = { label: string; description: string }
 // the agent's rules here rather than re-encoding them, and a new agent is one more descriptor.
 export type AgentDescriptor = {
   label: string
-  translations?: { en: Partial<Pick<AgentDescriptor, 'modes' | 'environment' | 'usageWhere' | 'nativePlanRun' | 'accountKeys'>> }
+  translations?: { en: Partial<Pick<AgentDescriptor, 'modes' | 'backendNames' | 'environment' | 'usageWhere' | 'nativePlanRun' | 'accountKeys' | 'accountSites'>> }
   // The command the user runs themselves, to sign in or refresh its credentials.
   cli: string
   // Where native credentials come from; separate from Antumi-managed model providers.
@@ -18,6 +18,13 @@ export type AgentDescriptor = {
   // What a new conversation can start in, before the catalog adds auto and the settings bypass.
   // The first is the fallback when defaultStartMode is unavailable.
   startModes: readonly ChatPermissionMode[]
+  // Per-backend start modes when an agent supports multiple backends with different native modes.
+  // Its keys are the backends the user picks among in Settings → Agents, besides auto (agent-backend.ts).
+  backendModes?: Readonly<Record<string, readonly ChatPermissionMode[]>>
+  // How Settings → Agents names each of backendModes' backends.
+  backendNames?: Readonly<Record<string, string>>
+  // What it ran on before it had a choice: a stage that recorded none, and an install from then.
+  legacyBackend?: string
   defaultStartMode: ChatPermissionMode
   // What it runs in as a member of a group chat: it reads the projects and answers in words, and
   // changes nothing. A conversation opened to look into an inbox issue starts in it too.
@@ -56,7 +63,15 @@ export type AgentDescriptor = {
     // platform's, docs/CHANNELS.md). images: whether it still takes pictures then, as it does where
     // they reach the model in the message rather than through a file it reads. Unset, it cannot.
     lockdown?: { images: boolean }
+    // A conversation another one manages (a delegation's member, a squad's) may take the user's
+    // message into its running turn: the agent takes it there or says it did not, and one that came
+    // too late is refused or runs at once, where whoever waits on the turn can see it. Unset: it
+    // takes none into a turn, or may run one later with nothing said, after the work was handed back.
+    managedSteer?: boolean
   }
+  // Sites its sign-in can be done at (TRAE's China and international ones), the first the default: an
+  // account added with one of these ids signs in there. Without it, the agent has one site.
+  accountSites?: readonly { id: string; label: string }[]
   // Accounts it signs in to with an API key instead of in a terminal, each for one edition of its
   // service (capabilities.accounts). only: the accounts added to the user's own are all of this
   // kind, as its sign-in is one for the whole machine.
@@ -64,6 +79,8 @@ export type AgentDescriptor = {
   // Its file tools reach only the primary project: it gets at the others, a task's reference
   // projects among them, through commands alone. Clients say so where it is given several.
   primaryOnlyFiles?: boolean
+  // Commands this driver knows before a session advertises its commands and skills.
+  builtInChatCommands?: readonly ChatCommand[]
   // The native reply embeds its desktop client renders.
   inlineVisualizations?: 'codex'
   // A plan it approves runs on in one of its own modes, named as the agent names them, rather than
@@ -95,4 +112,8 @@ export type AgentDescriptor = {
   prices?: readonly ModelPrice[]
   // Folders under %LOCALAPPDATA% its Windows installer puts the CLI in, which PATH may lack.
   windowsPathDirs?: readonly string[]
+  // How it reaches the network until the user picks in Settings → Agents → Proxy: a service in
+  // mainland China goes direct rather than through a system proxy set to reach services abroad.
+  // Unset, it follows the global proxy.
+  proxyPolicy?: 'noProxy'
 }

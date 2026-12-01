@@ -1,4 +1,4 @@
-import type { AgentAuthentication, AgentCliInstallation, AgentKind, ChatCatalog, ChatModel, ChatPermissionMode, EnvironmentCheck, KnowledgeBase } from '@antumi/protocol'
+import type { AgentAuthentication, AgentCliInstallation, AgentKind, ChatCatalog, ChatModel, ChatPermissionMode, EnvironmentCheck, FileRewind, KnowledgeBase } from '@antumi/protocol'
 import type { AgentCommand, AgentMcpServer, McpServer } from '../agent-command'
 import type { ChatDriver, ChatPreferences, ChatStageOptions } from '../chat-driver'
 import type { ResetCreditUse, UsageSource } from '../usage-source'
@@ -9,10 +9,14 @@ import type { TranscriptSource } from '../agent-transcripts'
 // What a chat stage's agent starts with, which its adapter turns into its own command line. The
 // stream carries every message, the handoff prompt included: none goes in argv.
 export type AgentLaunch = {
+  // The runtime backend selected for this stage.
+  backend?: string | null
   instructions?: string
   providerSessionId: string | null
   resume: boolean
   handoffPath: string | null
+  // The folder it works in, where it starts; unset where the caller has none to give.
+  cwd?: string
   extraProjects: readonly string[]
   preferred?: ChatPreferences
   allowBypass?: boolean
@@ -51,6 +55,11 @@ export type AgentLaunch = {
   // would widen it (folders, readable files, the user's MCP, skills, a vault, bypass). Only an
   // agent whose descriptor says it can is ever handed one.
   lockdown?: { tools: readonly string[] }
+  // Without the memory its CLI keeps by itself (Claude Code's auto memory, Codex's memories): what
+  // the user's own conversations left there is theirs, and a stage running as an agent neither
+  // reads nor adds to it. Project files (CLAUDE.md, AGENTS.md) still load. An adapter whose CLI
+  // has no switch for it ignores this.
+  nativeMemory?: 'off'
 }
 
 // How an agent signs in to more than one account (its descriptor's capabilities.accounts): each in
@@ -63,6 +72,15 @@ export type AccountSupport = {
   // Its CLI's arguments to sign in, and out, in the folder its env names.
   login: readonly string[]
   logout: readonly string[]
+  // Where the agent has several sites to sign in at (its descriptor's accountSites): the variables
+  // that sign in at that one, beside env(home). For sign-in only.
+  site?(site: string): Record<string, string>
+  // Managed runtimes may authenticate over their protocol instead of a CLI subcommand.
+  authCommand?(action: 'login' | 'logout', home?: string): Promise<AgentCommand & { backend?: string }>
+  // Synchronizes credentials after a login terminal exits successfully.
+  afterLogin?(home: string | undefined, backend?: string): Promise<void>
+  // Preserves account data before its private folder is deleted.
+  beforeRemove?(home: string): Promise<void>
   // Its sign-in is an interactive session that asks to trust the folder it starts in, warning of
   // the home folder: it starts in an empty folder of Antumi's instead.
   signInFolder?: boolean
@@ -74,10 +92,23 @@ export type AccountSupport = {
 export type AgentDetection = Omit<EnvironmentCheck, 'tool'>
 
 // A one-off request: the prompt on stdin or in argv, and the answer on stdout or in a file.
-export type QuickCommand = { command: string; args: string[]; stdin: string | null; output: 'stdout' | 'file'; env?: Record<string, string> }
+export type QuickCommand = { command: string; args: string[]; stdin: string | null; output: 'stdout' | 'file'; env?: Record<string, string>; unsetEnv?: readonly string[] }
 
 // How long an agent is given to obey a cancel, then a TERM, before it is stopped harder.
 export type CancelGrace = { cancelGraceMs: number; termGraceMs: number }
+
+// The agent's session as it is taken back outside its process: its id, and the folder it ran in.
+export type RewindSession = { providerSessionId: string; cwd: string }
+
+// Takes a session back without its process (AgentAdapter.session.rewind.outside). find turns what the
+// driver's rewindTarget named into the agent's own message, or throws a Rejection saying why it cannot;
+// preview says what putting the files back would change, changing nothing; rewind takes the session
+// back to just before the message, its files too where asked, and says what of them it put back.
+export type SessionRewind = {
+  find(at: RewindSession, target: unknown): Promise<string>
+  preview(at: RewindSession, messageId: string): Promise<FileRewind>
+  rewind(at: RewindSession, messageId: string, files: boolean): Promise<FileRewind>
+}
 
 // The stage an adapter's launch steps act for.
 export type AgentStage = { sessionsRoot: string; conversationId: string; stageId: string; planOnly: boolean }
@@ -98,10 +129,21 @@ export interface AgentAdapter {
     native?: { roots: Partial<Record<NodeJS.Platform, readonly string[]>>; args: readonly string[]; latestUrl?: string; tagPrefix?: string }
   }
   readonly kind: AgentKind
+  // Resolves the active backend for a new stage.
+  resolveBackend?(): Promise<string | null>
+  // The user's choice among its descriptor's backends, or auto (backendChoice), at core's start and
+  // whenever it changes.
+  chooseBackend?(choice: string): void
   createDriver(stageId: string, options: ChatStageOptions): ChatDriver
   command(launch: AgentLaunch): AgentCommand
   // Antumi's modes it can start in; a start asking another is refused before anything runs.
   readonly permissionModes: readonly string[]
+  // Backend-specific modes; without this hook, permissionModes applies.
+  permissionModesFor?(backend?: string | null): readonly string[]
+  // Permission modes that require restarting the process (with session resume) to enter or leave.
+  restartForModes?(backend?: string | null): readonly ChatPermissionMode[]
+  // True when each account keeps isolated provider session storage so another account cannot resume its sessionId.
+  accountScopedSessions?(backend?: string | null): boolean
   // The mode a stage starts in when the chosen one is not among its modes; without one, the CLI's
   // own default stands.
   readonly fallbackMode?: ChatPermissionMode
@@ -116,6 +158,11 @@ export interface AgentAdapter {
     // How it takes its own session over in a fork: at any turn (a fork point), only whole (so only
     // from the latest turn), or not at all. Where it cannot, the fork starts from a handoff.
     nativeFork: 'any' | 'latest' | 'none'
+    // Takes its own session back to just before one of the user's messages and goes on in it (the
+    // driver's rewindTo): any of them, or only the latest; files: putting back what it changed too.
+    // Without it, an edit in place forks the session where nativeFork is 'any'. outside: it is taken
+    // back from outside its process, while that is stopped, rather than by the driver's rewindTo.
+    rewind?: { messages: 'any' | 'latest'; files: boolean; outside?: SessionRewind }
   }
   // How long its handshake may take, where the host's own wait is too short.
   readonly startTimeoutMs?: number
@@ -124,14 +171,19 @@ export interface AgentAdapter {
   // A model provider's models under the ids it takes them by, for an agent that can run on one
   // (its descriptor's capabilities.modelProviders); its command then takes AgentLaunch.provider.
   providerModels?(provider: Pick<ProviderLaunch, 'providerId' | 'models' | 'defaultModel'>): ChatModel[]
+  // Resolves an equivalent model id (such as an earlier [1M] spelling) to one of providerModels'.
+  matchProviderModel?(model: string, offered: readonly ChatModel[]): ChatModel | undefined
   // The sessions it kept of its runs outside Antumi, which an imported conversation resumes.
   readonly transcripts?: TranscriptSource
   readonly usageTranscripts?: { format: 'claude' | 'codex'; home(home?: string): string }
   readonly warmup?: { probe: QuickCommand; args(printed: string): string[] }
   // Its models without a chat to read them from; without it, a probe of its chat protocol.
-  catalog?(cwd: string): Promise<ChatCatalog | null>
+  catalog?(cwd: string, account?: { id: string; home?: string; env?: Record<string, string> }): Promise<ChatCatalog | null>
   // A chat stage lists reasoning levels only for the model it currently runs, not the whole catalog.
   readonly partialStageCatalog?: boolean
+  // Its chat protocol lists commands and skills before any session or thread is opened, so a chat
+  // not yet started can offer them; one that opens a session to list them would leave one behind.
+  readonly discoversCommands?: boolean
   // How the environment check finds it; without it, its kind on PATH, asked for --version.
   detect?(pathEnv: string, platform: NodeJS.Platform): Promise<AgentDetection>
   // null: it could not tell.
@@ -161,7 +213,7 @@ export interface AgentAdapter {
     // arguments naming files the step wrote, and variables pointing at them. A file that must not
     // outlive the process goes in the stage's own private folder (stage-launch.ts), which core
     // removes once the process is gone.
-    prepare(stage: AgentStage, mcp: McpServer | undefined, launch: AgentLaunch): Promise<{ command?: string; args?: readonly string[]; env?: Record<string, string> }>
+    prepare(stage: AgentStage, mcp: McpServer | undefined, launch: AgentLaunch): Promise<{ command?: string; args?: readonly string[]; env?: Record<string, string>; unsetEnv?: readonly string[] }>
     // After its handshake, before its first message.
     ready(stage: AgentStage): Promise<void>
   }

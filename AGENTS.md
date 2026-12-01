@@ -54,6 +54,7 @@ A change a user can notice gets a line in `CHANGELOG.md` under `## 未发布`, i
 - A fix says what no longer goes wrong (「X 不再 Y」), not how it used to.
 - At most one limit worth knowing (「仅 macOS」); the rest is for the docs.
 - Things go by the names the interface shows, never an RPC, field or component.
+- A contributor's change ends with 「（感谢 @<GitHub 账号> 贡献）」, crediting the account that opened the PR. Thanks go here and in release notes, never in the app's interface.
 
 ```
 - 支持 OpenCode 2：可用全部权限模式（含定时和例程），显示真实可用的模型和每轮用量。

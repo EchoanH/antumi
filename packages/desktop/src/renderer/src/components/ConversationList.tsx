@@ -20,7 +20,7 @@ import { hasPrimaryModifier } from '../shortcut-keys'
 import { conversationGlyph, conversationState, timeAgo } from '../conversation-state'
 import { agentLabel } from '../labels'
 import { CONVERSATION_DENSITIES, CONVERSATION_GROUPS, CONVERSATION_KINDS, CONVERSATION_SORTS, MAX_PROJECT_NAME, setPreference, usePreferences, type Preferences } from '../preferences'
-import { beginHandoff, ConversationContextMenu, newConversation, renameConversation } from './ConversationActions'
+import { beginHandoff, ConversationContextMenu, newConversation, newConversationInProject, renameConversation } from './ConversationActions'
 import { ConversationMark } from './ConversationStatus'
 import { ConversationGroupActivity } from './ConversationGroupActivity'
 import { ConversationPeek, DiscussionPeek, useConversationPeek } from './ConversationPeek'
@@ -29,7 +29,6 @@ import { ContextMenu, MenuCheckboxItem, MenuItem, menuPoint, MenuRadioItem, Menu
 import { AgentIcon, BoardIcon, ChatIcon, ChevronDownIcon, CloseIcon, FolderIcon, GroupChatIcon, PencilIcon, PinIcon, PlusIcon, SlidersIcon } from './icons'
 import { ProjectIcon } from './ProjectIcon'
 import { projectName, projectNames } from './ProjectPicker'
-import { SidebarCollapseButton } from './SidebarCollapseButton'
 import { SidebarSearchField, SidebarSearchToggle } from './SidebarSearch'
 import { TitleEditor } from './TitleEditor'
 import { renameProject } from '../project-names'
@@ -262,7 +261,6 @@ function ViewMenu({ at, trigger, archived, kinds, onClose }: { at: MenuPoint; tr
 
 export function ConversationList() {
   const now = useMinute()
-  const [collapsed, setCollapsed] = useState(false)
   const conversations = useCore((s) => s.conversations)
   const discussions = useCore((s) => s.discussions)
   const tasks = useCore((s) => s.tasks)
@@ -471,16 +469,17 @@ export function ConversationList() {
   }
 
   return (
-    <nav className="conversation-list" data-collapsed={collapsed} data-density={density} aria-label={t('ConversationList.conversations')}>
+    <nav className="conversation-list" data-density={density} aria-label={t('ConversationList.conversations')}>
       <header className="task-list-header">
-        <SidebarCollapseButton icon={<ChatIcon />} label={t('sidebar.conversations')} count={visible.length} collapsed={collapsed} controls="sidebar-conversations" onToggle={() => setCollapsed((value) => !value)} />
+        <h2 className="sidebar-section-title">
+          <span className="sidebar-section-icon"><ChatIcon /></span>
+          <span>{t('sidebar.conversations')}</span>
+          <span className="count">{visible.length}</span>
+        </h2>
         <SidebarSearchToggle
           label={t('ConversationList.searchConversations')}
           query={query}
-          onToggle={() => {
-            setQuery((current) => (current === null ? '' : null))
-            setCollapsed(false)
-          }}
+          onToggle={() => setQuery((current) => (current === null ? '' : null))}
         />
         <button
           ref={viewButton}
@@ -499,16 +498,16 @@ export function ConversationList() {
         </button>
         <button type="button" className="icon-button task-list-add sidebar-add" aria-label={t('ConversationList.newConversation')} onClick={() => newConversation()}><PlusIcon /></button>
       </header>
-      {query !== null && !collapsed && (
+      {query !== null && (
         <SidebarSearchField label={t('ConversationList.searchConversations')} placeholder={t('ConversationList.titleProjectNameOrChatContent')} query={query} onChange={setQuery} />
       )}
-      {kinds !== 'all' && !collapsed && (
+      {kinds !== 'all' && (
         <p className="conversation-list-filter">
           <span>{KINDS_LABEL[kinds]}</span>
           <button type="button" className="icon-button" aria-label={t('ConversationList.showAllKinds')} data-tooltip={t('ConversationList.showAllKinds')} onClick={() => setPreference('conversationKinds', 'all')}><CloseIcon /></button>
         </p>
       )}
-      <div id="sidebar-conversations" className="sidebar-section-content" hidden={collapsed}>
+      <div id="sidebar-conversations" className="sidebar-section-content">
       {free.length === 0 ? <p className="task-list-empty">{kinds === 'discussions' ? t('ConversationList.noGroupChatsYet') : kinds === 'tasks' ? t('ConversationList.noStartedTasksYet') : t('ConversationList.noConversationsYetClickAtTheTopRight')}</p> :
         visible.length === 0 && archived.length === 0 ? snippets && <p className="task-list-empty">{tr('ConversationList.noConversationsMatch', { needle: needle })}</p> :
         groups.map((group) => {
@@ -540,7 +539,7 @@ export function ConversationList() {
                   className="icon-button conversation-group-new sidebar-add"
                   aria-label={t('ConversationList.newConversationIn', { value1: group.label })}
                   title={t('ConversationList.newConversationIn', { value1: group.label })}
-                  onClick={() => group.project && newConversation([group.project])}
+                  onClick={() => group.project && void newConversationInProject(group.project)}
                 >
                   <PlusIcon />
                 </button>

@@ -1,29 +1,39 @@
-import type { ChatReference, ChatQueued, ChatDecision, ChatImage, ChatItem, ChatModel, ChatOption, ChatPermissionMode, ChatTurnActivity, KnowledgeBase } from '@antumi/protocol'
+import { hasLeadingChatReference, parseQuotes, type ChatReference, type ChatQueued, type FileRewind, type ChatDecision, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatPermissionMode, type ChatTurnActivity, type KnowledgeBase } from '@antumi/protocol'
 import type { AttachmentFile } from './attachment-store'
 import type { ChatItems } from './chat-items'
 import type { UsageReport } from './usage-source'
 import type { AgentMcpServer, McpServer } from './agent-command'
 
+export function isLiteralSlashPrompt(text: string, references?: readonly ChatReference[]): boolean {
+  return hasLeadingChatReference(text, references) || parseQuotes(text).quotes.length > 0
+}
+
 // What happened in a chat stage, in order: a frame from the agent or to it, a note Antumi made,
 // the process ending. A stage's log holds these, and replaying them rebuilds the stage.
 export type ChatRecord =
   | { dir: 'receipt'; at: number; ref: string }
+  | { dir: 'undelivered'; at: number; ref: string }
+  | { dir: 'retry'; at: number; noticeId: string; ref: string }
   | { dir: 'in'; at: number; frame: unknown }
   // ref names the item an outgoing user message becomes, images what it showed the agent.
-  | { dir: 'out'; at: number; frame: unknown; ref?: string; images?: ChatImage[]; references?: ChatReference[] }
+  // strict: a message for the running turn alone (ChatHost.steerInto): an agent that refuses it
+  // drops it, saying so in a notice named `steer-refused:<ref>`, rather than keep it for the next turn.
+  | { dir: 'out'; at: number; frame: unknown; ref?: string; images?: ChatImage[]; references?: ChatReference[]; strict?: boolean; deliveryAttempt?: string; literalSlashPrompt?: boolean }
   | {
       dir: 'note'
       at: number
       level: 'info' | 'warning' | 'error'
       text: string
       id?: string
-      action?: { kind: 'retryTurn'; userItemId: string; stop?: boolean } | null
+      action?: { kind: 'retryTurn'; userItemId: string; stop?: boolean; sync?: boolean } | null
     }
   // The user switched an option; an agent that takes options per turn applies it from here.
   | { dir: 'option'; at: number; option: ChatOption; value: string }
   // A message to wait for the turn to end (ref names its user item); text null with a ref drops
   // that one, or with release lets a held one go; text null alone drops them all.
-  | { dir: 'queue'; at: number; text: string | null; ref?: string; images?: ChatImage[]; references?: ChatReference[]; release?: boolean; held?: boolean }
+  // before restores a failed send to its original position without clearing the queue; move
+  // reorders without releasing it.
+  | { dir: 'queue'; at: number; text: string | null; ref?: string; images?: ChatImage[]; references?: ChatReference[]; release?: boolean; held?: boolean; before?: string; move?: 'up' | 'down'; edit?: boolean; deliveryAttempt?: string; literalSlashPrompt?: boolean }
   | { dir: 'exit'; at: number; code: number | null; stderr: string }
   // An item as another record showed it: a session run outside Antumi, imported.
   | { dir: 'item'; at: number; item: ChatItem }
@@ -46,6 +56,17 @@ export function messageText(text: string, images: readonly ChatImage[]): string 
   return text ? `${text}\n\n${note}` : note
 }
 
+// What the chat says of a message meant for the running turn alone that the agent refused: it went
+// nowhere, so the words are kept here for the user to send again.
+// What a driver's rewound answers where the files were asked back but the agent has none to put
+// back: the session can still be taken back without them.
+export const NO_FILES_TO_REWIND = '这一轮没有可撤回的文件改动'
+
+export function steerRefusedText(text: string, why: string): string {
+  const said = text.length > 300 ? `${text.slice(0, 300)}…` : text
+  return `没能插进正在进行的这一轮（${why}），这句话没有发送：${said}`
+}
+
 // An image going with a message, as the store holds it: an agent takes the path, or the bytes.
 export type ChatImageFile = ChatImage & AttachmentFile
 
@@ -63,6 +84,8 @@ export type ChatAnswer = { decision: ChatDecision; choice?: string; mode?: ChatP
 export const WHOLE_SESSION_FORK = 'whole-session'
 
 export type ChatStageOptions = {
+  // The runtime backend selected for this stage.
+  backend?: string | null
   // An external asker's conversation: only the channel tools, with no local environment access.
   lockdown?: boolean
   instructions?: string
@@ -136,9 +159,9 @@ export interface ChatDriver {
   activeTurnRef?(): string | null
   providerSessionId(): string | null
   // Frames for the user's actions; each throws a Rejection when the stage cannot take it now.
-  send(text: string, images?: readonly ChatImageFile[]): ChatOutgoing
+  send(text: string, images?: readonly ChatImageFile[], references?: readonly ChatReference[], literalSlashPrompt?: boolean): ChatOutgoing
   // A message into the running turn, for an agent that takes one (canSteer); a Rejection otherwise.
-  steer(text: string, images?: readonly ChatImageFile[]): ChatOutgoing
+  steer(text: string, images?: readonly ChatImageFile[], references?: readonly ChatReference[], literalSlashPrompt?: boolean): ChatOutgoing
   canSteer(): boolean
   respond(requestId: string, answer: ChatAnswer): unknown[]
   // A question the agent asked in passing, which nothing waits on: answered by a message rather
@@ -171,6 +194,19 @@ export interface ChatDriver {
   suggestion?(): string | null
   // Frames that stop (or restart) the suggestions without restarting the agent.
   pauseSuggestions?(paused: boolean): unknown[]
+  // For an agent that keeps checkpoints of the files it edits (Claude Code): the one taken as the
+  // message with this ref went out, or null; rewindFiles asks to put the files back as they were
+  // then (dryRun: only say what would change), fileRewind reads its answer.
+  checkpointOf?(ref: string): string | null
+  rewindFiles?(checkpoint: string, dryRun: boolean): unknown
+  fileRewind?(frame: unknown): FileRewind | 'pending'
+  // For an agent that takes its own session back in place (AgentAdapter.session.rewind): what names
+  // the user's message with this ref to it, or null; rewindTo is the request that takes the session
+  // back to just before it (sends: the request goes on with the text, as a turn of its own),
+  // rewound reads the answer: null once done, or why not.
+  rewindTarget?(ref: string): unknown
+  rewindTo?(target: unknown, text: string, files: boolean): { frame: unknown; sends: boolean }
+  rewound?(frame: unknown): string | null | 'pending'
   // For an agent whose turns Antumi watches for a stall (AgentAdapter.turns.firstFrameTimeoutMs).
   turnSignal?(frame: unknown, dir: 'in' | 'out'): TurnSignal | null
 }

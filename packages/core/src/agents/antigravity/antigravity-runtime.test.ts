@@ -23,11 +23,27 @@ describe('Antigravity runtime', () => {
     const windows = '/mnt/c/Windows/System32/rundll32.exe'
     const executable = (file: string) => file === windows
     const wsl = { WSL_INTEROP: '/run/WSL/socket' }
-    expect(antigravityBrowserEnv('linux', wsl, executable)).toEqual({ BROWSER: `${windows} url.dll,FileProtocolHandler %s &` })
+    expect(antigravityBrowserEnv('linux', wsl, executable)).toEqual({ BROWSER: `${windows} url.dll,FileProtocolHandler %s` })
     expect(antigravityBrowserEnv('linux', { ...wsl, BROWSER: 'custom-browser' }, executable)).toEqual({})
     expect(antigravityBrowserEnv('linux', {}, executable)).toEqual({})
     expect(antigravityBrowserEnv('linux', wsl, () => false)).toEqual({})
     expect(antigravityBrowserEnv('win32', wsl, executable)).toEqual({})
+  })
+
+  it.skipIf(process.platform === 'win32')('passes the OAuth URL through xdg-open browser expansion without extra arguments', () => {
+    const windows = '/mnt/c/Windows/System32/rundll32.exe'
+    const env = antigravityBrowserEnv('linux', { WSL_INTEROP: '/run/WSL/socket' }, file => file === windows)
+    const url = 'https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A44138%2Fauth%2Fcallback&state=EXAMPLE'
+    // xdg-open expands BROWSER with command substitution, which does not interpret shell operators.
+    const result = spawnSync('/bin/sh', ['-c', String.raw`
+capture_browser() { printf '%s\n' "$@"; }
+browser=$BROWSER
+$(printf "$browser" "$1")
+`, 'browser-probe', url], {
+      encoding: 'utf8', env: { ...process.env, BROWSER: env.BROWSER?.replace(windows, 'capture_browser') }
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout.trimEnd().split('\n')).toEqual(['url.dll,FileProtocolHandler', url])
   })
 
   it('downloads the pinned archive, checks its hash and renames it into place', () => {
@@ -42,6 +58,18 @@ describe('Antigravity runtime', () => {
     const windows = antigravityInstallation('win32', { platform: 'win32', arch: 'x64', home: "C:\\Users\\o'neil\\.antumi" })
     expect(windows?.command).toContain(`$d = 'C:\\Users\\o''neil\\.antumi\\runtimes\\antigravity-acp\\${ANTIGRAVITY_VERSION}'`)
     expect(antigravityInstallation('freebsd', { ...host, platform: 'freebsd' })).toBeNull()
+  })
+
+  it('uses injected proxy variables for Windows downloads and bypasses the OS default', () => {
+    const command = antigravityInstallation('win32', { platform: 'win32', arch: 'x64', home: 'C:\\antumi' })?.command
+    expect(command).toContain('Get-Command curl.exe -CommandType Application')
+    expect(command).toContain('curl.exe -fL --progress-bar')
+    expect(command).toContain("if ($LASTEXITCODE -ne 0) { throw 'Antigravity download failed' }")
+    expect(command).toContain('$p = $env:HTTPS_PROXY; if (!$p) { $p = $env:HTTP_PROXY }; if (!$p) { $p = $env:ALL_PROXY }')
+    expect(command).toContain("$p -notmatch '^https?://'")
+    expect(command).toContain('if ($p) { Invoke-WebRequest @download -Proxy $p } else { Invoke-WebRequest @download }')
+    expect(command).toContain('[System.Net.WebRequest]::DefaultWebProxy = $null')
+    expect(command).toContain('finally { [System.Net.WebRequest]::DefaultWebProxy = $previousProxy }')
   })
 
   it.skipIf(!linuxHost || !commandPath('python3'))('installs with Python when unzip is missing and keeps both programs executable', async () => {

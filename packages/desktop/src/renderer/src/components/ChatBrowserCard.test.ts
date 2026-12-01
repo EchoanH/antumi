@@ -8,7 +8,7 @@ const opened = vi.hoisted(() => new Set<string>())
 vi.mock('../appearance', () => ({ isDarkTheme: () => false, onThemeChange: () => () => {} }))
 vi.mock('../chat-disclosure', async (original) => ({ ...await original<typeof import('../chat-disclosure')>(), useDisclosure: (key: string) => [opened.has(key), () => {}] }))
 vi.mock('../core-store', () => ({
-  useCore: () => false, showBrowserTab: vi.fn(), showTerminal: vi.fn()
+  useCore: () => false, useAgentMemorySupported: () => false, showBrowserTab: vi.fn(), showTerminal: vi.fn()
 }))
 vi.mock('../attachment-images', () => ({ useImageUrl: () => 'data:image/png;base64,test' }))
 vi.mock('./ChatMarkdown', () => ({ LocalImageViewer: () => null }))

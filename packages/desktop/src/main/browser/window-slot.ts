@@ -29,7 +29,8 @@ export interface SlotWindow {
 // has it. The tabs themselves live on regardless.
 // A tab off the panel rests hidden in the main window, its frames and timers held back as any
 // hidden page's are: a view out of every window counts as on show and runs them at full rate. One
-// the agent works in leaves the window for that while, since its clicks wait on a page that paints.
+// the agent works in leaves the window for that while, since its clicks wait on a page that paints;
+// so does the tab on show while a menu or dialog covers the panel, which it must not paint over.
 export class WindowSlot {
   private main: SlotWindow | null = null
   private host: SlotWindow | null = null
@@ -106,12 +107,13 @@ export class WindowSlot {
   rest(view: HostView): void {
     this.views.add(view)
     this.awake.delete(view)
-    if (this.shown?.view !== view) this.park(view)
+    if (this.shown?.view !== view || this.occluded) this.park(view)
+    else this.place()
   }
 
   wake(view: HostView): void {
     this.awake.add(view)
-    if (this.shown?.view !== view) this.unpark(view)
+    if (this.shown?.view !== view || this.occluded) this.free(view)
   }
 
   // Its tab went: the view is no window's to hold.
@@ -162,7 +164,8 @@ export class WindowSlot {
     if (!host || host.isDestroyed() || !shown) return
     shown.view.setVisible(false)
     if (host.contentView.children.includes(shown.view)) host.contentView.removeChildView(shown.view)
-    this.park(shown.view)
+    if (this.awake.has(shown.view)) this.free(shown.view)
+    else this.park(shown.view)
   }
 
   private park(view: HostView): void {
@@ -170,6 +173,11 @@ export class WindowSlot {
     if (!main || main.isDestroyed() || !this.views.has(view) || this.awake.has(view)) return
     view.setVisible(false)
     if (!main.contentView.children.includes(view)) main.contentView.addChildView(view)
+  }
+
+  private free(view: HostView): void {
+    this.unpark(view)
+    view.setVisible(true)
   }
 
   private unpark(view: HostView): void {

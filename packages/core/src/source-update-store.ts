@@ -19,6 +19,19 @@ export type StoredComment = z.infer<typeof StoredComment>
 const JsonRow = z.object({ data: z.string() })
 const targetKey = (target: SourceUpdateTarget) => `${target.kind}:${target.id}`
 
+// Called with the task store's transaction so the owner and its delivery history change together.
+export function transferSourceUpdates(db: DatabaseSync, from: SourceUpdateTarget, to: SourceUpdateTarget, generation: string): void {
+  const row = db.prepare('SELECT data FROM source_targets WHERE id=?').get(targetKey(from))
+  if (!row) return
+  const record = SourceTargetRecord.parse(JSON.parse(JsonRow.parse(row).data))
+  db.prepare('DELETE FROM source_targets WHERE id=?').run(targetKey(from))
+  db.prepare('INSERT INTO source_targets(id,data) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data')
+    .run(targetKey(to), JSON.stringify({ ...record, target: to, generation }))
+  db.prepare(`UPDATE source_deliveries SET data=json_set(data, '$.target', json(?), '$.generation', ?)
+    WHERE json_extract(data, '$.target.kind')=? AND json_extract(data, '$.target.id')=?`)
+    .run(JSON.stringify(to), generation, from.kind, from.id)
+}
+
 // The schema is migrated by TaskStore before this connection opens.
 export class SourceUpdateStore {
   private readonly db: DatabaseSync

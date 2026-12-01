@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { detectOpenCode, opencodeCompatible, parseOpenCodeModels } from './opencode-cli'
+import { detectOpenCode, opencodeApi, opencodeCompatible, parseOpenCodeModels } from './opencode-cli'
 
 let root: string
 const executable = (body: string) => writeFileSync(path.join(root, 'opencode'), `#!${process.execPath}\n${body}`, { mode: 0o755 })
@@ -40,5 +40,24 @@ describe('OpenCode CLI', () => {
     ] })
     expect(parseOpenCodeModels('not json')).toBeNull()
     expect(parseOpenCodeModels(JSON.stringify({ data: [] }))).toBeNull()
+  })
+
+  it.skipIf(process.platform === 'win32')('asks its API through a private server in the session\'s folder, and says why it refused', async () => {
+    const pathEnv = process.env.PATH
+    process.env.PATH = `${root}${path.delimiter}${pathEnv ?? ''}`
+    try {
+      executable(`const args = process.argv.slice(2)
+if (args[0] === '--version') { console.log('2.1.1'); process.exit(0) }
+if (args.includes('/commit')) process.exit(0)
+if (args.includes('/gone')) { console.log(JSON.stringify({ _tag: 'MessageNotFoundError', message: 'Message not found: msg_x' })); console.error('HTTP 404 Not Found'); process.exit(1) }
+console.log(JSON.stringify({ args, cwd: process.cwd(), autoupdate: process.env.OPENCODE_DISABLE_AUTOUPDATE }))`)
+      expect(await opencodeApi('POST', '/api/session/ses_1/revert/stage', root, { messageID: 'msg_1', files: true })).toEqual({
+        args: ['api', '--standalone', 'POST', '/api/session/ses_1/revert/stage', '--data', '{"messageID":"msg_1","files":true}'], cwd: realpathSync(root), autoupdate: '1'
+      })
+      expect(await opencodeApi('POST', '/commit', root)).toBeNull()
+      await expect(opencodeApi('GET', '/gone', root)).rejects.toThrow('Message not found: msg_x')
+    } finally {
+      process.env.PATH = pathEnv
+    }
   })
 })

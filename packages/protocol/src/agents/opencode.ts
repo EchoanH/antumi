@@ -29,7 +29,8 @@ export const opencode: AgentDescriptor = {
   defaultStartMode: 'ask',
   discussionMode: 'readOnly',
   readOnlyMode: 'readOnly',
-  capabilities: { unattended: true, bypass: true, autoMode: false, pathMentions: false, optionsWhileBusy: false, skills: true, userMcp: true, modelProviders: ['openai-chat', 'openai-responses', 'anthropic'], accounts: false },
+  // managedSteer: from 2.3, through its steering extension; an earlier release takes none.
+  capabilities: { unattended: true, bypass: true, autoMode: false, pathMentions: false, optionsWhileBusy: false, skills: true, userMcp: true, modelProviders: ['openai-chat', 'openai-responses', 'anthropic'], accounts: false, managedSteer: true },
   environment: {
     role: '聊天界面以 `opencode acp` 运行它；没装也可以使用其他 Agent。',
     install: 'npm install -g @opencode/cli',

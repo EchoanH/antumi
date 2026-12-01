@@ -1,0 +1,49 @@
+{
+  "routerMap": [
+    {
+      "name": "pair",
+      "pageSourceFile": "src/main/ets/pages/Pair.ets",
+      "buildFunction": "PairBuilder"
+    },
+    {
+      "name": "chat",
+      "pageSourceFile": "src/main/ets/pages/Chat.ets",
+      "buildFunction": "ChatBuilder"
+    },
+    {
+      "name": "settings",
+      "pageSourceFile": "src/main/ets/pages/Settings.ets",
+      "buildFunction": "SettingsBuilder"
+    },
+    {
+      "name": "computers",
+      "pageSourceFile": "src/main/ets/pages/Computers.ets",
+      "buildFunction": "ComputersBuilder"
+    },
+    {
+      "name": "new",
+      "pageSourceFile": "src/main/ets/pages/NewConversation.ets",
+      "buildFunction": "NewConversationBuilder"
+    },
+    {
+      "name": "handoff",
+      "pageSourceFile": "src/main/ets/pages/Handoff.ets",
+      "buildFunction": "HandoffBuilder"
+    },
+    {
+      "name": "tasks",
+      "pageSourceFile": "src/main/ets/pages/Tasks.ets",
+      "buildFunction": "TasksBuilder"
+    },
+    {
+      "name": "task",
+      "pageSourceFile": "src/main/ets/pages/TaskDetail.ets",
+      "buildFunction": "TaskBuilder"
+    },
+    {
+      "name": "newTask",
+      "pageSourceFile": "src/main/ets/pages/NewTask.ets",
+      "buildFunction": "NewTaskBuilder"
+    }
+  ]
+}

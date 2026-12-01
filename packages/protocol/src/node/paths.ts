@@ -15,6 +15,8 @@ export type AntumiPaths = {
   database: string
   coreEndpoint: string
   worktrees: string
+  // Every folder worktrees were laid out under, the user's picks among them, so none is lost track of.
+  worktreeRoots: string
   daemonSocket: string
   // Task source instances and their settings; no secrets.
   sourcesConfig: string
@@ -52,6 +54,7 @@ export function antumiPaths(home: string = antumiHome()): AntumiPaths {
     database: path.join(home, 'antumi.db'),
     coreEndpoint: path.join(home, 'core.json'),
     worktrees: path.join(home, 'worktrees'),
+    worktreeRoots: path.join(home, 'worktree-roots.json'),
     daemonSocket: daemonSocketPath(home),
     sourcesConfig: path.join(home, 'sources.json'),
     credentials: path.join(home, 'credentials.json'),

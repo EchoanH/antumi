@@ -1,7 +1,7 @@
 import { getLocale, localized, t, tr } from '../i18n'
 import { useCallback, useEffect, useState, useRef, type KeyboardEvent } from 'react'
 import { itemKey, type PlanItem } from '../chat-state'
-import { composeFeedback, setQuotes, useQuotes } from '../chat-quotes'
+import { composeFeedback, removeQuote, setQuoteNote, setQuotes, useQuotes } from '../chat-quotes'
 import { planMarkdownFilename } from '../plan-markdown'
 import { QuoteCards } from './ChatQuoteCards'
 import { PlanComments } from './PlanComments'
@@ -258,7 +258,12 @@ export function ChatPlanCard({ conversationId, item, modes }: { conversationId: 
           )}
         </div>
       )}
-      {commented && <QuoteCards conversationId={conversationId} quotes={quotes} onDone={() => noteInput.current?.focus()} />}
+      {commented && <QuoteCards
+        quotes={quotes}
+        onNote={(id, note) => setQuoteNote(conversationId, id, note)}
+        onRemove={(id) => removeQuote(conversationId, id)}
+        onDone={() => noteInput.current?.focus()}
+      />}
       <div className="chat-approve-options" role="radiogroup" aria-label={t('ChatPlan.howToRespond')}>
         {choices.map((each, index) => (
           <div

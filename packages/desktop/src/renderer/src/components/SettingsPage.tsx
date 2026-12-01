@@ -2,9 +2,11 @@ import { UsageSettings } from './UsageSettings'
 import { getLocale, localized, messageSearchText, t, tr, useLocale } from '../i18n'
 import type { BrowserSite, BrowserStatus, WireUsage } from '@antumi/protocol'
 import { useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react'
+import { ProviderPicker } from './ProviderPicker'
+import { useProviderCatalog } from '../agent-models'
 import { AGENT_KINDS, agentDescriptor, LANGUAGE_NAMES, PROTOCOL_VERSION, quickModel, TRANSLATE_LANGUAGES, UNATTENDED_MODES, type AgentKind, type SourceDescriptor, type UnattendedMode } from '@antumi/protocol'
 import packageJson from '../../../../package.json'
-import { perform, setAwakeMode, setChatSettings, setSettingsOpen, useAwakeSupported, useCore, useBrowserSupported, useChatCommandsSupported, useConversationArchiveSupported, useKnowledgeBaseSupported, useMcpServersSupported, useModelProvidersSupported, useSessionImportSupported, useAccountsSupported, useProjectConfigEditSupported, useSkillsSupported, useTranslateSupported, useWireLogSupported } from '../core-store'
+import { perform, setAwakeMode, setChatSettings, setSettingsOpen, useAwakeSupported, useCore, useBrowserSupported, useChatCommandsSupported, useConversationArchiveSupported, useKnowledgeBaseSupported, useMcpServersSupported, useModelProvidersSupported, useSessionImportSupported, useAccountsSupported, useAgentProxySupported, useProjectConfigEditSupported, useSkillsSupported, useTranslateSupported, useWireLogSupported } from '../core-store'
 import { MAX_PROJECT_NAME, setPreference, usePreferences, type Preferences } from '../preferences'
 import { renameProject } from '../project-names'
 import { ProjectColorPicker } from './ProjectColorPicker'
@@ -14,13 +16,13 @@ import { UNATTENDED_LABEL } from '../schedules'
 import { askConfirm } from '../confirm-dialog'
 import { modeLabel } from './ChatOptionsBar'
 import { detectedAgents, useInstalledAgents } from '../installed-agents'
-import { useAgentCatalog } from '../agent-models'
 import { ChatPicker } from './ChatPicker'
 import { PluginSettings } from './PluginSettings'
 import { InstalledAgentsSettings } from './InstalledAgentsSettings'
 import { TitleNamingSettings } from './TitleNamingSettings'
 import { AutoArchiveSettings } from './AutoArchiveSettings'
 import { WorktreeCleanSettings } from './WorktreeCleanSettings'
+import { WorktreeRootSettings } from './WorktreeRootSettings'
 import { PullRequestSettings } from './PullRequestSettings'
 import { agentLabel, agoText } from '../labels'
 import { appVersion, canNotify, canShowIsland, canShowRequestPopup } from '../desktop-bridge'
@@ -38,6 +40,7 @@ import {
   FolderIcon,
   GaugeIcon,
   GlobeIcon,
+  MegaphoneIcon,
   ArrowUpIcon,
   PlugIcon,
   CloudIcon,
@@ -51,6 +54,7 @@ import {
   BoltIcon,
   RobotIcon,
   PulseIcon,
+  ProxyIcon,
   TerminalIcon, PhoneIcon, ArchiveIcon, LaptopIcon, MonitorIcon } from './icons'
 import { ChatCommandSettings } from './ChatCommandSettings'
 import { KnowledgeBaseSettings } from './KnowledgeBaseSettings'
@@ -60,6 +64,7 @@ import { SessionImportSettings } from './SessionImportSettings'
 import { ArchivedConversationSettings } from './ArchivedConversationSettings'
 import { ModelProviderSettings } from './ModelProviderSettings'
 import { AgentAccountSettings } from './AgentAccountSettings'
+import { AgentProxySettings } from './AgentProxySettings'
 import { CopyButton } from './CopyButton'
 import { checkStatusText, GIT_INSTALL_HINT } from '../environment-text'
 import { settingsSectionOf } from './SourceInboxView'
@@ -130,8 +135,11 @@ function WindowTraySettings() {
 // The model one agent does small jobs with: its cheapest by default, which the first option names, or
 // one the user picked from its catalog.
 function QuickModelPicker({ agent }: { agent: AgentKind }) {
-  const catalog = useAgentCatalog(agent, true)
-  const picked = usePreferences((s) => s.quickModels[agent]) ?? ''
+  const [providerId, setProviderId] = useState<string | null>(null)
+  const provider = useCore((state) => state.modelProviders.find((item) => item.id === providerId))
+  const catalog = useProviderCatalog(agent, providerId)
+  const ownModel = usePreferences((s) => s.quickModels[agent])
+  const picked = provider?.smallModel ?? ownModel ?? ''
   const cheapest = quickModel(agentDescriptor(agent).quickModels, catalog)
   const cheapestLabel = catalog?.models.find((model) => model.id === cheapest)?.label ?? (catalog === undefined ? '…' : t('ChatPicker.defaultModel'))
   const options = [
@@ -147,14 +155,20 @@ function QuickModelPicker({ agent }: { agent: AgentKind }) {
     <span className="quick-model">
       <AgentIcon agent={agent} />
       <span className="quick-model-agent">{agentLabel(agent)}</span>
+      <ProviderPicker agent={agent} value={providerId} remember={false} onChange={setProviderId} placement="below" />
       <ChatPicker
         label={t('SettingsPage.modelForQuickTasks', { value1: agentLabel(agent) })}
         value={picked}
         placeholder={t('SettingsPage.automatic_1569')}
         placement="below"
         align="end"
-        options={options}
+        options={provider ? options.filter((option) => option.value !== '') : options}
+        disabled={Boolean(providerId && !provider)}
         onChange={(value) => {
+          if (provider) {
+            void perform((rpc) => rpc.call('modelProviders.save', { ...provider, apiKey: null, smallModel: value }))
+            return
+          }
           const { [agent]: _gone, ...rest } = usePreferences.getState().quickModels
           setPreference('quickModels', value ? { ...rest, [agent]: value } : rest)
           if (useCore.getState().chatSettings?.titleModels !== undefined) {
@@ -448,6 +462,7 @@ function ConversationGeneralSettings() {
       )}
       <TitleNamingSettings />
       <AutoArchiveSettings />
+      <WorktreeRootSettings />
       <WorktreeCleanSettings />
       <PullRequestSettings />
       <TranslationRows />
@@ -712,7 +727,7 @@ const SECTIONS: readonly Section[] = localized(() => ([
     title: t('SupportSettings.title'),
     description: t('SupportSettings.description'),
     keywords: [t('ProjectStar.title'), t('SupportSettings.share'), t('SupportSettings.copyShare'), t('SettingsPage.projectWebsite'), t('SupportSettings.feedback'), t('SupportSettings.community'), 'star', 'GitHub', 'share', 'feedback', 'support', 'community', 'issues'],
-    Icon: ChatIcon,
+    Icon: MegaphoneIcon,
     Body: SupportSettings
   },
   {
@@ -851,6 +866,18 @@ const MODEL_PROVIDERS_SECTION: Section = localized(() => ({
   grouped: true
 }))
 
+// On a core with local CLI proxy management: global and per-CLI proxy rules; it follows 服务商.
+const AGENT_PROXY_SECTION: Section = localized(() => ({
+  id: 'agent-proxy',
+  group: t('AgentProfiles.title'),
+  title: t('AgentProxy.title'),
+  description: t('AgentProxy.description'),
+  keywords: [t('AgentProxy.title'), 'proxy', '代理', 'http', 'https', 'socks5', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'TUN', t('AgentProxy.modeSystem'), t('AgentProxy.modeManual'), t('AgentProxy.modeNone'), ...AGENT_KINDS],
+  Icon: ProxyIcon,
+  Body: AgentProxySettings,
+  grouped: true
+}))
+
 // On a core that keeps a wire log: whether it does, and what it holds.
 const DEBUG_SECTION: Section = localized(() => ({
   id: 'debug',
@@ -895,13 +922,12 @@ const STORAGE_SECTION: Section = localized(() => ({
   Body: StorageSettings
 }))
 
-// On a Windows build that can run its backend in WSL: this machine or a distro; it follows 存储.
 const BACKEND_LOCATION_SECTION: Section = localized(() => ({
   id: 'backend-location',
-  group: t('ChatFontPicker.other'),
+  group: t('SettingsPage.workspace'),
   title: t('BackendLocation.title'),
   description: t('BackendLocation.description'),
-  keywords: ['wsl', 'wsl 2', 'linux', 'ubuntu', 'debian', 'node', 'nvm', 'distro', 'backend', '后端', '发行版', 'Windows', 'ssh', 'server', 'remote', '服务器', '远程', t('BackendLocation.local'), t('BackendLocation.choose'), t('BackendLocation.running')],
+  keywords: ['wsl', 'wsl 2', 'linux', 'ubuntu', 'debian', 'node', 'nvm', 'distro', 'backend location', '后端位置', '发行版', 'Windows', 'ssh', 'server', 'remote', '服务器', '远程', t('BackendLocation.local'), t('BackendLocation.choose'), t('BackendLocation.running')],
   Icon: LaptopIcon,
   Body: BackendLocationSettings
 }))
@@ -911,7 +937,7 @@ const MOBILE_SECTION: Section = localized(() => ({
   group: t('SettingsPage.integrations'),
   title: t('MobileSettings.title'),
   description: t('MobileSettings.description'),
-  keywords: ['phone', 'mobile', 'android', 'iPhone', 'Tailscale', 'WireGuard', 'Wi-Fi', 'ntfy', '手机', '配对', '二维码', '推送', '中转', '服务器', t('MobileSettings.addPhone'), t('MobileSettings.push'), t('MobileSettings.port'), t('MobileSettings.ways'), t('MobileSettings.extraHosts')],
+  keywords: ['微信', 'WeChat', 'iLink', 'phone', 'mobile', 'android', '鸿蒙', 'HarmonyOS', 'iPhone', 'Tailscale', 'WireGuard', 'Wi-Fi', 'ntfy', '手机', '配对', '二维码', '推送', '中转', '服务器', t('MobileSettings.addPhone'), t('MobileSettings.push'), t('MobileSettings.port'), t('MobileSettings.ways'), t('MobileSettings.extraHosts')],
   Icon: PhoneIcon,
   Body: MobileSettings,
   grouped: true
@@ -971,6 +997,7 @@ export function SettingsPage() {
   const sessionImport = useSessionImportSupported()
   const modelProviders = useModelProvidersSupported()
   const accounts = useAccountsSupported()
+  const agentProxy = useAgentProxySupported()
   const chatCommands = useChatCommandsSupported()
   const wireLog = useWireLogSupported()
   const run = useRunSettingsShown()
@@ -985,13 +1012,13 @@ export function SettingsPage() {
       .flatMap((section) => {
         if (section.id === 'keyboard-shortcuts') return closeBehavior ? [section, WINDOW_TRAY_SECTION] : [section]
         if (section.id === 'agents') return [
-          section, ...(accounts ? [ACCOUNTS_SECTION] : []), ...(modelProviders ? [MODEL_PROVIDERS_SECTION] : []), ...(run || permissions ? [RUN_PERMISSIONS_SECTION] : []),
-          CONVERSATION_SECTION, ...(chatCommands ? [CHAT_COMMANDS_SECTION] : []), ...(sessionImport ? [SESSION_IMPORT_SECTION] : [])
+          section, ...(accounts ? [ACCOUNTS_SECTION] : []), ...(modelProviders ? [MODEL_PROVIDERS_SECTION] : []), ...(agentProxy ? [AGENT_PROXY_SECTION] : []), ...(run || permissions ? [RUN_PERMISSIONS_SECTION] : []),
+          ...(backendLocation ? [BACKEND_LOCATION_SECTION] : []), CONVERSATION_SECTION, ...(chatCommands ? [CHAT_COMMANDS_SECTION] : []), ...(sessionImport ? [SESSION_IMPORT_SECTION] : [])
         ]
         return [section]
       })
-    return [...own, ...(plugins ? [PLUGINS_SECTION] : []), ...sourceSections(sources ?? []), ...(knowledge ? [KNOWLEDGE_SECTION] : []), ...(browser ? [BROWSER_SECTION] : []), ...(phones ? [MOBILE_SECTION] : []), ...(skills ? [SKILLS_SECTION] : []), ...(mcp ? [MCP_SECTION] : []), ...update, ...(storage ? [STORAGE_SECTION] : []), ...(backendLocation ? [BACKEND_LOCATION_SECTION] : []), ...support, ...(wireLog ? [DEBUG_SECTION] : [])]
-  }, [sources, browser, phones, storage, knowledge, skills, mcp, sessionImport, accounts, modelProviders, chatCommands, wireLog, plugins, run, permissions, backendLocation, closeBehavior, locale])
+    return [...own, ...(plugins ? [PLUGINS_SECTION] : []), ...sourceSections(sources ?? []), ...(knowledge ? [KNOWLEDGE_SECTION] : []), ...(browser ? [BROWSER_SECTION] : []), ...(phones ? [MOBILE_SECTION] : []), ...(skills ? [SKILLS_SECTION] : []), ...(mcp ? [MCP_SECTION] : []), ...update, ...(storage ? [STORAGE_SECTION] : []), ...support, ...(wireLog ? [DEBUG_SECTION] : [])]
+  }, [sources, browser, phones, storage, knowledge, skills, mcp, sessionImport, accounts, modelProviders, agentProxy, chatCommands, wireLog, plugins, run, permissions, backendLocation, closeBehavior, locale])
   const requestedId = useCore((state) => state.settingsSection)
   const activeId = requestedId === 'run' ? 'permissions' : requestedId ?? SECTIONS[0]?.id ?? ''
   const [query, setQuery] = useState('')

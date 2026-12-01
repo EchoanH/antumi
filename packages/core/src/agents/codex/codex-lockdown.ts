@@ -1,3 +1,4 @@
+import { refreshActiveAgentProxy, buildActiveAgentChildEnv } from '../../agent-proxy'
 import { execFile } from 'node:child_process'
 import { link, symlink } from 'node:fs/promises'
 import path from 'node:path'
@@ -10,11 +11,13 @@ import type { AgentLaunch, AgentStage } from '../agent-adapter'
 import { codexDefaultHome } from './codex-account'
 import { codexProviderLaunch } from './codex-provider'
 
-// Verified against 0.160.1, including the absence of shell, patch, image and delegation tools.
+// Verified against 0.160.1 and 0.172.0, including the absence of shell, patch, image and delegation tools.
+// code_mode_host stays on: code-mode-only models reach MCP tools solely through it, and it can call
+// only the tools enabled here.
 const DISABLED_FEATURES = [
   'shell_tool', 'unified_exec', 'shell_snapshot', 'apps', 'plugins', 'remote_plugin', 'hooks',
   'multi_agent', 'multi_agent_v2', 'browser_use', 'computer_use', 'image_generation', 'view_image',
-  'memories', 'skill_search', 'skill_mcp_dependency_install', 'goals', 'code_mode', 'code_mode_host',
+  'memories', 'skill_search', 'skill_mcp_dependency_install', 'goals', 'code_mode',
   'sleep_tool', 'tool_suggest', 'recommended_plugins', 'request_permissions_tool'
 ]
 
@@ -27,8 +30,9 @@ export function lockedCodexCommand(launch: AgentLaunch, lockdown: NonNullable<Ag
   const serverEnv = server?.env
     ? `,env={${Object.entries(server.env).map(([key, value]) => `${JSON.stringify(key)}=${JSON.stringify(value)}`).join(',')}}`
     : ''
+  // Nobody in a channel can approve a call: core and enabled_tools decide, as --allowedTools does for Claude.
   const serverConfig = server
-    ? `{command=${JSON.stringify(server.command)},args=${JSON.stringify(server.args)},enabled_tools=${JSON.stringify(server.enabled_tools)}${serverEnv}}`
+    ? `{command=${JSON.stringify(server.command)},args=${JSON.stringify(server.args)},enabled_tools=${JSON.stringify(server.enabled_tools)},default_tools_approval_mode="approve"${serverEnv}}`
     : null
   // No account environment here: prepare supplies a private home containing only its credentials.
   return { command: 'codex', ...(onProvider ? { env: onProvider.env } : {}), args: [
@@ -47,7 +51,10 @@ export function lockedCodexCommand(launch: AgentLaunch, lockdown: NonNullable<Ag
 }
 
 const execute = promisify(execFile)
-const run: CommandRunner = async (command, args) => (await execute(command, [...args], { timeout: 10_000, windowsHide: true })).stdout
+const run: CommandRunner = async (command, args) => {
+  await refreshActiveAgentProxy()
+  return (await execute(command, [...args], { env: buildActiveAgentChildEnv('codex'), timeout: 10_000, windowsHide: true })).stdout
+}
 
 export async function prepareCodexLockdown(stage: AgentStage, launch: AgentLaunch, version: CommandRunner = run): Promise<{ env?: Record<string, string> }> {
   if (!launch.lockdown) return {}

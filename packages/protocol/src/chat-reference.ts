@@ -19,6 +19,11 @@ export const ChatReference = z.object({
 }).refine((reference) => reference.start < reference.end)
 export type ChatReference = z.infer<typeof ChatReference>
 
+export function hasLeadingChatReference(text: string, references: readonly ChatReference[] = []): boolean {
+  const start = text.length - text.trimStart().length
+  return references.some((reference) => reference.start === start)
+}
+
 export function validChatReferences(text: string, references: readonly ChatReference[] = []): ChatReference[] {
   let end = 0
   return [...references].sort((a, b) => a.start - b.start).filter((reference) => {
@@ -26,6 +31,20 @@ export function validChatReferences(text: string, references: readonly ChatRefer
     end = reference.end
     return true
   })
+}
+
+// The unchanged edges of a plain-text edit keep their references.
+export function shiftChatReferences(before: string, after: string, references: readonly ChatReference[]): ChatReference[] {
+  if (before === after || references.length === 0) return [...references]
+  const max = Math.min(before.length, after.length)
+  let start = 0
+  while (start < max && before[start] === after[start]) start++
+  let suffix = 0
+  while (start + suffix < max && before[before.length - suffix - 1] === after[after.length - suffix - 1]) suffix++
+  const end = before.length - suffix
+  const delta = after.length - before.length
+  return references.flatMap((reference) => reference.end <= start ? [reference]
+    : reference.start >= end ? [{ ...reference, start: reference.start + delta, end: reference.end + delta }] : [])
 }
 
 // Quotes and handoff notes wrap the user's text; only references wholly inside a slice survive.

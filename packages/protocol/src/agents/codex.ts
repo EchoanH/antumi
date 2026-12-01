@@ -1,5 +1,11 @@
 import type { AgentDescriptor } from './agent-descriptor'
+import type { ChatCommand } from '../chat'
 import { CODEX_PRICES } from './model-prices'
+
+export const CODEX_CHAT_COMMANDS = {
+  compact: { name: 'compact', description: '总结目前的对话，腾出上下文', argumentHint: null, argumentMode: 'none' },
+  review: { name: 'review', description: '审查未提交的改动，或与给定分支之间的改动', argumentHint: '[分支]', argumentMode: 'single' }
+} as const satisfies Record<string, ChatCommand>
 
 // Its default mode reads "auto" to Codex users.
 export const codex: AgentDescriptor = {
@@ -17,6 +23,7 @@ export const codex: AgentDescriptor = {
   } },
   label: 'Codex',
   inlineVisualizations: 'codex',
+  builtInChatCommands: Object.values(CODEX_CHAT_COMMANDS),
   cli: 'codex',
   setup: 'account',
   modes: {
@@ -32,7 +39,7 @@ export const codex: AgentDescriptor = {
   readOnlyMode: 'readOnly',
   // skills: it reads only .agents/skills under the working folder and ~/.agents/skills, neither of
   // which Antumi writes; whether skills.config or skills/list can add a folder is unverified.
-  capabilities: { unattended: true, bypass: true, autoMode: false, pathMentions: false, optionsWhileBusy: true, skills: false, userMcp: true, modelProviders: ['openai-responses'], accounts: true, lockdown: { images: true } },
+  capabilities: { unattended: true, bypass: true, autoMode: false, pathMentions: false, optionsWhileBusy: true, skills: false, userMcp: true, modelProviders: ['openai-responses'], accounts: true, lockdown: { images: true }, managedSteer: true },
   environment: {
     role: '聊天界面以 `codex app-server` 运行它；没装也可以使用其他 Agent。',
     install: 'npm install -g @openai/codex',

@@ -3,12 +3,13 @@ import { SourceWritebackPanel } from './SourceWritebackPanel'
 import { localized, t, tr } from '../i18n'
 import { useState } from 'react'
 import { checkChangePrimary, checkEditProjects, shortTaskId, type Task } from '@antumi/protocol'
-import { selectTask, updateTask, useCore, useTaskCancelSupported } from '../core-store'
+import { selectConversation, selectTask, updateTask, useCore, useTaskCancelSupported } from '../core-store'
 import { dayAndTime } from '../labels'
 import { saveTaskText, unsavedTaskText, useTaskSaveState, type SaveState } from '../unsaved-edits'
 import { MarkdownEditor } from './MarkdownEditor'
 import { SourceLink } from './SourceLink'
 import { SourceSnapshotCard } from './SourceSnapshotCard'
+import { ConversationSourceFix } from './SourceFixStatus'
 import { TaskChannelSourceCard } from './TaskChannelSourceCard'
 import { BoardCrumb } from './TaskBoard'
 import { TaskAlerts } from './TaskAlerts'
@@ -114,7 +115,13 @@ function TaskDetailBody({ task }: { task: Task }) {
           <Lineage task={task} tasks={tasks} />
           <div className="task-detail-actions">
             <TaskSteps task={task} labelled />
+            {!task.conversationId && task.sourceInvestigationConversationId && (
+              <button type="button" className="button" onClick={() => selectConversation(task.sourceInvestigationConversationId ?? null)}>
+                {t('SourceInboxView.viewConversation')}
+              </button>
+            )}
           </div>
+          {!task.conversationId && task.sourceInvestigationConversationId && <ConversationSourceFix id={task.sourceInvestigationConversationId} showTaskLink={false} />}
         </div>
 
         <aside className="task-detail-side" aria-label={t('TaskDetail.taskProperties')}>
@@ -159,7 +166,7 @@ function TaskDetailBody({ task }: { task: Task }) {
 
         <div className="task-detail-main">
           <SourceSnapshotCard task={task} />
-          <TaskChannelSourceCard source={task.channelSource} />
+          <TaskChannelSourceCard taskId={task.id} status={task.status} source={task.channelSource} />
           {task.source && <SourceUpdatesPanel target={{ kind: 'task', id: task.id }} />}
           {task.source && <SourceWritebackPanel target={{ kind: 'task', id: task.id }} />}
           <TaskPlanCard task={task} />

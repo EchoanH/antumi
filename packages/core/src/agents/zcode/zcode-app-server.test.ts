@@ -3,7 +3,7 @@ import { crc32 } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import type { ChatItem } from '@antumi/protocol'
-import type { ChatRecord, ChatStageOptions } from '../../chat-driver'
+import { NO_FILES_TO_REWIND, type ChatRecord, type ChatStageOptions } from '../../chat-driver'
 import { parseChatRecord } from '../../chat-log'
 import { ZCodeAppServer } from './zcode-app-server'
 
@@ -41,8 +41,8 @@ const snapshot = (session: string, rows: unknown[] = [], config: object = { prov
   topic(session, { kind: 'snapshot', snapshot: { sessionId: session, revision: 3, control: { phase: 'completedSuccess' }, config, usage: { contextWindow: null, cumulative: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } }, rows: { window: rows } } }, 0, 0)
 const settings = { model: { available: [{ ref: { providerId: 'zai', modelId: 'glm-5.3' }, label: 'GLM-5.3', providerLabel: 'Z.ai', reasoning: { levels: [{ value: 'disabled' }, { value: 'enabled' }] }, properties: { inputFormat: { supportsImage: false } } }, { ref: { providerId: 'zai', modelId: 'glm-5.3-flash' }, label: 'GLM-5.3-Flash', reasoning: { levels: [] } }], current: { providerId: 'zai', modelId: 'glm-5.3' } } }
 
-// A driver past its handshake on a new session.
-function opened(options: ChatStageOptions = OPTIONS, read: object = settings): ZCodeAppServer {
+// A driver past its handshake on a new session, its models what session/resume answered.
+function opened(options: ChatStageOptions = OPTIONS, resumed: object = settings): ZCodeAppServer {
   const driver = new ZCodeAppServer('stage', options)
   const [create] = driver.due()
   out(driver, create)
@@ -50,7 +50,7 @@ function opened(options: ChatStageOptions = OPTIONS, read: object = settings): Z
   for (const frame of driver.due()) out(driver, frame)
   receive(driver, { id: 'zcode-subscribe', result: { ack: { subscriptionId: 's', mode: 'snapshot', logEpoch: 'e' } } })
   receive(driver, snapshot('sess_1'))
-  receive(driver, { id: 'zcode-read', result: { settings: read, slashCommands: [{ name: 'compact', description: 'Compact the conversation', inputHint: '/compact [instructions]' }] } })
+  receive(driver, { id: 'zcode-resume', result: { settings: resumed, slashCommands: [{ name: 'compact', description: 'Compact the conversation', inputHint: '/compact [instructions]' }] } })
   return driver
 }
 
@@ -83,6 +83,24 @@ describe('ZCode over its app-server', () => {
     const { live, replayed } = play(name, options)
     expect(shown(replayed)).toEqual(shown(live))
     expect(live.activity()).toBe('idle')
+  })
+
+  it('lists the whole catalog, on a session it makes as on one it resumes, from session/resume alone', () => {
+    // The recordings hold two mock models; session/read would have named the one each session runs.
+    const sent = (name: string) => records(name).flatMap((record) => { const frame = Sent.safeParse(record.dir === 'out' ? record.frame : null); return frame.success ? [frame.data] : [] })
+    const cases: [string, ChatStageOptions][] = [['zcode-session', OPTIONS], ['zcode-resume', { ...OPTIONS, resume: SESSION, preferred: { permissionMode: 'ask' } }]]
+    for (const [name, options] of cases) {
+      const { live, replayed } = play(name, options)
+      expect(state(live)?.models.map((model) => model.id)).toEqual(['mock/mock-model', 'mock/mock-fast'])
+      // Kept in the log, so a stage rebuilt from it offers the same.
+      expect(state(replayed)?.models).toEqual(state(live)?.models)
+      expect(sent(name).map((frame) => frame.method)).not.toContain('session/read')
+    }
+    // A session just made is resumed for the list as soon as it is made, alongside its subscription.
+    expect(sent('zcode-session').slice(1, 3)).toEqual([
+      expect.objectContaining({ id: 'zcode-subscribe', method: 'v4/conversation/subscribe' }),
+      expect.objectContaining({ id: 'zcode-resume', method: 'session/resume', params: { sessionId: SESSION, workspace: { workspaceKey: '/work/repo', workspacePath: '/work/repo' }, mcpServers: [{ name: 'antumi', command: 'node', args: ['/antumi/mcp.mjs'], env: [] }] } })
+    ])
   })
 
   it('shows a session turn by turn: approvals, a refusal, Antumi tools, a question, a stop and a steer', () => {
@@ -140,10 +158,11 @@ describe('ZCode over its app-server', () => {
     const driver = new ZCodeAppServer('stage', { ...OPTIONS, resume: 'sess_r', preferred: { permissionMode: 'ask', model: 'zai/glm-5.3-flash' } })
     const [resume] = driver.due()
     out(driver, resume)
-    receive(driver, { id: 'zcode-resume', result: {} })
+    receive(driver, { id: 'zcode-resume', result: { settings } })
+    // Subscribed to once it is back, and asked nothing further of its models.
+    expect(driver.due().map((frame) => Sent.parse(frame).method)).toEqual(['v4/conversation/subscribe'])
     for (const frame of driver.due()) out(driver, frame)
     receive(driver, snapshot('sess_r', [], { provider: 'zai', model: 'glm-5.3', thought: 'enabled', mode: 'yolo', planEnabled: false }))
-    receive(driver, { id: 'zcode-read', result: { settings } })
     const [mode] = driver.due()
     expect(mode).toMatchObject({ id: 'zcode-initial-mode', params: { type: 'switchCollaborationMode', payload: { mode: 'build' }, baseRevision: 3 } })
     out(driver, mode)
@@ -165,10 +184,9 @@ describe('ZCode over its app-server', () => {
   it('refuses to start a resumed session left freer than the mode chosen', () => {
     const driver = new ZCodeAppServer('stage', { ...OPTIONS, resume: 'sess_r', preferred: { permissionMode: 'ask' } })
     out(driver, driver.due()[0])
-    receive(driver, { id: 'zcode-resume', result: {} })
+    receive(driver, { id: 'zcode-resume', result: { settings } })
     for (const frame of driver.due()) out(driver, frame)
     receive(driver, snapshot('sess_r', [], { provider: 'zai', model: 'glm-5.3', thought: 'enabled', mode: 'yolo', planEnabled: false }))
-    receive(driver, { id: 'zcode-read', result: { settings } })
     out(driver, driver.due()[0])
     receive(driver, { id: 'zcode-initial-mode', result: { status: 'stale', reasonCode: 'proto.staleRevision' } })
     expect(driver.ready()).toBe(false)
@@ -178,10 +196,9 @@ describe('ZCode over its app-server', () => {
   it('carries the chosen effort into a resumed session, with its model or alone', () => {
     const driver = new ZCodeAppServer('stage', { ...OPTIONS, resume: 'sess_r', preferred: { permissionMode: 'ask', effort: 'disabled' } })
     out(driver, driver.due()[0])
-    receive(driver, { id: 'zcode-resume', result: {} })
+    receive(driver, { id: 'zcode-resume', result: { settings } })
     for (const frame of driver.due()) out(driver, frame)
     receive(driver, snapshot('sess_r', [], { provider: 'zai', model: 'glm-5.3', thought: 'enabled', mode: 'build', planEnabled: false }))
-    receive(driver, { id: 'zcode-read', result: { settings } })
     expect(driver.due()).toEqual([expect.objectContaining({ id: 'zcode-initial-model', params: expect.objectContaining({ payload: { provider: 'zai', model: 'glm-5.3', thought: 'disabled' } }) })])
   })
 
@@ -196,7 +213,7 @@ describe('ZCode over its app-server', () => {
       receive(stage, { id: 'zcode-create', result: { status: 'accepted', result: { sessionId: 'sess_p' } } })
       for (const frame of stage.due()) out(stage, frame)
       receive(stage, snapshot('sess_p', [], config))
-      receive(stage, { id: 'zcode-read', result: { settings: { model: { available: [], current: null } } } })
+      receive(stage, { id: 'zcode-resume', result: { settings: { model: { available: [], current: null } } } })
       return stage
     }
     const good = started({ provider: 'antumi-glm', model: 'glm-5.3', mode: 'build', planEnabled: false })
@@ -334,7 +351,10 @@ describe('ZCode over its app-server', () => {
     expect(driver.logged(topic('sess_1', { kind: 'deltas', deltas: [{ op: 'row.delta', rowId: 3, append: 'hi' }] }, 2, 3))).toBeNull()
     expect(driver.logged({ method: 'v4/telemetry/event', params: {} })).toBeNull()
     expect(driver.logged({ method: 'startup/storageState', params: { phase: 'ready' } })).toBeNull()
-    expect(driver.logged({ id: 'zcode-read', result: { messages: [{}], settings: { model: {} }, slashCommands: [] } })).toEqual({ id: 'zcode-read', result: { settings: { model: { available: [] } }, slashCommands: [] } })
+    const model = { ref: { providerId: 'zai', modelId: 'glm-5.3' } }
+    expect(driver.logged({ id: 'zcode-resume', result: { messages: [{}], settings: { model: { available: [model] } }, slashCommands: [] } })).toEqual({ id: 'zcode-resume', result: { settings: { model: { available: [model] } }, slashCommands: [] } })
+    // A refusal is kept as it came.
+    expect(driver.logged({ id: 'zcode-resume', error: { code: -32004, message: 'gone' } })).toEqual({ id: 'zcode-resume', error: { code: -32004, message: 'gone' } })
   })
 
   it('puts a frame split into fragments back together, and logs it whole', () => {
@@ -359,5 +379,95 @@ describe('ZCode over its app-server', () => {
     receive(driver, { id: 'zcode-resume', error: { code: -32004, message: 'Session is not active and not persisted: sess_gone (fault.subscribe.sessionNotFound)' } })
     expect(driver.sessionLost()).toBe(true)
     expect(driver.failure()).toMatch(/没能恢复会话/)
+  })
+
+  it('goes on where a session it just made is refused a resume, saying so', () => {
+    const driver = new ZCodeAppServer('stage', OPTIONS)
+    out(driver, driver.due()[0])
+    receive(driver, { id: 'zcode-create', result: { status: 'accepted', result: { type: 'createSession', sessionId: 'sess_1' } } })
+    for (const frame of driver.due()) out(driver, frame)
+    receive(driver, { id: 'zcode-resume', error: { code: -32004, message: 'Session is not active and not persisted: sess_1' } })
+    // Nothing of it was resumed, so it is not lost: the chat opens on the model the session runs.
+    expect(driver.sessionLost()).toBe(false)
+    expect(driver.failure()).toBeNull()
+    receive(driver, { id: 'zcode-subscribe', result: { ack: { subscriptionId: 's', mode: 'snapshot', logEpoch: 'e' } } })
+    receive(driver, snapshot('sess_1'))
+    expect(driver.ready()).toBe(true)
+    expect(state(driver)).toMatchObject({ model: 'zai/glm-5.3', models: [] })
+    expect(items(driver, 'notice')[0]).toMatchObject({ level: 'warning', text: 'ZCode 没能列出它的模型：Session is not active and not persisted: sess_1' })
+  })
+
+  it('takes over a resumed session from an older core\'s log, on the model session/read named', () => {
+    const driver = new ZCodeAppServer('stage', { ...OPTIONS, resume: 'sess_r', preferred: { permissionMode: 'ask' } })
+    out(driver, driver.due()[0])
+    // An older core logged session/resume's answer empty and read the settings with session/read.
+    receive(driver, { id: 'zcode-resume', result: {} })
+    out(driver, { jsonrpc: '2.0', id: 'zcode-subscribe', method: 'v4/conversation/subscribe', params: {} })
+    out(driver, { jsonrpc: '2.0', id: 'zcode-read', method: 'session/read', params: { sessionId: 'sess_r' } })
+    receive(driver, { id: 'zcode-subscribe', result: { ack: { subscriptionId: 's', mode: 'snapshot', logEpoch: 'e' } } })
+    receive(driver, snapshot('sess_r'))
+    receive(driver, { id: 'zcode-read', result: { settings: { ...settings, model: { ...settings.model, available: settings.model.available.slice(0, 1) } }, slashCommands: [] } })
+    expect(driver.ready()).toBe(true)
+    expect(state(driver)?.models.map((model) => model.id)).toEqual(['zai/glm-5.3'])
+    expect(driver.due()).toEqual([])
+  })
+
+  it('lists the catalog of a session opened for that alone, resumed once it is made', () => {
+    const driver = new ZCodeAppServer('catalog', { cwd: '/work/repo', extraDirs: [], resume: null }, true)
+    const [create] = driver.due()
+    expect(z.looseObject({ params: z.looseObject({ payload: z.looseObject({}) }) }).parse(create).params?.payload).not.toHaveProperty('mcpServers')
+    out(driver, create)
+    receive(driver, { id: 'zcode-create', result: { status: 'accepted', result: { type: 'createSession', sessionId: 'sess_c' } } })
+    const [resume] = driver.due()
+    expect(resume).toMatchObject({ id: 'zcode-resume', method: 'session/resume', params: { sessionId: 'sess_c', workspace: { workspaceKey: '/work/repo', workspacePath: '/work/repo' }, mcpServers: [] } })
+    out(driver, resume)
+    receive(driver, { id: 'zcode-resume', result: { settings, slashCommands: [] } })
+    expect(state(driver)?.models.map((model) => model.id)).toEqual(['zai/glm-5.3', 'zai/glm-5.3-flash'])
+    expect(driver.due()).toEqual([])
+  })
+  it('edits the latest message in place with editUserQuery, putting its turn\'s files back when asked', () => {
+    const driver = opened()
+    const sent = sendText(driver, 'first try', 'r1')
+    const commandId = String(z.looseObject({ params: z.looseObject({ commandId: z.string() }) }).parse(sent).params.commandId)
+    receive(driver, { id: sent.id, result: { status: 'accepted' } })
+    receive(driver, topic('sess_1', { kind: 'deltas', deltas: [
+      { op: 'row.appended', row: { rowId: 1, kind: 'turnHeader', state: 'running', origin: 'userInput', sourceCommandId: commandId, startedAt: 1 } },
+      { op: 'row.appended', row: { rowId: 2, kind: 'userInput', entityId: 'ent-2', text: 'first try', origin: 'realUser', sourceCommandId: commandId } },
+      { op: 'row.appended', row: { rowId: 3, kind: 'assistantText', text: 'done', state: 'complete' } },
+      { op: 'row.upserted', row: { rowId: 1, kind: 'turnHeader', state: 'completed', origin: 'userInput', sourceCommandId: commandId, startedAt: 1, endedAt: 2 } }
+    ] }, 1, 2))
+    expect(driver.activity()).toBe('idle')
+    expect(driver.rewindTarget('r1')).toEqual({ rowId: 2, entityId: 'ent-2' })
+    expect(driver.rewindTarget('nope')).toBeNull()
+    const { frame, sends } = driver.rewindTo({ rowId: 2, entityId: 'ent-2' }, 'second try', true)
+    expect(sends).toBe(true)
+    expect(Sent.parse(frame).params).toMatchObject({ type: 'editUserQuery', payload: { target: { rowId: 2, entityId: 'ent-2' }, newText: 'second try', workspaceMode: 'rewind' }, baseRevision: 3, baseLogEpoch: 'e' })
+    driver.apply({ dir: 'out', at: 4, frame, ref: 'r2' })
+    // Its turn opens once ZCode has taken the edit: a guard may still block it.
+    expect(driver.items.get('u:r2')).toBeUndefined()
+    expect(driver.rewound(frame)).toBe('pending')
+    receive(driver, { id: Sent.parse(frame).id, result: { status: 'accepted', result: { type: 'editUserQuery', disposition: 'started' } } })
+    expect(driver.rewound(frame)).toBeNull()
+    expect(driver.items.get('u:r2')).toMatchObject({ kind: 'user', text: 'second try' })
+    expect(driver.activity()).toBe('running')
+    expect(() => driver.rewindTo({ rowId: 2, entityId: 'ent-2' }, 'again', false)).toThrow(expect.objectContaining({ reason: 'chat-busy' }))
+  })
+
+  it('says why ZCode would not edit a message, and ends the turn the edit opened', () => {
+    const driver = opened()
+    const { frame } = driver.rewindTo({ rowId: 2, entityId: 'ent-2' }, 'older', false)
+    expect(Sent.parse(frame).params).toMatchObject({ payload: { workspaceMode: 'preserve' } })
+    driver.apply({ dir: 'out', at: 4, frame, ref: 'r2' })
+    receive(driver, { id: Sent.parse(frame).id, result: { status: 'rejected', reasonCode: 'guard.latestQueryEditOnly', message: '不是最后一轮 real user query' } })
+    expect(driver.rewound(frame)).toBe('不是最后一轮 real user query')
+    expect(driver.activity()).toBe('idle')
+    expect(driver.items.get('u:r2')).toBeUndefined()
+    // Accepted, but with no files of that turn to put back.
+    const { frame: blocked } = driver.rewindTo({ rowId: 2, entityId: 'ent-2' }, 'older', true)
+    driver.apply({ dir: 'out', at: 5, frame: blocked, ref: 'r3' })
+    receive(driver, { id: Sent.parse(blocked).id, result: { status: 'accepted', result: { type: 'editUserQuery', disposition: 'blocked', reasonCode: 'guard.workspaceRewindUnavailable' } } })
+    expect(driver.rewound(blocked)).toBe(NO_FILES_TO_REWIND)
+    expect(driver.activity()).toBe('idle')
+    expect(() => driver.rewindTo({ rowId: 2 }, 'x', false)).toThrow(expect.objectContaining({ reason: 'rewind-unsupported' }))
   })
 })

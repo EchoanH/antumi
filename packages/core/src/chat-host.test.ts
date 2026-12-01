@@ -5,12 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatReference, ChatItem } from '@antumi/protocol'
 import type { StageMessage } from './chat-driver'
 import type { UsageReport } from './usage-source'
-import { ChatHost, type ChatSink, type ChatStage } from './chat-host'
+import { ChatHost, STEER_TIMING, type ChatSink, type ChatStage } from './chat-host'
 import { AttachmentStore } from './attachment-store'
 import { ChatLog } from './chat-log'
 import { fakeChatDaemon } from './fake-chat-agent'
 import { pngBytes } from './image-fixtures'
 import { WireLog } from './wire-log'
+import { Rejection } from './rejection'
 
 const STAGE: ChatStage = {
   conversationId: 'conversation-1',
@@ -154,6 +155,21 @@ describe('ChatHost', () => {
     await restarted.open(STAGE, sessionId, first.offsets.at(-1) ?? 0, false)
     expect(restarted.activity(STAGE.conversationId)).toBe('idle')
     expect(second.activity()).toBe(1)
+    expect(restarted.lastTurn(STAGE.conversationId)).toBeNull()
+  })
+
+  it('reports a live turn start and completion separately from the session', async () => {
+    const { host, sessionId } = await started()
+    const reply = daemon.reply
+    daemon.reply = () => {}
+    await host.send(STAGE.conversationId, 'hello', [], false, false, 'live')
+    const item = host.items(STAGE).find((item) => item.kind === 'user' && item.id === 'u:live')
+    expect(item?.at).toBeDefined()
+    expect(host.turnStartedAt(STAGE.conversationId)).toBe(item?.at)
+    expect(host.lastTurn(STAGE.conversationId)).toBeNull()
+    reply(sessionId, 'hello')
+    expect(host.turnStartedAt(STAGE.conversationId)).toBeNull()
+    expect(host.lastTurn(STAGE.conversationId)).toMatchObject({ stageId: STAGE.stageId, state: 'completed' })
   })
 
   it('tells of the oldest open request, and tells again when one of several is answered', async () => {
@@ -190,6 +206,34 @@ describe('ChatHost', () => {
     await flushMicrotasks()
     expect(host.doing(STAGE.conversationId)).toEqual({ tool: 'Bash', title: 'pnpm lint' })
     expect(recorded.activity()).toBeGreaterThan(told)
+  })
+
+  it('quotes the last thing said in a turn, not what was said on the way or in a turn before', async () => {
+    const { host } = await started()
+    const said = (id: string, text: string) => ({ type: 'assistant', uuid: `uuid-${id}`, message: { id, content: [{ type: 'text', text }] }, parent_tool_use_id: null })
+    const toolUse = (id: string) => ({ type: 'assistant', message: { id: `m-${id}`, content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'ls' } }] }, parent_tool_use_id: null })
+    const result = { type: 'result', subtype: 'success', is_error: false, result: '', terminal_reason: 'completed', duration_ms: 5 }
+    await host.send(STAGE.conversationId, 'hello')
+    await flushMicrotasks()
+    const first = host.lastTurn(STAGE.conversationId)!
+    daemon.reply = (id) => {
+      daemon.emit(id, said('m1', 'Looking at the files.'))
+      daemon.emit(id, toolUse('toolu_1'))
+      daemon.emit(id, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'a.ts' }] }, parent_tool_use_id: null })
+      daemon.emit(id, said('m2', 'Done: **a.ts** is fixed.'))
+      daemon.emit(id, result)
+    }
+    await host.send(STAGE.conversationId, 'fix it')
+    await flushMicrotasks()
+    const second = host.lastTurn(STAGE.conversationId)!
+    expect(host.turnReply(STAGE.conversationId, second)).toBe('Done: **a.ts** is fixed.')
+    expect(host.turnReply(STAGE.conversationId, first)).toBe('echo: hello')
+    daemon.reply = (id) => daemon.emit(id, result)
+    await host.send(STAGE.conversationId, 'quiet')
+    await flushMicrotasks()
+    expect(host.turnReply(STAGE.conversationId, host.lastTurn(STAGE.conversationId)!)).toBe('')
+    expect(host.turnReply(STAGE.conversationId, { ...second, stageId: 'another-stage' })).toBe('')
+    expect(host.turnReply('another-conversation', second)).toBe('')
   })
 
   it('holds output that arrives while it reads the buffer, and feeds it once, in order', async () => {
@@ -241,9 +285,177 @@ describe('ChatHost', () => {
       await request(method, params)
       throw new Error('reply lost')
     })
-    await expect(host.send(STAGE.conversationId, 'once', [], false, false, 'retry')).rejects.toThrow('reply lost')
+    await expect(host.send(STAGE.conversationId, 'once', [], false, false, 'retry')).resolves.toBeUndefined()
     await host.send(STAGE.conversationId, 'once', [], false, false, 'retry')
     expect(userFrames(sessionId)).toHaveLength(1)
+  })
+
+  it('rejects a second live process for a conversation instead of routing messages to the first', async () => {
+    const { host, sessionId } = await started()
+    const second = await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: '/work/repo', env: {} })
+    await expect(host.open({ ...STAGE, stageId: 'second' }, second.sessionId, 0, true)).rejects.toMatchObject({ reason: 'chat-process-running' })
+    await host.send(STAGE.conversationId, 'original')
+    expect(userFrames(sessionId)).toHaveLength(1)
+    expect(userFrames(second.sessionId)).toHaveLength(0)
+  })
+
+  it('retires a confirmed missing live when opening a replacement', async () => {
+    const { host, sessionId } = await started()
+    daemon.reply = () => {}
+    await host.send(STAGE.conversationId, 'first')
+    const request = daemon.request
+    vi.spyOn(daemon, 'request').mockImplementation(async (method, params) => {
+      if (method === 'attach' && 'sessionId' in params && params.sessionId === sessionId) throw new Rejection('session-not-found')
+      return request(method, params)
+    })
+    const second = await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: '/work/repo', env: {} })
+    await host.open({ ...STAGE, stageId: 'replacement' }, second.sessionId, 0, true)
+    expect(host.owns(sessionId)).toBe(false)
+    expect(host.items(STAGE).find((item) => item.kind === 'turn')).toMatchObject({ state: 'interrupted' })
+    await host.send(STAGE.conversationId, 'new')
+    expect(userFrames(second.sessionId)).toHaveLength(1)
+  })
+
+  it('holds uncertain queued sends and never replays them when the queue is released', async () => {
+    const { host, sessionId } = await started()
+    daemon.reply = () => {}
+    await host.send(STAGE.conversationId, 'first')
+    await host.send(STAGE.conversationId, 'second', [], true, false, 'second')
+    await host.send(STAGE.conversationId, 'third', [], true, false, 'third')
+    const request = daemon.request
+    vi.spyOn(daemon, 'request').mockImplementationOnce(async (method, params) => {
+      await request(method, params)
+      throw new Rejection('daemon-unavailable')
+    })
+    finish(sessionId, 'completed')
+    await flushMicrotasks()
+    expect(stateOf(host)).toMatchObject({ queue: [{ ref: 'second', held: true }, { ref: 'third', held: true }] })
+    await expect(host.sendQueued(STAGE.conversationId, 'second')).rejects.toMatchObject({ reason: 'delivery-uncertain' })
+    await expect(host.sendQueued(STAGE.conversationId, 'second', true)).rejects.toMatchObject({ reason: 'delivery-uncertain' })
+    expect(stateOf(host)).toMatchObject({ queue: expect.arrayContaining([expect.objectContaining({ ref: 'second' })]) })
+    // An actual cancellation response proves the agent received it; an exit alone would not.
+    finish(sessionId, 'aborted_streaming')
+    await host.sendQueued(STAGE.conversationId, 'second')
+    expect(userFrames(sessionId)).toHaveLength(2)
+    expect(stateOf(host)).toMatchObject({ queue: [{ ref: 'third', held: true }] })
+    host.forget(sessionId, STAGE.stageId)
+  })
+
+  it('keeps a queued message and its references when the daemon disconnects before dispatch', async () => {
+    const { host, sessionId } = await started()
+    daemon.reply = () => {}
+    await host.send(STAGE.conversationId, 'first')
+    const references: ChatReference[] = [{ start: 0, end: 4, target: { kind: 'file', path: '/file', relative: null } }]
+    await host.send(STAGE.conversationId, 'file', [], true, false, 'queued', references)
+    await host.send(STAGE.conversationId, 'later', [], true, false, 'later')
+    vi.spyOn(daemon, 'assertConnected').mockImplementation(() => { throw new Rejection('daemon-unavailable') })
+    finish(sessionId, 'completed')
+    expect(stateOf(host)).toMatchObject({ queue: [{ ref: 'queued', text: 'file', held: true, references }, { ref: 'later', held: true }] })
+    expect(host.items(STAGE).filter((item) => item.kind === 'notice')).toMatchObject([{ level: 'error', text: expect.stringContaining('排队的消息没能发出') }])
+  })
+
+  it.each([false, true])('keeps the order when a middle queued message fails (send now: %s)', async (now) => {
+    const { host, sessionId } = await started()
+    daemon.reply = () => {}
+    await host.send(STAGE.conversationId, 'first')
+    for (const ref of ['second', 'third', 'fourth']) await host.send(STAGE.conversationId, ref, [], true, false, ref)
+    if (!now) finish(sessionId, 'aborted_streaming')
+    vi.spyOn(daemon, 'request').mockRejectedValueOnce(new Rejection('daemon-unavailable'))
+    const send = host.sendQueued(STAGE.conversationId, 'third', now)
+    if (now) await expect(send).rejects.toMatchObject({ reason: 'delivery-uncertain' })
+    else await send
+    await flushMicrotasks()
+    expect(stateOf(host)).toMatchObject({ queue: [
+      { ref: 'second', held: true }, { ref: 'third', held: true }, { ref: 'fourth', held: true }
+    ] })
+    const log = ChatLog.of(root, STAGE.conversationId, STAGE.stageId)
+    expect(log.read().records.filter((record) => record.dir === 'queue').at(-1)).toMatchObject({ ref: 'fourth', held: true })
+    host.forget(sessionId, STAGE.stageId)
+    expect(stateOf(host)).toMatchObject({ queue: [
+      { ref: 'second', held: true }, { ref: 'third', held: true }, { ref: 'fourth', held: true }
+    ] })
+  })
+
+  it.each(['daemon-unavailable', 'session-not-found'])('keeps a real agent confirmation when the write later fails with %s', async (reason) => {
+    const { host, sessionId } = await started()
+    daemon.reply = () => {}
+    const request = daemon.request
+    vi.spyOn(daemon, 'request').mockImplementationOnce(async (method, params) => {
+      await request(method, params)
+      finish(sessionId, 'completed')
+      throw new Rejection(reason)
+    })
+    await expect(host.send(STAGE.conversationId, 'confirmed', [], false, false, 'confirmed')).resolves.toBeUndefined()
+    expect(host.items(STAGE).find((item) => item.id === 'u:confirmed')).toMatchObject({ delivery: 'submitted' })
+    expect(host.items(STAGE).find((item) => item.id === 'send-failed:confirmed')).toBeUndefined()
+    expect(host.undelivered(STAGE, 'confirmed')).toBe(false)
+    expect(host.owns(sessionId)).toBe(reason !== 'session-not-found')
+    host.forget(sessionId, STAGE.stageId)
+  })
+
+  it('publishes a rejected send even if the process exit arrived first', async () => {
+    const recorded = recordingSink()
+    const { host, sessionId } = await started(recorded.sink)
+    vi.spyOn(daemon, 'request').mockImplementationOnce(async () => {
+      host.handleExit(sessionId, 143)
+      throw new Rejection('session-not-found')
+    })
+    await expect(host.send(STAGE.conversationId, 'not delivered', [], false, false, 'rejected')).rejects.toMatchObject({ reason: 'session-not-found' })
+    expect(recorded.items.find((item) => item.id === 'send-failed:rejected')).toMatchObject({ kind: 'notice', level: 'error', action: { kind: 'retryTurn' } })
+    expect(recorded.items.findLast((item) => item.id === 'u:rejected')).toMatchObject({ delivery: 'undelivered' })
+    expect(host.owns(sessionId)).toBe(false)
+  })
+
+  it('restores a failed queued message ahead of messages added while its write was pending', async () => {
+    const { host, sessionId } = await started()
+    daemon.reply = () => {}
+    await host.send(STAGE.conversationId, 'first')
+    await host.send(STAGE.conversationId, 'second', [], true, false, 'second')
+    let rejectWrite: (error: Error) => void = () => {}
+    const pending = new Promise<never>((_resolve, reject) => { rejectWrite = reject })
+    vi.spyOn(daemon, 'request').mockImplementationOnce(() => pending)
+    const send = host.sendQueued(STAGE.conversationId, 'second', true)
+    const rejected = expect(send).rejects.toMatchObject({ reason: 'delivery-uncertain' })
+    await host.send(STAGE.conversationId, 'third', [], true, false, 'third')
+    rejectWrite(new Rejection('daemon-unavailable'))
+    await rejected
+    expect(stateOf(host)).toMatchObject({ queue: [{ ref: 'second', held: true }, { ref: 'third', held: true }] })
+    host.forget(sessionId, STAGE.stageId)
+  })
+
+  it('warns about silence without stopping or resending, and clears the warning after output', async () => {
+    vi.useFakeTimers()
+    try {
+      const { host, sessionId } = await started()
+      daemon.reply = () => {}
+      await host.send(STAGE.conversationId, 'think', [], false, false, 'silent')
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+      expect(host.items(STAGE).find((item) => item.id === 'silent:silent')).toMatchObject({ level: 'warning', text: expect.stringContaining('5 分钟') })
+      expect(host.activity(STAGE.conversationId)).toBe('running')
+      expect(daemon.killed).toHaveLength(0)
+      expect(userFrames(sessionId)).toHaveLength(1)
+      daemon.emit(sessionId, { type: 'assistant', message: { id: 'response', content: [{ type: 'text', text: 'progress' }] } })
+      expect(host.items(STAGE).find((item) => item.id === 'silent:silent')).toMatchObject({ level: 'info', text: 'Agent 已有新的进展。' })
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+      finish(sessionId, 'completed')
+      expect(host.items(STAGE).find((item) => item.id === 'silent:silent')).toMatchObject({ level: 'info', text: '这一轮已结束。' })
+      host.forget(sessionId, STAGE.stageId)
+    } finally { vi.useRealTimers() }
+  })
+
+  it.each(['tool', 'approval'] as const)('does not warn while waiting on a %s', async (kind) => {
+    vi.useFakeTimers()
+    try {
+      const { host, sessionId } = await started()
+      daemon.reply = () => {}
+      await host.send(STAGE.conversationId, 'run', [], false, false, 'busy')
+      if (kind === 'approval') daemon.emit(sessionId, canUseTool('approval'))
+      else daemon.emit(sessionId, { type: 'assistant', message: { id: 'tool', content: [{ type: 'tool_use', id: 'long', name: 'Bash', input: { command: 'sleep 600' } }] } })
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(host.items(STAGE).some((item) => item.id === 'silent:busy')).toBe(false)
+      expect(daemon.killed).toHaveLength(0)
+      host.forget(sessionId, STAGE.stageId)
+    } finally { vi.useRealTimers() }
   })
 
   it('passes on the limits the agent reports while it runs', async () => {
@@ -251,6 +463,43 @@ describe('ChatHost', () => {
     const { sessionId } = await started(recorded.sink)
     daemon.emit(sessionId, { type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.5, resetsAt: null } } } })
     expect(recorded.usage).toEqual([{ at: expect.any(Number), windows: [expect.objectContaining({ kind: 'session', usedPercent: 50 })], refresh: false }])
+  })
+
+  it('persists queue moves and sends the new first message after the current turn', async () => {
+    const { host, sessionId } = await started()
+    daemon.reply = () => {}
+    await host.send(STAGE.conversationId, 'working')
+    for (const ref of ['first', 'second', 'third']) await host.send(STAGE.conversationId, ref, [], true, false, ref)
+    host.moveQueued(STAGE.conversationId, 'third', 'up')
+    host.moveQueued(STAGE.conversationId, 'first', 'down')
+    expect(stateOf(host)).toMatchObject({ queue: [{ ref: 'third' }, { ref: 'first' }, { ref: 'second' }] })
+    expect(userFrames(sessionId)).toHaveLength(1)
+    const replayed = new ChatHost(daemon, root, attachments, recordingSink().sink)
+    expect(replayed.items(STAGE).find((item) => item.kind === 'state')).toMatchObject({
+      queue: [{ ref: 'third' }, { ref: 'first' }, { ref: 'second' }]
+    })
+    finish(sessionId, 'completed')
+    await flushMicrotasks()
+    expect(userFrames(sessionId)).toHaveLength(2)
+    expect(JSON.stringify(userFrames(sessionId)[1])).toContain('third')
+    expect(() => host.moveQueued(STAGE.conversationId, 'third', 'up')).toThrow('no message is waiting')
+    expect(stateOf(host)).toMatchObject({ queue: [{ ref: 'first' }, { ref: 'second' }] })
+  })
+
+  it('takes a queued message for editing only while it is still waiting', async () => {
+    const { host, sessionId } = await started()
+    daemon.reply = () => {}
+    await host.send(STAGE.conversationId, 'working')
+    await host.send(STAGE.conversationId, 'to edit', [], true, false, 'edit')
+    await host.send(STAGE.conversationId, 'to send', [], true, false, 'send')
+    host.cancelQueued(STAGE.conversationId, 'edit', true)
+    expect(() => host.cancelQueued(STAGE.conversationId, 'edit', true)).not.toThrow()
+    finish(sessionId, 'completed')
+    await flushMicrotasks()
+    expect(() => host.cancelQueued(STAGE.conversationId, 'send', true)).toThrow('no longer waiting')
+    expect(userFrames(sessionId).map((frame) => JSON.stringify(frame))).toEqual([
+      expect.stringContaining('working'), expect.stringContaining('to send')
+    ])
   })
 
   it('sends a message queued during a turn once the turn completes', async () => {
@@ -389,6 +638,173 @@ describe('ChatHost', () => {
     expect(stateOf(host)).toMatchObject({ queue: [], steerable: true })
     expect(host.items(STAGE).filter((item) => item.kind === 'user')).toMatchObject([{ text: 'first' }, { text: 'third', steer: true }])
     expect(host.activity(STAGE.conversationId)).toBe('running')
+  })
+
+  describe('Antigravity backend steering', () => {
+    async function startedAntigravity(backend: 'agy-cli' | 'managed-acp', now: () => number = Date.now) {
+      const recorded = recordingSink()
+      const prompts: string[] = []
+      const host = new ChatHost(daemon, root, attachments, { ...recorded.sink, prompt: (_stage, ref) => prompts.push(ref) }, now)
+      const stage: ChatStage = { ...STAGE, agent: 'antigravity', options: { ...STAGE.options, backend } }
+      daemon.deliver = (event) => {
+        if (event.event === 'data') host.handleData(event.sessionId, event.offset, event.data)
+        if (event.event === 'exit') host.handleExit(event.sessionId, event.exitCode)
+      }
+      const { sessionId } = await daemon.request('spawnPipe', { command: 'antigravity', args: [], cwd: '/work/repo', env: {} })
+      await host.open(stage, sessionId, 0, false)
+      daemon.emit(sessionId, { id: 'antigravity-init', result: { protocolVersion: 1, agentInfo: { version: backend === 'agy-cli' ? '1.5.18' : '1.4.1' } } })
+      await flushMicrotasks()
+      daemon.emit(sessionId, { id: 'antigravity-session', result: { sessionId: 'provider-session' } })
+      await flushMicrotasks()
+      const answer = (id: string, stopReason = 'end_turn') => daemon.emit(sessionId, { id, result: { stopReason } })
+      const text = (text: string) => daemon.emit(sessionId, { method: 'session/update', params: { sessionId: 'provider-session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } })
+      return { host, stage, sessionId, prompts, answer, text }
+    }
+
+    it('steers agy in place but sends idle and post-turn messages as ordinary new prompts', async () => {
+      const { host, stage, sessionId, prompts, answer, text } = await startedAntigravity('agy-cli')
+      await expect(host.steerInto(stage.conversationId, 'too early')).rejects.toMatchObject({ reason: 'chat-no-steer' })
+      await host.send(stage.conversationId, 'first', [], false, true, 'first')
+      expect(daemon.written(sessionId).at(-1)).toMatchObject({ id: 'antigravity-prompt-1', method: 'session/prompt' })
+      expect(host.items(stage).find((item) => item.kind === 'state')).toMatchObject({ steerable: true })
+      await host.send(stage.conversationId, 'change plan', [], false, true, 'steer')
+      expect(daemon.written(sessionId).at(-1)).toMatchObject({ id: 'antigravity-steer-1', method: 'session/prompt' })
+      expect(host.items(stage).filter((item) => item.kind === 'turn')).toEqual([])
+      answer('antigravity-prompt-1')
+      expect(host.activity(stage.conversationId)).toBe('running')
+      expect(host.lastTurn(stage.conversationId)).toBeNull()
+      expect(host.items(stage).find((item) => item.id === 'u:steer')).toMatchObject({ steer: true })
+      text('steered reply')
+      answer('antigravity-steer-1')
+      expect(host.items(stage).filter((item) => item.kind === 'turn')).toHaveLength(1)
+      expect(host.activity(stage.conversationId)).toBe('idle')
+      await expect(host.steerInto(stage.conversationId, 'too late')).rejects.toMatchObject({ reason: 'chat-no-steer' })
+      await host.send(stage.conversationId, 'next', [], false, true, 'next')
+      expect(daemon.written(sessionId).at(-1)).toMatchObject({ id: 'antigravity-prompt-2', method: 'session/prompt' })
+      expect(host.items(stage).find((item) => item.id === 'u:next')).toMatchObject({ text: 'next' })
+      expect(prompts).toEqual(['first', 'next'])
+      answer('antigravity-prompt-2')
+    })
+
+    it('settles managed agy steers only after FIFO ownership handovers and the final reply', async () => {
+      let now = 1000
+      const { host, stage, sessionId, prompts, answer, text } = await startedAntigravity('agy-cli', () => now)
+      await host.send(stage.conversationId, 'work', [], false, false, 'first')
+      const began = host.turnStartedAt(stage.conversationId)
+      await host.steerInto(stage.conversationId, 'first steer', [], 's1')
+      await host.steerInto(stage.conversationId, 'second steer', [], 's2')
+      expect(host.steerUnsettled(stage.conversationId)).toBe(true)
+      answer('antigravity-prompt-1')
+      expect(host.steerUnsettled(stage.conversationId)).toBe(true)
+      expect(host.activity(stage.conversationId)).toBe('running')
+      expect(host.turnStartedAt(stage.conversationId)).toBe(began)
+      expect(host.lastTurn(stage.conversationId)).toBeNull()
+      answer('antigravity-steer-1')
+      expect(host.steerUnsettled(stage.conversationId)).toBe(false)
+      expect(host.items(stage).filter((item) => item.kind === 'turn')).toEqual([])
+      expect(host.items(stage).filter((item) => item.kind === 'user')).toMatchObject([{ id: 'u:first' }, { id: 'u:s1', steer: true }, { id: 'u:s2', steer: true }])
+      text('all steers applied')
+      answer('antigravity-steer-2')
+      expect(host.lastTurn(stage.conversationId)).toMatchObject({ state: 'completed' })
+      expect(host.items(stage).filter((item) => item.kind === 'turn')).toHaveLength(1)
+      expect(host.steerUnsettled(stage.conversationId)).toBe(true)
+      now += STEER_TIMING.settleMs + 1
+      expect(host.steerUnsettled(stage.conversationId)).toBe(false)
+      expect(prompts).toEqual(['first'])
+      expect(daemon.written(sessionId).filter((frame) => JSON.stringify(frame).includes('session/prompt'))).toHaveLength(3)
+    })
+
+    it('refuses managed-acp steering during a running turn without sending a concurrent prompt', async () => {
+      const { host, stage, sessionId, answer } = await startedAntigravity('managed-acp')
+      await host.send(stage.conversationId, 'work')
+      expect(host.items(stage).find((item) => item.kind === 'state')).toMatchObject({ steerable: false })
+      const sent = daemon.written(sessionId).length
+      await expect(host.steerInto(stage.conversationId, 'unsafe concurrent prompt')).rejects.toMatchObject({ reason: 'chat-no-steer' })
+      await expect(host.send(stage.conversationId, 'ordinary steer', [], false, true)).rejects.toMatchObject({ reason: 'chat-no-steer' })
+      expect(daemon.written(sessionId)).toHaveLength(sent)
+      expect(host.steerUnsettled(stage.conversationId)).toBe(false)
+      expect(host.activity(stage.conversationId)).toBe('running')
+      answer('antigravity-prompt-1')
+    })
+  })
+
+  describe('a message for the running turn alone', () => {
+    const timing = { ...STEER_TIMING }
+    beforeEach(() => { STEER_TIMING.settleMs = 40; STEER_TIMING.answerMs = 80 })
+    afterEach(() => { Object.assign(STEER_TIMING, timing) })
+
+    it('goes into the turn under way, which stays the same one', async () => {
+      const { host, sessionId } = await started()
+      daemon.reply = () => {}
+      await host.send(STAGE.conversationId, 'first')
+      await host.steerInto(STAGE.conversationId, 'not that file', [], 'steer-1')
+      expect(userFrames(sessionId)).toHaveLength(2)
+      expect(host.items(STAGE).filter((item) => item.kind === 'user')).toMatchObject([{ text: 'first' }, { id: 'u:steer-1', text: 'not that file', steer: true }])
+      expect(host.activity(STAGE.conversationId)).toBe('running')
+      expect(stateOf(host)).toMatchObject({ queue: [] })
+      finish(sessionId, 'completed')
+      expect(host.items(STAGE).filter((item) => item.kind === 'turn')).toHaveLength(1)
+      // Sent again under the same ref, it is the same message.
+      await host.steerInto(STAGE.conversationId, 'not that file', [], 'steer-1')
+      expect(userFrames(sessionId)).toHaveLength(2)
+    })
+
+    it('is refused with no turn under way, starting none and queuing nothing', async () => {
+      const { host, sessionId } = await started()
+      await expect(host.steerInto(STAGE.conversationId, 'too early')).rejects.toMatchObject({ reason: 'chat-no-steer' })
+      await host.send(STAGE.conversationId, 'first')
+      await flushMicrotasks()
+      expect(host.activity(STAGE.conversationId)).toBe('idle')
+      await expect(host.steerInto(STAGE.conversationId, 'too late')).rejects.toMatchObject({ reason: 'chat-no-steer' })
+      expect(userFrames(sessionId)).toHaveLength(1)
+      expect(host.items(STAGE).filter((item) => item.kind === 'user')).toHaveLength(1)
+      expect(stateOf(host)).toMatchObject({ queue: [] })
+    })
+
+    it('is refused between turns, where the agent would start a turn for it', async () => {
+      const { host, sessionId } = await started()
+      daemon.reply = () => {}
+      await host.send(STAGE.conversationId, 'start the dev server')
+      daemon.emit(sessionId, { type: 'assistant', uuid: 'a-bg', message: { id: 'm-bg', content: [{ type: 'tool_use', id: 'bg', name: 'Bash', input: { command: 'pnpm dev', run_in_background: true } }] }, parent_tool_use_id: null })
+      daemon.emit(sessionId, { type: 'system', subtype: 'task_started', task_id: 'task-bg', tool_use_id: 'bg', task_type: 'local_bash', is_backgrounded: true })
+      finish(sessionId, 'completed')
+      expect(host.activity(STAGE.conversationId)).toBe('running')
+      expect(host.betweenTurns(STAGE.conversationId)).toBe(true)
+      await expect(host.steerInto(STAGE.conversationId, 'one more thing')).rejects.toMatchObject({ reason: 'chat-no-steer' })
+      expect(userFrames(sessionId)).toHaveLength(1)
+    })
+
+    it('is refused by an agent that may run it after the turn', async () => {
+      const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
+      const { sessionId } = await daemon.request('spawnPipe', { command: 'zcode', args: [], cwd: '/work/repo', env: {} })
+      await host.open({ ...STAGE, agent: 'zcode' }, sessionId, 0, false)
+      await expect(host.steerInto(STAGE.conversationId, 'not that file')).rejects.toMatchObject({ reason: 'chat-no-steer', message: expect.stringContaining('ZCode') })
+    })
+
+    it('holds the turn it went into as maybe not the last for a moment after it ends, and says when that is over', async () => {
+      const recorded = recordingSink()
+      const { host, sessionId } = await started(recorded.sink)
+      daemon.reply = () => {}
+      await host.send(STAGE.conversationId, 'first')
+      expect(host.steerUnsettled(STAGE.conversationId)).toBe(false)
+      await host.steerInto(STAGE.conversationId, 'not that file')
+      // Still running: the turn itself is what is waited on.
+      expect(host.steerUnsettled(STAGE.conversationId)).toBe(false)
+      finish(sessionId, 'completed')
+      expect(host.steerUnsettled(STAGE.conversationId)).toBe(true)
+      const told = recorded.activity()
+      await expect.poll(() => host.steerUnsettled(STAGE.conversationId), { timeout: 1000 }).toBe(false)
+      expect(recorded.activity()).toBeGreaterThan(told)
+    })
+
+    it('does not hold a turn that took none', async () => {
+      const { host, sessionId } = await started()
+      daemon.reply = () => {}
+      await host.send(STAGE.conversationId, 'first')
+      await host.send(STAGE.conversationId, 'into the turn, as any chat takes it', [], false, true)
+      finish(sessionId, 'completed')
+      expect(host.steerUnsettled(STAGE.conversationId)).toBe(false)
+    })
   })
 
   it('keeps a queued message across a restart and sends it when the turn ends', async () => {

@@ -42,9 +42,8 @@ const CREDENTIALS = 'model-provider'
 
 export type ResolvedModelProvider = { provider: ModelProvider; apiKey: string }
 
-const URL_PROBLEM: Record<'invalid' | 'insecure' | 'credentials' | 'query', string> = {
-  invalid: '地址不是有效的 URL',
-  insecure: '远程地址只接受 https://，http:// 只能连本机',
+const URL_PROBLEM: Record<'invalid' | 'credentials' | 'query', string> = {
+  invalid: '地址要用有效的 http:// 或 https:// URL',
   credentials: '地址里不能带用户名或密码',
   query: '地址里不能带 ? 参数或 # 片段'
 }

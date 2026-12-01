@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createRpcClient, RpcRequest, type Conversation, type RpcConnection } from '@antumi/protocol'
-import { keepChatDelivery, useChatDeliveries } from './chat-deliveries'
-import { sendChatDelivery } from './chat-delivery-send'
+import { createRpcClient, RpcRequest, type ChatItem, type Conversation, type RpcConnection } from '@antumi/protocol'
+import { keepChatDelivery, restoredChatDeliveries, useChatDeliveries } from './chat-deliveries'
+import { sendChatDelivery, synchronizeChatDelivery } from './chat-delivery-send'
 import { useCore } from './core-store'
 
 const id = '11111111-1111-4111-8111-111111111111'
@@ -25,6 +25,27 @@ beforeEach(() => {
 })
 
 describe('sending a chat delivery', () => {
+  it('restores an interrupted send as uncertain, including a record from an older desktop', () => {
+    const [message] = useChatDeliveries.getState()[id]!
+    for (const submitting of [undefined, true, false]) {
+      const saved = JSON.stringify({ [id]: [{ ...message, submitting }] })
+      expect(restoredChatDeliveries(saved)[id]?.[0]).toMatchObject({ phase: 'failed', uncertain: submitting !== false })
+    }
+  })
+
+  it('requires synchronization after losing the connection during the send', async () => {
+    const { rpc, requests } = connect()
+    const prepare = vi.fn(async () => true)
+    const delivery = sendChatDelivery(id, ref, prepare)
+    await settle()
+    expect(requests).toHaveLength(1)
+    rpc.failAll(new Error('connection closed'))
+    await delivery
+    expect(useChatDeliveries.getState()[id]?.[0]).toMatchObject({ phase: 'failed', uncertain: true })
+    await sendChatDelivery(id, ref, prepare)
+    expect(requests).toHaveLength(1)
+  })
+
   it('waits for readiness while keeping the local message and sends its fixed reference', async () => {
     const { requests, reply } = connect()
     const ready = Promise.withResolvers<boolean>()
@@ -74,4 +95,49 @@ describe('sending a chat delivery', () => {
     expect(requests).toHaveLength(0)
     expect(useChatDeliveries.getState()[id]?.[0]).toMatchObject({ phase: 'failed', error: '当前后台版本不支持安全重试，请更新后台' })
   })
+})
+
+const oldStage = 'faff48ac-9df4-4bbb-891b-dd10d5440b42'
+const newStage = 'faff48ac-9df4-4bbb-891b-dd10d5440b43'
+const text = 'same ref across attempts'
+const old: ChatItem = { kind: 'user', id: `u:${ref}`, stageId: oldStage, revision: 2, at: 1, text, images: [], delivery: 'undelivered' }
+const bare: ChatItem = { kind: 'user', id: `u:${ref}`, stageId: newStage, revision: 1, at: 2, text, images: [] }
+
+it.each([
+  ['mixed', 'uncertain'], ['old-page', 'uncertain'], ['legacy', 'uncertain'],
+  ['old-page', 'undelivered'], ['old-page', 'submitted'], ['old-page', 'queued']
+] as const)('reconciles the current send with %s history and %s evidence', async (mode, status) => {
+  const active = mode !== 'legacy'
+  const requests: Array<{ method: string; params: { delivery?: { ref: string; attempt: string }; deliveryAttempt?: string } }> = []
+  const client = createRpcClient((frame) => {
+    const request = JSON.parse(frame)
+    requests.push(request)
+    const reply = request.method === 'conversations.send'
+      ? { error: { code: -32000, message: 'daemon lost its write reply', data: { reason: 'delivery-uncertain' } } }
+      : { result: request.method === 'conversations.chatItems' ? { items: [old], before: null } : {
+        ...(request.params.delivery ? { deliveryStatus: status } : {}),
+        ...(mode === 'mixed' ? { items: [old, bare], before: null } : { items: [], before: oldStage })
+      } }
+    client.receive(JSON.stringify({ jsonrpc: '2.0', id: request.id, ...reply }))
+  })
+  const rpc: RpcConnection = { ...client, features: ['deferred-conversation-start', ...(active ? ['chat-send-attempt' as const] : [])], close() {}, closed: Promise.resolve() }
+  const prepare = vi.fn(async () => true)
+  useCore.setState({ rpc })
+  useChatDeliveries.setState({}, true)
+  keepChatDelivery(id, { ref, text, stageId: oldStage, at: 1, images: [] })
+  await sendChatDelivery(id, ref, prepare)
+  useChatDeliveries.setState(restoredChatDeliveries(JSON.stringify(useChatDeliveries.getState())), true)
+  await synchronizeChatDelivery(id, ref)
+  const request = requests.find(({ method }) => method === 'conversations.watchChat')
+  const sends = () => requests.filter(({ method }) => method === 'conversations.send')
+  if (active) expect(request?.params.delivery).toEqual({ ref, attempt: sends()[0]?.params.deliveryAttempt })
+  else expect(request?.params.delivery).toBeUndefined()
+  const pending = useChatDeliveries.getState()[id]
+  if (status === 'uncertain') {
+    expect(pending).toMatchObject([{ ref, uncertain: true }])
+    await sendChatDelivery(id, ref, prepare)
+    expect(prepare).toHaveBeenCalledOnce()
+  } else if (status === 'undelivered') expect(pending).toMatchObject([{ ref, uncertain: false }])
+  else expect(pending).toEqual([])
+  expect(sends()).toHaveLength(1)
 })

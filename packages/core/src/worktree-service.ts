@@ -9,6 +9,7 @@ import { worktreeOwner } from './worktree-owner'
 import { keptLeftovers } from './worktree-leftovers'
 import { removeGitWorktree } from './git-workspaces'
 import type { CleanedWorktree } from './conversation-store'
+import { worktreeRoots, type WorktreeRoots, type WorktreeRootsInput } from './worktree-roots'
 
 
 // Sizes are counted again once this old: a worktree grows as its task builds and installs.
@@ -60,9 +61,13 @@ async function entries(dir: string): Promise<string[]> {
 
 // Antumi lays worktrees out as <root>/<task>/<project>, planning checkouts as
 // <root>/<task>/.planning/<project>; a task folder that is itself a worktree is the older layout.
-async function folders(root: string): Promise<Folder[]> {
+// In a strict root, a folder the user picked that may hold more, only folders named by a short id
+// are Antumi's: a worktree of the user's own there is never listed, nor ever cleaned.
+const SHORT_ID = /^[0-9a-f]{8}$/i
+async function folders(root: string, strict: boolean): Promise<Folder[]> {
   const found: Folder[] = []
   for (const shortId of await entries(root)) {
+    if (strict && !SHORT_ID.test(shortId)) continue
     const taskDir = path.join(root, shortId)
     if (await isWorktree(taskDir)) {
       found.push({ dir: taskDir, shortId, planning: false })
@@ -127,15 +132,24 @@ export class WorktreeService {
   private gitRemoval: (<T>(dirs: readonly string[], run: () => Promise<T>) => Promise<T>) | null = null
   setGitRemoval(remove: <T>(dirs: readonly string[], run: () => Promise<T>) => Promise<T>): void { this.gitRemoval = remove }
 
+  private readonly roots: WorktreeRoots
+
   constructor(
-    private readonly root: string,
+    root: WorktreeRootsInput,
     private readonly tasks: WorktreeTasks,
     private readonly changed: () => void,
     private readonly conversations: WorktreeConversations = { list: () => [] },
     private readonly now: () => number = Date.now,
     // The task's pull requests, for a worktree whose branch was merged on the host.
     private readonly pullRequests: (taskId: string) => readonly PullRequestLink[] = () => []
-  ) {}
+  ) {
+    this.roots = worktreeRoots(root)
+  }
+
+  // Where worktrees go while the user has picked no folder.
+  defaultRoot(): string {
+    return this.roots.defaultRoot
+  }
 
   // What git says of each worktree now; sizes are the last counted, and any missing or stale are
   // counted in the background, which says when it is done.
@@ -193,8 +207,9 @@ export class WorktreeService {
     if (worktree.agentCall) await this.conversations.worktreeRemoved?.(worktree.agentCall.id).catch(() => {})
     if (kept) this.conversations.worktreeCleaned?.(kept)
     this.sizes.delete(worktree.path)
-    // Folders Antumi made for it go when nothing else is left in them.
-    for (let dir = path.dirname(worktree.path); dir.startsWith(this.root + path.sep); dir = path.dirname(dir)) {
+    // Folders Antumi made for it go when nothing else is left in them; the root it is under stays.
+    const root = await this.roots.rootOf(worktree.path)
+    for (let dir = path.dirname(worktree.path); root && dir.startsWith(root + path.sep); dir = path.dirname(dir)) {
       if (await rmdir(dir).then(() => false, () => true)) break
     }
     return { path: worktree.path, removed: true, reason: null }
@@ -233,7 +248,7 @@ export class WorktreeService {
     // Conversations keep their projects by real path, and so do delegations their worktrees.
     const conversations = this.conversations.list()
     const calls = this.conversations.callWorktrees?.() ?? []
-    const [found, busy] = await Promise.all([folders(this.root), this.tasks.inUse()])
+    const [found, busy] = await Promise.all([this.allFolders(), this.tasks.inUse()])
     return Promise.all(found.map(async (folder) => {
       const taskId = listing.get(folder.dir) ?? byShortId.get(folder.shortId) ?? null
       const real = taskId ? folder.dir : await realpath(folder.dir).catch(() => folder.dir)
@@ -245,6 +260,20 @@ export class WorktreeService {
       const conversationArchived = !agentCall && conversation?.archivedAt != null
       return { ...(await this.inspect(folder, taskId)), conversationId: conversation?.id ?? call?.conversationId ?? null, conversationArchived, agentCall, inUse }
     }))
+  }
+
+  // Every root's, each looked in once however it is reached; one that is missing or unreadable, as
+  // on a disk not mounted, shows nothing and loses nothing.
+  private async allFolders(): Promise<Folder[]> {
+    const seen = new Set<string>()
+    const found: Folder[] = []
+    for (const root of this.roots.all()) {
+      const real = await realpath(root).catch(() => null)
+      if (real === null || seen.has(real)) continue
+      seen.add(real)
+      found.push(...await folders(root, this.roots.strict(root)))
+    }
+    return found
   }
 
   private async inspect({ dir, planning }: Folder, taskId: string | null): Promise<ManagedWorktree> {

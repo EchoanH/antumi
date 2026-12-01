@@ -5,6 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Squad } from '@antumi/protocol'
+import { AgentMemoryService } from './agent-memory-service'
+import { AgentMemoryStore } from './agent-memory-store'
 import { AgentProfileService } from './agent-profile-service'
 import { AgentProfileStore } from './agent-profile-store'
 import { AttachmentStore } from './attachment-store'
@@ -85,6 +87,19 @@ describe('a chat invoking a team', () => {
     projects.close(); conversationStore.close(); tasks.close(); rmSync(root, { recursive: true, force: true })
   })
   const dispatch = () => calls.dispatch(parentId, squad.id, 'Implement feature and verify', 'feature-1')
+  it('lists a legacy team with an unsupported read-only lead as unavailable and refuses to dispatch it', async () => {
+    const legacyStore = new SquadStore(db)
+    try {
+      legacyStore.update(squad.id, { ...squad, members: squad.members.map((member) =>
+        member.id === squad.leaderId ? { ...member, agent: 'gemini' } : member) })
+    } finally { legacyStore.close() }
+    const reason = expect.stringContaining('队长「Leader」使用的 Gemini CLI 不支持只读模式')
+    expect(calls.targets(parentId)).toEqual([expect.objectContaining({ reason, permissionMode: null })])
+    await expect(dispatch()).rejects.toMatchObject({ reason: 'squad-call-forbidden', message: reason })
+    expect(store.list()).toEqual([])
+    expect(tasks.list()).toEqual([])
+  })
+
   it('creates one linked task, freezes the roster and starts from the actual caller commit', async () => {
     const call = await dispatch()
     squads.update(squad.id, { ...squad, name: 'Edited' })
@@ -157,6 +172,27 @@ describe('a chat invoking a team', () => {
     expect(chats.allowsBypass(developer.id)).toBe(permissionMode === 'bypass')
     if (permissionMode === 'bypass') expect(daemon.spawns.at(-1)?.args).toEqual(expect.arrayContaining(['--allow-dangerously-skip-permissions', '--permission-mode', 'bypassPermissions']))
   })
+  it('takes a running team along when the calling conversation switches mode, until the run is switched itself', async () => {
+    const call = await dispatch()
+    await waitFor(() => store.get(call.id).state === 'running')
+    const leader = chats.get(squads.runs(call.taskId)[0]!.leaderConversationId!)
+    await squads.dispatch(leader.id, squad.members[1]!.id, 'Implement the feature', 'develop')
+    daemon.emit(leader.sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'delegated', terminal_reason: 'completed', duration_ms: 5 })
+    await waitFor(() => squads.runs(call.taskId)[0]?.works[0]?.state === 'running')
+    const developer = squads.runs(call.taskId)[0]!.works[0]!.conversationId!
+    expect(chats.get(developer).chatOptions?.permissionMode).toBe('acceptEdits')
+
+    await chats.setOption(parentId, 'permissionMode', 'ask')
+    await waitFor(() => chats.get(developer).chatOptions?.permissionMode === 'ask')
+    expect(store.get(call.id).permissionMode).toBe('ask')
+    expect(squads.runs(call.taskId)[0]?.permissionMode).toBe('ask')
+    expect(chats.get(leader.id).workspaceReadOnly).toBe(true)
+
+    await squads.setPermissionMode(squads.runs(call.taskId)[0]!.id, 'acceptEdits')
+    calls.tick()
+    await calls.reconcile()
+    expect(squads.runs(call.taskId)[0]?.permissionMode).toBe('acceptEdits')
+  })
   it('inherits a newly selected bypass mode when a queued team starts', async () => {
     const parent = await chats.create('claude', [repo], true, { permissionMode: 'ask' })
     chats.setCapacity({ maxConcurrentAgents: 1 }, () => calls.tick())
@@ -213,6 +249,23 @@ describe('a chat invoking a team', () => {
     const another = await chats.create('claude', [repo], false, { profile: allowed, permissionMode: 'ask' })
     expect(calls.targets(another.id).map((entry) => entry.squad.id)).toEqual([squad.id])
   })
+  it.each(['auto', 'plan', 'bypass'] as const)('previews the same teams and restrictions for a %s draft', async (permissionMode) => {
+    const parent = await chats.create('claude', [repo], true, { permissionMode })
+    const before = chats.listAll().length
+    expect(calls.draftTargets({ permissionMode, allowBypass: true })).toEqual(calls.targets(parent.id))
+    expect(chats.listAll()).toHaveLength(before)
+    expect(tasks.list()).toHaveLength(0)
+    exhausted = true
+    expect(calls.draftTargets({ permissionMode, allowBypass: true })[0]?.reason).toBe('队长的额度已用完')
+  })
+  it('applies a draft profile team allow-list and read-only restriction', async () => {
+    const profile = profiles.save({ name: 'Planner', agent: 'claude', capability: 'readOnly', callableSquads: [squad.id] })
+    const parent = await chats.create('claude', [repo], false, { profile, permissionMode: 'ask' })
+    expect(calls.draftTargets({ profileId: profile.id, permissionMode: 'ask' })).toEqual(calls.targets(parent.id))
+    expect(calls.draftTargets({ profileId: profile.id })[0]?.reason).toContain('规划')
+    profiles.save({ ...profile, callableSquads: [] }, profile.id)
+    expect(calls.draftTargets({ profileId: profile.id })).toEqual([])
+  })
   it('rejects exhausted leaders before creating a task', async () => {
     exhausted = true
     await expect(dispatch()).rejects.toMatchObject({ reason: 'squad-call-forbidden' })
@@ -249,6 +302,39 @@ describe('a chat invoking a team', () => {
     await chats.delete(parentId)
     expect(taskService.get(call.taskId).status).toBe('running')
     expect(squads.runs(call.taskId)[0]?.state).toBe('running')
+  })
+  it('names the conversation that called a team, so what its saved agents note down is held as that conversation\'s would be', async () => {
+    const reviewer = profiles.save({ name: 'Reviewer', agent: 'claude', capability: 'readOnly' })
+    const led = squads.create({ name: 'Led', leaderId: '33333333-3333-4333-8333-333333333333', members: [
+      { id: '33333333-3333-4333-8333-333333333333', name: 'Lead reviewer', agent: 'claude', capability: 'readOnly', profileId: reviewer.id },
+      { id: '44444444-4444-4444-8444-444444444444', name: 'Builder', agent: 'claude', capability: 'develop' }
+    ] })
+    const memoryStore = new AgentMemoryStore(db)
+    const memories = new AgentMemoryService(memoryStore, { chats, profiles, taskFromOutside: () => false, squadRun: (id) => squads.runOf(id), teamCaller: (taskId) => calls.callerOf(taskId), changed: () => {} })
+    try {
+      const call = await calls.dispatch(parentId, led.id, 'Review the feature', 'review-1')
+      await waitFor(() => store.get(call.id).state === 'running')
+      const leader = squads.runs(call.taskId)[0]!.leaderConversationId!
+      expect(calls.callerOf(call.taskId)).toBe(parentId)
+      expect(calls.callerOf(randomUUID())).toBeNull()
+      expect(await memories.of(leader)).toMatchObject({ profileId: reviewer.id })
+      const status = async (text: string) => (await memories.remember(leader, { text })).memory.status
+      expect(await status('调用者有人看着')).toBe('active')
+      // A scheduled run called it: nobody watches the team either.
+      chats.markUnattended(parentId, 'acceptEdits', 'acceptEdits')
+      expect(await status('调用者无人值守')).toBe('pending')
+      chats.attend(parentId)
+      expect(await status('调用者又有人看着')).toBe('active')
+      // The caller read a page, and wrote the team's instructions from it.
+      memories.readOutside(parentId)
+      expect(await status('调用者读过网页')).toBe('pending')
+      // The caller deleted, the team works on, with nothing left to say what it was told.
+      memories.forgetConversation(parentId)
+      expect(await status('标记去掉后')).toBe('active')
+      await chats.delete(parentId)
+      expect(calls.callerOf(call.taskId)).toBe(parentId)
+      expect(await status('调用者已删除')).toBe('pending')
+    } finally { memoryStore.close() }
   })
   it('cancels the task while retaining its worktree and branch', async () => {
     const call = await dispatch()

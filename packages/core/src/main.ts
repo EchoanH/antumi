@@ -1,7 +1,11 @@
-import { SourceFixService, fixSnapshot } from './source-fix-service'
+import { WechatRemoteService } from './wechat-remote'
+import { WechatRemoteStore } from './wechat-remote-store'
+import { AgentProxyService, setActiveAgentProxy } from './agent-proxy'
+import { SourceFixService } from './source-fix-service'
 import { SourceFixStore } from './source-fix-store'
 import { git as readGit, gitOrNull } from './git-changes'
 import { githubRemote } from './github-remote'
+import type { WorkFailureNotice } from '@antumi/protocol'
 import { SquadCallService } from './squad-call-service'
 import { SquadCallStore } from './squad-call-store'
 import { DelegationDeliveryService } from './delegation-delivery-service'
@@ -9,19 +13,24 @@ import { investigationPermission, investigationRef, SourceInvestigationService }
 import { SourceInvestigationStore, type InvestigationRun } from './source-investigation-store'
 import { Rejection } from './rejection'
 import { SourceUpdates, type SourceUpdateOwner } from './source-updates'
-import { SourceUpdateStore } from './source-update-store'
+import { SourceUpdateStore, transferSourceUpdates } from './source-update-store'
 import { SourceWritebackStore } from './source-writeback-store'
 import { SourceWriteback } from './source-writeback'
 import { redact, withoutMachinePaths } from './channel-output'
-import { reportInstruction } from './source-report-prompt'
+import { channelReportInstruction, reportInstruction } from './source-report-prompt'
+import { ChannelTaskReports } from './channel-task-reports'
+import { ChannelTaskCards, reworkMessage } from './channel-task-cards'
 import { AgentProfileStore } from './agent-profile-store'
 import { AgentProfileService, readyAgents } from './agent-profile-service'
+import { AgentMemoryStore } from './agent-memory-store'
+import { AgentMemoryService } from './agent-memory-service'
+import { AgentMemoryNotes } from './agent-memory-note'
 import { AgentCliMaintenance } from './agent-cli-maintenance'
 import { randomBytes } from 'node:crypto'
 import { mkdir, realpath, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
-import { coreUrl, untrustedSource, SOURCE_REPORT_LIMIT, isStartRef, AGENT_KINDS, agentReadiness, agentDescriptor, providerEndpoint, PROTOCOL_VERSION, quotaVerdict, usageAccount, usageReadable, type AgentAuthentication, type AgentKind, type AgentUsage, type ChatItem, type Task, type SourceTaskProposal } from '@antumi/protocol'
+import { channelPlatform, latestStartedAgent, coreUrl, untrustedSource, SOURCE_REPORT_LIMIT, isStartRef, AGENT_KINDS, agentReadiness, backendChoice, agentDescriptor, agentResultCallIds, providerEndpoint, PROTOCOL_VERSION, quotaVerdict, usageAccount, usageReadable, type AgentAuthentication, type AgentKind, type AgentUsage, type ChatItem, type ChatSettings, type Task, type SourceTaskProposal } from '@antumi/protocol'
 import packageJson from '../package.json' with { type: 'json' }
 import { removeCoreEndpoint, antumiPaths, writeCoreEndpoint } from '@antumi/protocol/node'
 import { adapterOf } from './agents'
@@ -50,7 +59,7 @@ import { startRpcServer, type RpcServer } from './rpc-server'
 import { TaskService } from './task-service'
 import { ProjectRegistry } from './project-registry'
 import { GitFavoriteStore } from './git-favorite-store'
-import { TaskStore } from './task-store'
+import { joinLinks, TaskStore } from './task-store'
 import { UsageLimitResumes } from './usage-limit-resume'
 import { ScheduleService } from './schedule-service'
 import { RoutineService } from './routine-service'
@@ -78,6 +87,7 @@ import { TerminalService } from './terminal-service'
 import { ProjectConfigStore } from './project-config'
 import { WorktreeSetup } from './worktree-setup'
 import { WorktreeService } from './worktree-service'
+import { WorktreeRoots } from './worktree-roots'
 import { AwakeConfigStore } from './awake-config'
 import { ComputerAwakeService } from './computer-awake-service'
 import { ChatSettingsStore } from './chat-settings'
@@ -94,6 +104,7 @@ import { timestampConsole } from './log-timestamps'
 import { useSystemProxy } from './system-proxy'
 import { MobileStore } from './mobile-store'
 import { MobileService } from './mobile-service'
+import { harmonyPushSender, readHarmonyPushAccount } from './harmony-push'
 import { gitTopLevel } from './workspace'
 import { ChannelStore } from './channel-store'
 import { ChannelService } from './channel-service'
@@ -105,6 +116,8 @@ await useSystemProxy()
 const paths = antumiPaths()
 await mkdir(paths.home, { recursive: true, mode: 0o700 })
 await mkdir(paths.worktrees, { recursive: true })
+// Read once chat settings are loaded (worktreeRoots.load below), which say which root is current.
+const worktreeRoots = new WorktreeRoots(paths.worktrees, { picked: () => chatSettings.current().worktreeRoot, file: paths.worktreeRoots, home: paths.home })
 await mkdir(paths.attachments, { recursive: true, mode: 0o700 })
 await mkdir(paths.sessions, { recursive: true, mode: 0o700 })
 await mkdir(paths.browser, { recursive: true, mode: 0o700 })
@@ -133,25 +146,29 @@ const mobileStore = new MobileStore(paths.database)
 const channelStore = new ChannelStore(paths.database)
 // Made once what it needs is (profiles, accounts); the conversation events below reach it from then on.
 let channels: ChannelService | undefined
+let wechat: WechatRemoteService | undefined
 let squadCalls: SquadCallService | undefined
 let delegationDelivery: DelegationDeliveryService | undefined
 let sourceFixes: SourceFixService | undefined
 let sourceInvestigations: SourceInvestigationService | undefined
 let sourceUpdates: SourceUpdates | undefined
+// Changes that come together are answered once: each answer reads every watched issue.
+let sourceOwnersDue = false
+const sourceOwnersChanged = (): void => {
+  if (sourceOwnersDue) return
+  sourceOwnersDue = true
+  queueMicrotask(() => { sourceOwnersDue = false; sourceUpdates?.changed() })
+}
 let server: RpcServer | null = null
+// The user's own Huawei service account, for pushes to HarmonyOS phones; read once at start.
+const harmonyAccount = readHarmonyPushAccount(path.join(paths.home, 'mobile', 'harmony-push.json'))
 const mobile = new MobileService(mobileStore, {
   dir: path.join(paths.home, 'mobile'),
   connections: () => server?.connections ?? [],
-  changed: (status) => server?.broadcast('mobile.changed', { status })
+  changed: (status) => server?.broadcast('mobile.changed', { status }),
+  harmonyPush: harmonyAccount ? harmonyPushSender(harmonyAccount) : null,
+  turnReply: (conversationId, turn) => conversations.turnReply(conversationId, turn)
 })
-// Whether a task is a team's, whose members the phone is told of only when held up.
-const inSquad = (taskId: string) => {
-  try {
-    return Boolean(service.get(taskId).squadId)
-  } catch {
-    return false
-  }
-}
 let awake: ComputerAwakeService | null = null
 // Built with the RPC handlers, which own the Git service it reads branches through.
 const pullRequests: { current: PullRequestService | null } = { current: null }
@@ -166,13 +183,25 @@ const wire = new WireLog(paths.sessions, (conversationId, stageId, entries) =>
 
 // Each conversation's to-dos; they go with it.
 const todos = new TodoStore(paths.database, (conversationId, groups) => server?.broadcast('todos.changed', { conversationId, groups }))
+const memoryStore = new AgentMemoryStore(paths.database)
 
 // Built before the task service, which runs its chat tasks in it; each hands the other its events.
 const conversations = new ConversationService(
   conversationsStore, daemon, paths.sessions,
   (event) => {
-    if (event.type === 'changed' || event.type === 'deleted' || (event.type === 'chatItems' && event.items.some((item) => ['state', 'user', 'turn'].includes(item.kind)))) queueMicrotask(() => sourceUpdates?.changed())
+    // Only a task's conversation or an issue's can change what is shown of an issue's comments.
+    const ownsIssue = (conversation: { source?: unknown; taskId?: string | null } | null) => Boolean(conversation?.source || conversation?.taskId)
+    if (event.type === 'deleted' || (event.type === 'changed' && ownsIssue(event.conversation)) ||
+      (event.type === 'chatItems' && event.items.some((item) => ['state', 'user', 'turn'].includes(item.kind)) && ownsIssue(conversationsStore.get(event.conversationId)))) sourceOwnersChanged()
+    if (event.type === 'chatItems') sourceInvestigations?.replyTurn(event.conversationId, event.items)
     if (event.type === 'changed' || event.type === 'deleted' || event.type === 'chatItems') queueMicrotask(() => { sourceInvestigations?.changed(); void sourceFixes?.tick() })
+    if (event.type === 'changed' || event.type === 'deleted' || event.type === 'chatItems') queueMicrotask(() => {
+      try {
+        if (event.type === 'changed') wechat?.conversationChanged(event.conversation.id)
+        else if (event.type === 'deleted') wechat?.conversationChanged(event.id)
+        else wechat?.observe(event.conversationId, event.items)
+      } catch { console.error('[antumi-core] WeChat remote could not process a conversation event') }
+    })
     const watchers = (id: string) => [...(server?.connections ?? [])].filter((c) => c.watching.has(id))
     // One opened for a chat platform's asker is no client's to list: nobody is told of it but the
     // channel service, and whoever watches its chat.
@@ -184,8 +213,11 @@ const conversations = new ConversationService(
     if (event.type === 'deleted') channels?.conversationEnded(event.id)
     if (event.type === 'changed') {
       if (event.conversation.autoInvestigationId) sourceInvestigations?.created(event.conversation.id, event.conversation.createdAt)
-      server?.broadcast('conversations.changed', { conversation: event.conversation })
-      mobile.conversationChanged(event.conversation, inSquad)
+      const { conversation } = event
+      const task = conversation.taskId ? store.get(conversation.taskId) : null
+      const ordinaryTask = conversation.taskId ? Boolean(task && !task.squadId) : undefined
+      server?.broadcast('conversations.changed', { conversation, ...(ordinaryTask === undefined ? {} : { ordinaryTask }) })
+      mobile.conversationChanged(conversation, () => Boolean(task?.squadId))
       // A task's conversation says whether its agent waits on the user.
       service.chatChanged(event.conversation)
       schedules.conversationChanged(event.conversation)
@@ -204,9 +236,12 @@ const conversations = new ConversationService(
       schedules.conversationDeleted(event.id)
       sources.tasksChanged()
       todos.drop(event.id)
+      memoryNotes.forget(event.id)
+      memories.forgetConversation(event.id)
       void browser.closeForConversation(event.id)
       void profiles.forgetCalls(event.id).catch((error: unknown) => console.error('[antumi-core] forgetting agent calls failed', error))
     }
+    else if (event.type === 'workFailed') notifyWorkFailure(event.notice)
     else if (event.type === 'prompt') {
       const helper = conversations.get(event.conversationId)
       if (helper.helperOf) smallModels.begin({
@@ -231,7 +266,11 @@ const conversations = new ConversationService(
       routines.observe(event.conversationId, event.items)
       discussions.observe(event.conversationId, event.items)
       squads.observe(event.conversationId, event.items)
-      if (event.items.some((item) => item.kind === 'turn')) { profiles.tick(); squadCalls?.tick(); delegationDelivery?.tick() }
+      const ended = event.items.some((item) => item.kind === 'turn')
+      if (ended) { profiles.tick(); squadCalls?.tick() }
+      // A calling conversation switched to another mode takes its team along.
+      else if (event.items.some((item) => item.kind === 'state')) squadCalls?.tick()
+      if (ended || event.items.some((item) => item.kind === 'user' && item.delivery === 'submitted' && agentResultCallIds(item).length > 0)) delegationDelivery?.tick()
       notifyChatItems(event.conversationId, limits.decorate(smallModels.decorate(event.items)))
     } else if (event.type === 'importedItems') {
       // Historical turns update open views without counting as new work or triggering automation.
@@ -240,6 +279,9 @@ const conversations = new ConversationService(
       service.recordPlan(event.taskId, event.plan)
     } else if (event.type === 'usage') {
       usage.report(event.agent, event.account, event.report)
+    } else if (event.type === 'forked') {
+      // Outside content that reached the source is in the chat the fork goes on from.
+      memories.forked(event.sourceId, event.id)
     } else {
       const { conversationId, stageId, itemId, append } = event
       watchers(conversationId).forEach((c) => c.notify('conversations.chatDelta', { conversationId, stageId, itemId, append }))
@@ -249,7 +291,7 @@ const conversations = new ConversationService(
   attachments,
   // Read at each agent start, so turning history or to-dos off holds from the next start.
   (id) => antumiChatMcpServer(paths.home, id, { history: chatSettings.current().readHistory, todos: chatSettings.current().userTodos }),
-  paths.worktrees,
+  worktreeRoots,
   wire
 )
 const sessionImports = new SessionImports(conversationsStore, conversations, paths.home, undefined, undefined, attachments)
@@ -289,17 +331,24 @@ for (const stale of ['ms-playwright', 'profile']) {
 const service = new TaskService(
   store,
   projects,
-  paths.worktrees,
+  worktreeRoots,
   (event) => {
     if (event.type === 'changed') {
       server?.broadcast('tasks.changed', { task: event.task })
+      if (event.reviewNotice) {
+        for (const connection of server?.connections ?? []) {
+          if (connection.mobile) connection.notify('tasks.reviewReady', event.reviewNotice)
+        }
+        mobile.pushTaskReview(event.reviewNotice)
+      }
       squadCalls?.tick()
       pullRequests.current?.taskChanged(event.task)
-      queueMicrotask(() => sourceUpdates?.changed())
+      sourceOwnersChanged()
       if (!event.sourceOnly) schedules.taskChanged(event.task)
       queueMicrotask(() => void sourceFixes?.tick())
       refreshAwake()
     } else {
+      sourceFixes?.taskDeleted(event.id)
       server?.broadcast('tasks.deleted', { id: event.id })
       squadCalls?.tick()
       schedules.taskDeleted(event.id)
@@ -333,19 +382,19 @@ const sources = new SourceService([], sourceConfig, credentials, new LoginFlows(
   listChanged: (list) => { server?.broadcast('sources.listChanged', { sources: list }); queueMicrotask(() => { sourceUpdates?.connectionsChanged() }) }
 })
 sources.setConversations(conversations)
+sources.setInvestigationTask((conversation, snapshot) => service.ensureInvestigationTask(conversation, snapshot))
 const sourceUpdateStore = new SourceUpdateStore(paths.database)
 sourceUpdates = new SourceUpdates(sourceUpdateStore, sources, {
   owners: () => {
     const owners: SourceUpdateOwner[] = []
     for (const task of service.list()) {
-      if (!task.source) continue
+      if (!task.source || (task.sourceInvestigationConversationId && !task.conversationId)) continue
       const active = task.status !== 'done' && task.status !== 'abandoned'
       owners.push({ target: { kind: 'task', id: task.id }, source: task.source, snapshot: task.sourceSnapshot,
         active, generation: String(task.attempts.length), conversationId: task.conversationId,
         sendBlocker: service.isLaunching(task.id) ? '任务仍在启动中' : !task.conversationId ? '任务还没有会话，下次启动时读取最新原文' : task.status === 'review' || !active ? '请先通过原有入口继续任务' : null })
     }
-    for (const conversation of conversations.list()) {
-      if (!conversation.source || conversation.taskId) continue
+    for (const conversation of conversations.issueConversations()) {
       owners.push({ target: { kind: 'conversation', id: conversation.id }, source: conversation.source, snapshot: null,
         active: conversation.archivedAt == null && !conversation.preparing, conversationId: conversation.id,
         sendBlocker: conversation.archivedAt != null ? '请先取消归档' : conversation.preparing ? '问题仍在准备中' : null })
@@ -377,12 +426,17 @@ const writeback = new SourceWriteback(new SourceWritebackStore(paths.database), 
   owner: (target) => {
     if (target.kind === 'task') {
       const task = service.list().find((each) => each.id === target.id)
-      return task?.source ? { target, source: task.source, conversationId: task.conversationId, status: task.status } : null
+      return task?.source && (!task.sourceInvestigationConversationId || task.conversationId)
+        ? { target, source: task.source, conversationId: task.conversationId, status: task.status } : null
     }
     const conversation = conversations.list().find((each) => each.id === target.id)
     return conversation?.source && !conversation.taskId ? { target, source: conversation.source, conversationId: conversation.id } : null
   },
   defer: (target, trigger) => target.kind === 'task' && trigger !== 'start' && !!sourceFixes?.deferred(target.id),
+  reportable: (target) => {
+    const task = target.kind === 'task' ? service.list().find((each) => each.id === target.id) : undefined
+    return !!task && !task.source && channelReports.reporting(task)
+  },
   lastReply: (conversationId) => conversations.messages(conversationId).findLast((message) => message.role === 'assistant' && message.complete)?.text ?? null,
   // What an agent wrote goes to a tracker others read: no secret, and no folder of this machine.
   sanitize: (owner, text) => {
@@ -391,17 +445,81 @@ const writeback = new SourceWriteback(new SourceWritebackStore(paths.database), 
     const roots = folders.flatMap((root) => (root ? [{ name: path.basename(root), root }] : []))
     return redact(withoutMachinePaths(text, os.homedir(), roots)).text
   },
-  changed: (view) => server?.broadcast('sources.writebackChanged', { writeback: view })
+  changed: (view) => {
+    server?.broadcast('sources.writebackChanged', { writeback: view })
+    if (view.target.kind === 'conversation' && view.report?.outcome === 'answered') sourceInvestigations?.reportSaved(view.target.id, view.report.outcome)
+  }
 })
 sourceUpdates.setOwnComments((source) => writeback.ownComments(source))
-service.setStatusJournal((before, status) => writeback.journal(before, status))
-service.setStatusListener(() => writeback.taskMoved())
-service.setSourcePrompt(async (task, conversationId, original) => {
+// The agent new work takes, as the desktop picks it for a new task: the latest the user started,
+// when it is here. Null leaves the choice to the owner.
+const taskAgent = (): AgentKind | null => {
+  const agent = latestStartedAgent(service.list(), conversations.list())
+  const check = agent ? environment.current()?.checks.find((entry) => entry.tool === agent) : undefined
+  return agent && (!check || check.status !== 'missing') ? agent : null
+}
+// A chat platform task on the platform's cards (docs/CHANNEL-LOOP.md): each click does what the
+// same button in Antumi would, with the task's own agent, model and provider, the owner's run
+// unattended as an automatic one is.
+const channelCards = new ChannelTaskCards(channelStore, {
+  task: (id) => service.list().find((each) => each.id === id) ?? null,
+  start: async (task) => {
+    const agent = task.agent ?? taskAgent()
+    if (!agent) throw new Rejection('invalid-task')
+    if (!task.agent) service.update({ id: task.id, agent })
+    const mode = chatSettings.current().unattendedMode
+    await service.start(task.id, mode === 'bypass', mode, service.get(task.id).launch)
+  },
+  cancel: async (taskId) => { await service.cancel(taskId, '在聊天平台的卡片上选择不做') },
+  accept: async (taskId) => { service.move(taskId, 'done') },
+  rework: async (taskId, reason) => {
+    await service.resumeChat(taskId)
+    const { conversationId } = service.get(taskId)
+    if (conversationId) await conversations.send(conversationId, reworkMessage(reason), [], true)
+  },
+  send: (out) => channels?.sendCard(out),
+  clean: (channel, task, text) => channels?.cleanText(channel.id, task, text) ?? Promise.resolve(redact(text).text),
+  feedbackChanged: (taskId, feedback) => server?.broadcast('channels.taskFeedbackChanged', { taskId, feedback })
+})
+// A task collected from a chat platform, followed back in its thread (docs/CHANNEL-LOOP.md). Its
+// posts go through the channel service, made once its profiles are; until then they wait.
+const channelReports = new ChannelTaskReports(channelStore, {
+  task: (id) => service.list().find((each) => each.id === id) ?? null,
+  tasksOf: (requestId) => service.list().filter((each) => each.channelSource?.requestId === requestId),
+  ready: () => channels !== undefined,
+  cards: channelCards,
+  draft: (taskId) => writeback.draft({ kind: 'task', id: taskId }),
+  lastReply: (conversationId) => conversations.messages(conversationId).findLast((message) => message.role === 'assistant' && message.complete)?.text ?? null,
+  condense: (conversationId, platform, reply) => writeback.condenseFor(conversationId, platform, reply, '', 'chat'),
+  pullRequests: (taskId) => pullRequestStore.list(taskId),
+  post: (report) => channels?.postReport(report) ?? Promise.resolve(false),
+  changed: (taskId, reports) => server?.broadcast('channels.taskReportsChanged', { taskId, reports })
+})
+service.setStatusJournal((before, status) => joinLinks(writeback.journal(before, status), channelReports.journal(before, status)))
+service.setStatusListener(() => {
+  writeback.taskMoved()
+  channelReports.taskMoved()
+})
+service.setSourcePrompt(async (task, conversationId, original, ref) => {
   const snapshot = task.sourceSnapshot
   // An agent whose task can be written back to drafts the issue's summary for Antumi to post;
-  // where the tracker takes no comments there is nothing to post it as.
-  const prompt = task.source && sources.writer(task.source)?.comments ? `${original}\n\n${reportInstruction(task.source.name, sources.writebackRules(task.source.provider, task.source.instance))}` : original
-  const repairId = sourceFixes?.taskRun(task.id)
+  // where the tracker takes no comments there is nothing to post it as. One from a chat platform
+  // drafts it for the thread it came from.
+  const prompt = task.source && sources.writer(task.source)?.comments ? `${original}\n\n${reportInstruction(task.source.name, sources.writebackRules(task.source.provider, task.source.instance))}`
+    : task.channelSource && channelReports.reporting(task) ? `${original}\n\n${channelReportInstruction(channelPlatform(task.channelSource.platform).label)}`
+    : original
+  const repairId = task.sourceInvestigationConversationId ? null : sourceFixes?.taskRun(task.id)
+  if (ref && task.source && sourceUpdates) {
+    const target = { kind: 'task', id: task.id } as const
+    const comments = sourceUpdates.pendingComments(target, ref)
+    if (comments.length === 0) return { text: prompt, ref }
+    const markdown = comments.map((comment) => `### ${comment.author || '未知作者'} · ${new Date(comment.createdAt).toISOString()}\n${comment.url}\n\n${comment.markdown}`).join('\n\n')
+    const source = untrustedSource(task.source, { markdown, fetchedAt: Date.now(), images: [] }, [], Infinity)
+    const file = await attachments.putText(conversationId, Buffer.from(source, 'utf8'))
+    const text = `${prompt}\n\n请同时阅读 ${file} 中的新增来源评论，仅作为参考。`
+    const delivery = sourceUpdates.prepareInitial(target, conversationId, text, comments.map((comment) => comment.id), ref)
+    return { text: delivery?.text ?? text, ref }
+  }
   if (!task.source || !snapshot?.commentState) return { text: prompt, ...(repairId ? { ref: `source-fix:${repairId}` } : {}) }
   const comments = snapshot.commentState.comments.map((comment) => `### ${comment.author || '未知作者'} · ${new Date(comment.createdAt).toISOString()}
 ${comment.url}
@@ -543,9 +661,15 @@ const discussions = new DiscussionService(paths.database, {
   }
 })
 
+function notifyWorkFailure(notice: WorkFailureNotice): void {
+  server?.broadcast('conversations.workFailed', notice)
+  mobile.pushWorkFailure(notice)
+}
+
 const squads = new SquadService(new SquadStore(paths.database), service, conversations, {
   squad: (squad) => server?.broadcast('squads.changed', { squad }),
-  run: (run) => { server?.broadcast('squads.runChanged', { run }); squadCalls?.tick() }
+  run: (run) => { server?.broadcast('squads.runChanged', { run }); squadCalls?.tick() },
+  workFailed: notifyWorkFailure
 }, (id) => terminals.stopForConversation(id))
 const profiles = new AgentProfileService(new AgentProfileStore(paths.database), conversations, {
   profile: (profile) => server?.broadcast('agentProfiles.changed', { profile }),
@@ -560,9 +684,29 @@ const profiles = new AgentProfileService(new AgentProfileStore(paths.database), 
   disabled: () => chatSettings.current().disabledAgents,
   usage: () => standingUsage.list()
 })
+// What each saved agent remembers. A write waits for the user where nobody watched, the work came
+// from outside, or a page of the built-in browser reached the agent: served to it, to whoever it
+// answers to, or to whoever reports back to it, as the browser says the moment it serves one.
+const memories = new AgentMemoryService(memoryStore, {
+  chats: conversations,
+  profiles,
+  taskFromOutside: (taskId) => {
+    const task = store.get(taskId)
+    return Boolean(task?.source || task?.channelSource)
+  },
+  squadRun: (id) => squads.runOf(id),
+  teamCaller: (taskId) => squadCalls?.callerOf(taskId) ?? null,
+  changed: (profileId) => server?.broadcast('agentMemories.changed', { profileId }),
+  unreadable: (directory, reason) => console.error(`[antumi-core] agent memory: ${directory} is given no project entries: ${reason}`)
+})
+browser.onPageServed((conversationId) => memories.readOutside(conversationId))
+const memoryNotes = new AgentMemoryNotes(memories)
+conversations.setAgentMemory(memoryNotes)
 service.setSquads(squads)
-conversations.setSquadGuard((conversation) => { squads.guardMember(conversation); profiles.guard(conversation) })
+conversations.setSquadGuard((conversation, byUser) => { squads.guardMember(conversation); return profiles.guard(conversation, byUser) })
+conversations.setSquadLeader((conversation) => squads.leads(conversation))
 squads.setProfiles((id) => profiles.get(id))
+conversations.setProfiles((id) => profiles.saved(id))
 conversations.setCallCleanup((id) => profiles.cancelForParent(id))
 service.setDelegationBusy((id) => profiles.busy(id) || Boolean(squadCalls?.summary(id).open))
 conversations.setDelegationStatus((id) => {
@@ -591,19 +735,38 @@ const cliMaintenance = new AgentCliMaintenance(paths.database, {
 terminals.onBeforeCloseUpgrade(() => cliMaintenance.reconcile())
 
 const accounts = new AgentAccountStore(paths.agentAccounts, paths.agentAccountHomes, {
-  signIn: (argv, env, title, agent, cwd) => terminals.signIn(argv, env, title, agent, cwd),
+  signIn: (argv, env, title, agent, cwd, unsetEnv) => terminals.signIn(argv, env, title, agent, cwd, unsetEnv),
   waitForExit: (id) => terminals.waitForExit(id),
+  inUse: (agent, id) => conversations.listAll().some((conversation) => {
+    const stage = conversationsStore.activeStage(conversation.id)
+    if (stage?.agent !== agent || stage.account !== id) return false
+    if (!conversation.sessionId && !conversation.starting) return false
+    return Boolean(conversation.starting) || !conversations.agentIdle(conversation.id)
+  }),
+  releaseIdle: async (agent, id) => {
+    const idle = conversations.listAll().filter((conversation) => {
+      if (!conversation.sessionId || conversation.starting) return false
+      const stage = conversationsStore.activeStage(conversation.id)
+      return stage?.agent === agent && stage.account === id && conversations.agentIdle(conversation.id)
+    })
+    for (const conversation of idle) await conversations.stop(conversation.id, true)
+  },
   accountChanged: (agent, id, removed) => {
+    conversations.invalidateCli(agent)
     if (removed) usage.forget(agent, id)
     else void usage.readAccount(agent, id)
     void environment.check(true).catch(() => {})
   },
   changed: (list) => server?.broadcast('accounts.changed', { accounts: list }),
+  duplicate: (agent, same) => server?.broadcast('accounts.notice', { kind: 'duplicate', agent, same }),
   credentials
 })
 channels = new ChannelService(channelStore, {
   conversations,
   tasks: service,
+  taskAgent,
+  reports: channelReports,
+  cards: channelCards,
   profile: (id) => profiles.list().find((profile) => profile.id === id) ?? null,
   credentials,
   recentProjects: () => projects.recent(),
@@ -618,14 +781,61 @@ channels = new ChannelService(channelStore, {
   }
 })
 profiles.setChannelGuard((id) => channels?.hasChannels(id) ?? false)
-conversations.setChannelTools({ mcp: (id) => antumiChannelMcpServer(paths.home, id), tools: CHANNEL_TOOL_NAMES })
+conversations.setChannelTools({ mcp: (id) => antumiChannelMcpServer(paths.home, id), tools: (id) => channels?.toolNames(id) ?? CHANNEL_TOOL_NAMES, instructions: (id) => channels?.instructions(id) ?? null })
+// The backend each agent with several runs new conversations on: told to its adapter at start and
+// on every change, which then reaches its catalog, accounts, check and usage anew.
+const backendChoices = new Map<AgentKind, string>()
+function chooseBackends(settings: ChatSettings): void {
+  let changed = false
+  for (const agent of AGENT_KINDS) {
+    const adapter = adapterOf(agent)
+    const choice = backendChoice(settings, agent)
+    if (!adapter.chooseBackend || choice === null || backendChoices.get(agent) === choice) continue
+    const starting = !backendChoices.has(agent)
+    backendChoices.set(agent, choice)
+    adapter.chooseBackend(choice)
+    if (starting) continue
+    changed = true
+    conversations.invalidateCli(agent)
+    void accounts.refresh(agent).catch(() => {})
+  }
+  if (!changed) return
+  void environment.check(true).catch(() => {})
+  void usage.refresh()
+}
+const chatSettings = new ChatSettingsStore(paths.chatSettings, (settings) => {
+  if (JSON.stringify(settings.agentProxy) !== agentProxySettingsKey) {
+    agentProxySettingsKey = JSON.stringify(settings.agentProxy)
+    void agentProxy.updateSettings(settings.agentProxy).then(() => { for (const agent of AGENT_KINDS) conversations.invalidateCli(agent) })
+    for (const agent of AGENT_KINDS) conversations.invalidateCli(agent)
+  }
+  chooseBackends(settings)
+  conversations.setPromptSuggestions(settings.promptSuggestions)
+  conversations.setTitleNaming(settings.titleNaming ?? 'off')
+  conversations.setUserBrowser(settings.userBrowser ?? true)
+  conversations.setUserTodos(settings.userTodos ?? true)
+  conversations.setKnowledgeBase(settings.knowledgeBase ?? null)
+  conversations.setCapacity(settings, () => { void schedules.tick(); squads.tick(); profiles.tick(); squadCalls?.tick(); delegationDelivery?.tick(); channels?.tick(); sourceInvestigations?.changed(); void sourceFixes?.tick() })
+  wire.setEnabled(settings.wireLog ?? false)
+  void autoArchive.sweep()
+  void worktreeAutoClean.sweep()
+  announcements.settingsChanged()
+  server?.broadcast('system.chatSettingsChanged', { settings })
+}, (root) => worktreeRoots.check(root))
+const initialChatSettings = await chatSettings.load(freshInstall)
+await worktreeRoots.load()
+const agentProxy = new AgentProxyService(initialChatSettings.agentProxy)
+let agentProxySettingsKey = JSON.stringify(initialChatSettings.agentProxy)
+await agentProxy.start()
+setActiveAgentProxy(agentProxy)
+chooseBackends(initialChatSettings)
 await accounts.load()
 conversations.setAccounts(accounts)
 const projectConfigs = new ProjectConfigStore(paths.projectTrust)
 const worktreeSetup = new WorktreeSetup(projectConfigs, terminals)
 service.setWorktreeSetup(worktreeSetup)
 conversations.setWorktreeSetup(worktreeSetup)
-profiles.setWorkspaces({ root: paths.worktrees, setup: worktreeSetup })
+profiles.setWorkspaces({ root: worktreeRoots, setup: worktreeSetup })
 squadCalls = new SquadCallService(new SquadCallStore(paths.database), service, squads, conversations, profiles, {
   changed: (call) => { server?.broadcast('squadCalls.changed', { call }); conversations.refreshDelegation(call.parentId); delegationDelivery?.tick() },
   disabled: () => chatSettings.current().disabledAgents ?? [],
@@ -635,15 +845,17 @@ squadCalls = new SquadCallService(new SquadCallStore(paths.database), service, s
 const teamCalls = squadCalls
 service.setWorkspaceStarts((id) => teamCalls.starts(id))
 squads.registerRunPolicy({ snapshot: (id) => teamCalls.snapshot(id), brief: (id) => teamCalls.brief(id), beforeStart: (id) => teamCalls.beforeStart(id), beforeFinish: (run) => teamCalls.beforeFinish(run), memberAllowed: (member) => teamCalls.memberAllowed(member) })
-delegationDelivery = new DelegationDeliveryService(paths.database, conversations)
-delegationDelivery.register(profiles.deliverySource())
-delegationDelivery.register(teamCalls.deliverySource())
+const delivery = new DelegationDeliveryService(paths.database, conversations, (id) => conversations.refreshDelegation(id))
+delivery.register(profiles.deliverySource())
+delivery.register(teamCalls.deliverySource())
+conversations.setDelegationDelivery(delivery)
+delegationDelivery = delivery
 
 const terminalCommands = new TerminalCommandStore(paths.database, (commands) => server?.broadcast('terminalCommands.changed', { commands }))
 const bookmarks = new BookmarkStore(paths.database, (list) => server?.broadcast('bookmarks.changed', { bookmarks: list }))
 const chatCommands = new ChatCommandStore(paths.database, (commands) => server?.broadcast('chatCommands.changed', { commands }))
 // Delegated members' conversations are listed too: their worktrees are theirs while the call is open.
-const worktrees = new WorktreeService(paths.worktrees, service, () => server?.broadcast('worktrees.changed', {}), {
+const worktrees = new WorktreeService(worktreeRoots, service, () => server?.broadcast('worktrees.changed', {}), {
   list: () => conversations.list(false, false, true),
   callWorktrees: () => profiles.worktreeCalls(),
   confirmCallClosed: (callId) => profiles.confirmCallClosed(callId),
@@ -659,19 +871,6 @@ const worktrees = new WorktreeService(paths.worktrees, service, () => server?.br
 awake = new ComputerAwakeService(daemon, new AwakeConfigStore(paths.awakeConfig), (status) =>
   server?.broadcast('system.awakeChanged', { status })
 )
-const chatSettings = new ChatSettingsStore(paths.chatSettings, (settings) => {
-  conversations.setPromptSuggestions(settings.promptSuggestions)
-  conversations.setTitleNaming(settings.titleNaming ?? 'off')
-  conversations.setUserBrowser(settings.userBrowser ?? true)
-  conversations.setUserTodos(settings.userTodos ?? true)
-  conversations.setKnowledgeBase(settings.knowledgeBase ?? null)
-  conversations.setCapacity(settings, () => { void schedules.tick(); squads.tick(); profiles.tick(); squadCalls?.tick(); delegationDelivery?.tick(); channels?.tick(); sourceInvestigations?.changed() })
-  wire.setEnabled(settings.wireLog ?? false)
-  void autoArchive.sweep()
-  void worktreeAutoClean.sweep()
-  announcements.settingsChanged()
-  server?.broadcast('system.chatSettingsChanged', { settings })
-})
 const announcements = new ResetAnnouncements(
   () => chatSettings.current().resetAnnouncements,
   (agent, resets) => usage.setGlobalResets(agent, resets)
@@ -703,13 +902,12 @@ conversations.setSkillsProvider(async (agent, selected) => {
   const bundle = await (selected == null ? skills.bundleForAgent(agent) : skills.bundleFor(selected))
   return bundle ? { dir: bundle.dir } : null
 })
-const initialChatSettings = await chatSettings.load(freshInstall)
 conversations.setPromptSuggestions(initialChatSettings.promptSuggestions)
 conversations.setTitleNaming(initialChatSettings.titleNaming)
 conversations.setUserBrowser(initialChatSettings.userBrowser)
 conversations.setUserTodos(initialChatSettings.userTodos)
 conversations.setKnowledgeBase(initialChatSettings.knowledgeBase)
-conversations.setCapacity(initialChatSettings, () => { void schedules.tick(); squads.tick(); profiles.tick(); squadCalls?.tick(); delegationDelivery?.tick(); channels?.tick(); sourceInvestigations?.changed() })
+conversations.setCapacity(initialChatSettings, () => { void schedules.tick(); squads.tick(); profiles.tick(); squadCalls?.tick(); delegationDelivery?.tick(); channels?.tick(); sourceInvestigations?.changed(); void sourceFixes?.tick() })
 wire.setEnabled(initialChatSettings.wireLog)
 
 daemon.onEvent((event) => {
@@ -766,7 +964,7 @@ sourceInvestigations = new SourceInvestigationService(new SourceInvestigationSto
     for (const project of config.projectPaths) {
       if (!(await stat(project).catch(() => null))?.isDirectory()) throw new Error(`项目不存在：${project}`)
     }
-    await conversations.validateStartOptions(config.agent, { permissionMode: config.autoFix?.enabled ? agentDescriptor(config.agent).readOnlyMode : investigationPermission(config.agent, config.permissionMode), model: config.model, effort: config.effort }, config.modelProvider)
+    await conversations.validateStartOptions(config.agent, { permissionMode: investigationPermission(config.agent, config.permissionMode), model: config.model, effort: config.effort }, config.modelProvider)
   },
   available: (config) => {
     if (!config.agent) return 'agent-unavailable'
@@ -787,9 +985,10 @@ sourceInvestigations = new SourceInvestigationService(new SourceInvestigationSto
   launch: async (run) => {
     const config = run.config
     if (!config?.agent) throw new Error('请选择 Agent')
+    const permissionMode = investigationPermission(config.agent, config.permissionMode)
     await sources.investigate(run.provider, run.instance, run.key, {
-      agent: config.agent, projectPaths: config.projectPaths, allowBypass: config.permissionMode === 'bypass',
-      permissionMode: investigationPermission(config.agent, config.permissionMode),
+      agent: config.agent, projectPaths: config.projectPaths,
+      permissionMode, allowBypass: permissionMode === 'bypass',
       model: config.model, effort: config.effort, modelProvider: config.modelProvider, note: config.note
     }, run.id)
   },
@@ -797,9 +996,9 @@ sourceInvestigations = new SourceInvestigationService(new SourceInvestigationSto
     const config = run.config
     const conversation = conversations.get(run.id)
     if (!config?.agent || !conversation.source) throw new Error('排查配置或来源已丢失')
-    await conversations.openInvestigation(config.agent, config.projectPaths, !config.autoFix?.enabled && config.permissionMode === 'bypass', {
-      permissionMode: config.autoFix?.enabled ? agentDescriptor(config.agent).readOnlyMode : investigationPermission(config.agent, config.permissionMode),
-      ...(config.autoFix?.enabled ? { readOnly: true } : {}),
+    const permissionMode = investigationPermission(config.agent, config.permissionMode)
+    await conversations.openInvestigation(config.agent, config.projectPaths, permissionMode === 'bypass', {
+      permissionMode, readOnly: false,
       model: config.model, effort: config.effort, modelProvider: config.modelProvider
     }, { source: conversation.source, title: run.title, automaticId: run.id })
     if (!conversation.preparing) {
@@ -808,7 +1007,11 @@ sourceInvestigations = new SourceInvestigationService(new SourceInvestigationSto
     }
     await sources.retryInvestigation(run.id, true)
   },
-  validateTask: validateSourceTaskProposal,
+  importedKeys: (provider, instance, excludeTaskId) => service.importedKeys(provider, instance, excludeTaskId),
+  investigationTask: (id) => service.taskForInvestigation(id),
+  reportOutcome: (id) => writeback.draft({ kind: 'conversation', id })?.outcome,
+  finishTask: (id, status) => service.finishInvestigationTask(id, status),
+  createTask: (proposal, run) => { if (!sourceFixes) throw new Rejection('invalid-configuration', '新建任务尚未就绪'); return sourceFixes.create(run, proposal) },
   takeoverFix: (id) => sourceFixes?.takeover(id),
   resumeImages: (run) => sources.resumeInvestigationImages(run.id),
   changed: (provider, instance, info, run) => {
@@ -831,8 +1034,6 @@ const sourceFixRevision = async (task: Task): Promise<string> => JSON.stringify(
 })))
 
 async function validateSourceTaskProposal(proposal: SourceTaskProposal, run: InvestigationRun): Promise<void> {
-  const config = run.config?.autoFix
-  if (!config?.enabled) throw new Rejection('invalid-configuration')
   const check = environment.current()?.checks.find((entry) => entry.tool === proposal.agent)
   if (!check || check.status !== 'ok' || check.problem || chatSettings.current().disabledAgents?.includes(proposal.agent)) throw new Rejection('agent-unavailable', '中枢选择的执行 Agent 当前不可用')
   if (proposal.modelProvider) {
@@ -843,51 +1044,51 @@ async function validateSourceTaskProposal(proposal: SourceTaskProposal, run: Inv
   const known = new Set(await Promise.all([...projects.recent(), ...(run.config?.projectPaths ?? [])].map((folder) => realpath(folder).catch(() => folder))))
   const picked = new Set<string>()
   for (const [index, repo] of proposal.repos.entries()) {
-    const canonical = await realpath(repo.path)
+    const canonical = await realpath(repo.path).catch(() => { throw new Rejection('missing-repo', `项目不存在：${repo.path}`) })
     if (!known.has(canonical)) throw new Rejection('source-project-unknown', '中枢选择的项目尚未登记，不能自动执行')
     if (picked.has(canonical)) throw new Rejection('invalid-params', '任务项目重复')
     picked.add(canonical)
     if (index === 0 && repo.reference) throw new Rejection('invalid-params', '任务的第一个项目必须可写')
-    if (repo.startRef && !isStartRef(repo.startRef)) throw new Rejection('invalid-params', '无效的任务分支起点')
+    if (repo.startRef && !isStartRef(repo.startRef)) throw new Rejection('invalid-params', `无效的任务分支起点 ${repo.startRef}：只能是 HEAD、refs/heads/<分支> 或 refs/remotes/origin/<分支>，不填用远端默认分支`)
     if (!(await stat(canonical)).isDirectory()) throw new Rejection('missing-repo')
-    if (!repo.reference && !await githubRemote(canonical)) throw new Rejection('pull-request-not-github', '自动提 PR 当前需要 GitHub 开发仓库')
   }
   for (const id of proposal.dependsOn ?? []) service.get(id)
   const writable = proposal.repos.filter((repo) => !repo.reference).map((repo) => repo.path)
   const setups = await worktreeSetup.requireTrusted(writable)
   for (const folder of writable) if (!setups.find((setup) => setup.repoPath === folder)?.config.check) throw new Rejection('project-check-missing', '所选开发仓库尚未配置并信任交付检查')
-  const permissionMode = await conversations.unattendedStartMode(proposal.agent, config.permissionMode, proposal.model, proposal.modelProvider ?? undefined)
+  const permissionMode = await conversations.unattendedStartMode(proposal.agent, chatSettings.current().unattendedMode, proposal.model, proposal.modelProvider ?? undefined)
   await conversations.validateStartOptions(proposal.agent, { permissionMode, model: proposal.model, effort: proposal.effort }, proposal.modelProvider ?? undefined)
 }
 
 sourceFixes = new SourceFixService(new SourceFixStore(paths.database), {
   candidates: () => sourceInvestigations?.fixCandidates() ?? [],
-  hubAvailable: (run) => { try { return conversations.get(run.id).archivedAt == null } catch { return false } },
   allowed: (run) => !!sourceInvestigations?.fixAllowed(run),
-  report: (id) => writeback.view({ kind: 'conversation', id }).report,
   taskReport: (task) => writeback.view({ kind: 'task', id: task.id }).report,
   task: (id) => { try { return service.get(id) } catch { return null } },
   conversation: (task) => { try { return task.conversationId ? conversations.get(task.conversationId) : null } catch { return null } },
-  capacity: (proposal) => conversations.capacityAvailable(proposal.agent),
+  capacity: (proposal, conversationId) => conversations.capacityAvailable(proposal.agent, conversationId),
+  canClaim: (run) => sourceInvestigations?.owns(run.id) === true,
+  reservedTask: (id) => {
+    const task = service.taskForInvestigation(id)
+    return task?.sourceInvestigationOnly ? task : null
+  },
   validate: validateSourceTaskProposal,
   prepare: (run) => sources.fixContext({ provider: run.provider, instance: run.instance, key: run.key, url: run.url, name: sources.list().find((source) => source.provider === run.provider)?.name ?? run.provider }),
-  create: async (_run, context, proposal, report, link) => {
-    const snapshot = fixSnapshot(context.snapshot, report)
+  create: async (_run, context, proposal, link) => {
     return service.createLinkedTask({
       title: proposal.title, agent: proposal.agent, squadId: null,
       details: proposal.details,
       dependsOn: proposal.dependsOn,
       launch: { model: proposal.model ?? null, effort: proposal.effort ?? null, modelProvider: proposal.modelProvider ?? null },
       repos: proposal.repos.map((repo) => ({ path: repo.path, worktreePath: null, branch: null, startRef: repo.startRef ?? null, start: null, reference: repo.reference ?? false })),
-      source: context.source, sourceSnapshot: snapshot
+      source: context.source, sourceSnapshot: context.snapshot
     }, link)
   },
-  start: async (task, run) => {
+  start: async (task) => {
     const blocker = service.scheduleBlocker(task.id)
     if (blocker) throw new Rejection(blocker)
-    const config = run.config
-    if (!config?.autoFix?.enabled) throw new Rejection('invalid-configuration')
-    await service.start(task.id, config.autoFix.permissionMode === 'bypass', config.autoFix.permissionMode, task.launch)
+    const mode = chatSettings.current().unattendedMode
+    await service.start(task.id, mode === 'bypass', mode, task.launch)
   },
   receipt: (task) => {
     if (!task.conversationId) return null
@@ -911,31 +1112,98 @@ sourceFixes = new SourceFixService(new SourceFixStore(paths.database), {
     }
     await verify()
     const urls: string[] = []
+    const local: string[] = []
     // Validate every repository before the first external write.
-    for (const check of checks) if (check.blocker && !['existing-pr', 'no-commits'].includes(check.blocker)) throw new Error(`无法自动创建 PR：${check.blocker}`)
+    for (const check of checks) if (check.blocker && !['existing-pr', 'no-commits', 'not-github'].includes(check.blocker)) throw new Error(`无法自动创建 PR：${check.blocker}`)
     for (const check of checks) {
       if (check.existing) { urls.push(check.existing.url); continue }
       if (check.blocker === 'no-commits') continue
+      // No pull request where it is not on GitHub: the commits stay on the task's branch for the user.
+      if (check.blocker === 'not-github') {
+        const repo = task.repos.find((each) => each.path === check.repoPath)
+        const since = repo?.worktreePath && repo.start?.commit ? await gitOrNull(repo.worktreePath, ['rev-list', '--count', `${repo.start.commit}..HEAD`]) : null
+        if (repo?.branch && (since === null || Number(since) > 0)) local.push(`${path.basename(repo.path)} 的 ${repo.branch}`)
+        continue
+      }
       if (!check.base || !check.headBranch) throw new Error('PR 的目标分支或任务分支缺失')
       const link = await prs.create({ taskId: task.id, repoPath: check.repoPath, base: check.base, from: check.headBranch, title: task.title.slice(0, 256), body, draft: check.draftDefault ?? false }, { verify })
       urls.push(link.url)
     }
-    if (!urls.length) throw new Error('任务没有可交付的修复提交')
-    return urls
+    if (!urls.length && !local.length) throw new Error('任务没有可交付的提交')
+    return { urls, local }
   },
-  finish: (task, urls) => {
+  finish: (task, { urls, local }) => {
     const report = writeback.view({ kind: 'task', id: task.id }).report
     const summary = (report?.text ?? task.title).slice(0, 300)
     const lines = [summary]
     for (const url of urls) if ([...lines, url].join('\n').length <= SOURCE_REPORT_LIMIT) lines.push(url)
-    writeback.saveReport({ kind: 'task', id: task.id }, lines.join('\n'), { outcome: 'delivered', ...(report?.verification ? { verification: report.verification } : {}) })
+    const verification = [report?.verification, local.length ? `改动在任务分支（${local.join('、')}），没有推送。` : ''].filter(Boolean).join('\n').slice(0, SOURCE_REPORT_LIMIT)
+    writeback.saveReport({ kind: 'task', id: task.id }, lines.join('\n'), { outcome: 'delivered', ...(verification ? { verification } : {}) })
     service.submit(task.id)
   },
   transferred: (run, task) => {
+    if (task.sourceInvestigationConversationId) return
     sources.fixLinked(task)
     try { sourceUpdates?.watching({ kind: 'conversation', id: run.id }, false) } catch { /* The hub may have been archived or deleted. */ }
   },
   changed: (id, fix) => { sourceInvestigations?.fixChanged(id, fix); writeback.taskMoved() }
+})
+
+service.setInvestigationTasks({
+  ref: (task) => {
+    const run = sourceFixes?.taskRun(task.id)
+    return run ? `source-fix:${run}` : `source-draft-start:${task.id}`
+  },
+  check: (task, unattended) => {
+    const id = task.sourceInvestigationConversationId
+    if (!id) return
+    const run = sourceInvestigations?.pending(id)
+    if (unattended && sourceFixes?.taskRun(task.id) && !sourceFixes.canStart(task.id)) {
+      throw new Rejection('source-fix-taken-over', '自动修复已停止')
+    }
+    if (terminals.list().some((terminal) => terminal.conversationId === id && terminal.purpose === 'setup' && !terminal.exited)) {
+      throw new Rejection('source-investigation-busy', '请等待工作区初始化结束')
+    }
+    if (task.conversationId) return
+    if (!run || run.conversationId !== id) throw new Rejection('source-chat-taken', '原排查会话不可用')
+    if ((unattended && run.status !== 'completed') || sourceInvestigations?.downloadingImages(id)
+      || sourceUpdates?.sending({ kind: 'conversation', id })) {
+      throw new Rejection('source-investigation-busy', '请等待排查会话完成当前工作')
+    }
+  },
+  transfer: (task, toTask) => {
+    const id = task.sourceInvestigationConversationId
+    if (!id) return null
+    const conversation = { kind: 'conversation', id } as const
+    const target = { kind: 'task', id: task.id } as const
+    return { write: (db) => {
+      if (toTask) transferSourceUpdates(db, conversation, target, String(task.attempts.length))
+      else transferSourceUpdates(db, target, conversation, '')
+    } }
+  },
+  transferred: (task) => sources.fixLinked(task),
+  beforeDelete: async (task) => {
+    const id = task.sourceInvestigationConversationId
+    if (!id) return
+    sourceInvestigations?.takeover(id)
+    if (task.conversationId === id) {
+      const setup = terminals.list().filter((terminal) => terminal.conversationId === id && terminal.purpose === 'setup' && !terminal.exited)
+      await Promise.all(setup.map((terminal) => terminals.kill(terminal.id)))
+    }
+  }
+})
+
+const wechatStore = new WechatRemoteStore(paths.database)
+wechat = new WechatRemoteService(wechatStore, {
+  credentials,
+  get: (id) => conversations.get(id),
+  items: (id) => conversations.chatPage(id).items,
+  pendingRequest: (id, stage, request) => conversations.pendingRemoteRequest(id, stage, request),
+  replyOf: (id, ref) => conversations.replyOf(id, ref),
+  sentRef: (id, ref, since) => conversations.sentRef(id, ref, since),
+  changed: (status) => server?.connections.forEach((connection) => {
+    if (connection.watchingWechat) connection.notify('wechatRemote.changed', { status })
+  })
 })
 
 const token = randomBytes(32).toString('hex')
@@ -947,12 +1215,14 @@ server = await startRpcServer({
     uploads: new AttachmentUploads(attachments),
     sweeper: attachmentSweeper
   }, terminals, worktrees, browser, awake, terminalCommands, limits, runs, turns, chatSettings, environment, schedules, chatCommands, routines, discussions, wire, () => { server?.broadcast('git.changed', {}); profiles.tick() }, squads, todos, plugins, skills, mcpServers, smallModels, projectConfigs, modelProviders, sessionImports, accounts, cliMaintenance, analytics, automation, pets, new ProjectStar(sources), profiles, bookmarks, browserHistory, sourceUpdates,
-    { store: pullRequestStore, changed: (taskId, links) => server?.broadcast('pullRequests.changed', { taskId, links }), ready: (service) => { pullRequests.current = service } }, browserSites, mobile, channels, squadCalls, writeback)
+    { store: pullRequestStore, changed: (taskId, links) => server?.broadcast('pullRequests.changed', { taskId, links }), ready: (service) => { pullRequests.current = service } }, browserSites, mobile, channels, squadCalls, writeback, agentProxy, wechat, memories)
 })
 await writeCoreEndpoint({ port: server.port, token, pid: process.pid, protocolVersion: PROTOCOL_VERSION, version: packageJson.version })
 mobile.seed(conversations.list(true, true, true))
 await mobile.start(coreUrl({ port: server.port, token }))
 channels.start()
+wechat.start()
+void channelReports.drain()
 daemon.start()
 await awake.start()
 refreshAwake()
@@ -994,6 +1264,8 @@ async function shutdown(): Promise<void> {
   await schedules.stop()
   await automation.close()
   await usage.stop()
+  setActiveAgentProxy(null)
+  await agentProxy.close()
   await analytics.close()
   routines.stop()
   autoArchive.stop()
@@ -1015,11 +1287,13 @@ async function shutdown(): Promise<void> {
   daemon.stop()
   mobile.stop()
   channels?.stop()
+  wechat?.stop()
   await server?.close()
   await sourceFixes?.close()
   await sourceInvestigations?.stop()
   await removeCoreEndpoint(process.pid)
   writeback.close()
+  channelReports.close()
   await sourceUpdates?.close()
   sourceUpdateStore.close()
   store.close()
@@ -1032,9 +1306,11 @@ async function shutdown(): Promise<void> {
   pullRequestStore.close()
   bookmarks.close()
   browserHistory.close()
+  memoryStore.close()
   browserSites.close()
   mobileStore.close()
   channelStore.close()
+  wechatStore.close()
   process.exit(0)
 }
 process.on('SIGINT', () => void shutdown())

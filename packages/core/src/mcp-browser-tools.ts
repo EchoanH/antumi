@@ -309,6 +309,7 @@ function failureText(error: unknown): string {
       case 'browser-tab-not-found':
         return '标签页不存在，先用 browser_tabs 看一下有哪些。'
       case 'browser-ref-not-found':
+      case 'browser-element-blocked':
         return `${error.message}`
       case 'browser-user-driving':
         return '用户正在操作这个标签页，等一会儿再试，或者问用户是否可以继续。'

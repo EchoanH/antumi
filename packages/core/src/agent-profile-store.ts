@@ -13,10 +13,14 @@ export class AgentProfileStore {
   list(): AgentProfile[] {
     return this.db.prepare('SELECT data FROM agent_profiles ORDER BY rowid DESC').all().map((row) => AgentProfile.parse(JSON.parse(String(row.data))))
   }
-  get(id: string): AgentProfile {
+  find(id: string): AgentProfile | null {
     const row = this.db.prepare('SELECT data FROM agent_profiles WHERE id = ?').get(id)
-    if (!row) throw new Rejection('profile-not-found', '智能体不存在')
-    return AgentProfile.parse(JSON.parse(String(row.data)))
+    return row ? AgentProfile.parse(JSON.parse(String(row.data))) : null
+  }
+  get(id: string): AgentProfile {
+    const profile = this.find(id)
+    if (!profile) throw new Rejection('profile-not-found', '智能体不存在')
+    return profile
   }
   save(fields: AgentProfileFields, id?: string): AgentProfile {
     const at = this.now()

@@ -14,6 +14,15 @@ const render = (background: ToolItem[], phase: 'waiting' | 'thinking' = 'waiting
   renderToStaticMarkup(createElement(ChatWorking, { phase, tokens: null, background, since: Date.now(), onReveal: () => {} }))
 
 describe('the working line\'s background work', () => {
+  it('shows the phase without an elapsed time when the turn has no known start', () => {
+    const html = renderToStaticMarkup(createElement(ChatWorking, {
+      phase: 'working', tokens: null, background: [], since: null, onReveal: () => {}
+    }))
+    expect(html).toContain('处理中')
+    expect(html).not.toContain('aria-hidden="true">0')
+    expect(html).not.toContain('chat-working-dot')
+  })
+
   it('names the one command running, with the command itself as its tooltip and how long it has run', () => {
     const html = render([command('server')])
     expect(html).toContain('后台运行中：')

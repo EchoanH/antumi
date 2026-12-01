@@ -7,9 +7,9 @@ import { Fingerprint } from 'lucide-react-native'
 import * as LocalAuthentication from 'expo-local-authentication'
 import { Button } from './components/ui'
 import { t } from './i18n'
-import { decodePairingCode } from '@antumi/protocol'
+import { decodeChatLink, decodePairingCode } from '@antumi/protocol'
 import { pop, push, reset, useNavigation } from './navigation'
-import { boot, unlock, useSession } from './session'
+import { boot, openComputer, startNotificationRouting, unlock, useSession } from './session'
 import { restoreStatusBar } from './status-bar'
 import { checkDaily } from './updates'
 import { useTheme } from './theme'
@@ -28,7 +28,7 @@ function CurrentScreen() {
   const route = useNavigation((state) => state.stack.at(-1)!)
   switch (route.name) {
     case 'computers': return <ComputersScreen />
-    case 'pair': return <PairScreen key={route.link ?? ''} link={route.link} />
+    case 'pair': return <PairScreen key={route.link ?? ''} route={route} />
     case 'conversations': return <ConversationsScreen />
     case 'chat': return <ChatScreen id={route.id} />
     case 'handoff': return <HandoffScreen id={route.id} />
@@ -64,19 +64,29 @@ export function App() {
   const locked = useSession((s) => s.locked)
   const theme = useTheme()
   useEffect(() => {
-    // A pairing link tapped on the phone (antumi://pair?…) opens the app on it.
+    let mounted = true
+    let stopRouting: (() => void) | undefined
+    // A pairing link tapped on the phone (antumi://pair?…) opens the app on it; a push tapped
+    // (antumi://chat?…), on its conversation, when the computer it names is paired here.
     const opened = (url: string | null | undefined) => {
-      if (url && decodePairingCode(url)) push({ name: 'pair', link: url })
+      if (!url) return
+      if (decodePairingCode(url)) return push({ name: 'pair', link: url })
+      const chat = decodeChatLink(url)
+      if (chat && openComputer(chat.computer)) reset({ name: 'chat', id: chat.conversation })
     }
     void boot().then(async () => {
+      if (!mounted) return
       if (useSession.getState().current) reset({ name: 'conversations' })
       opened(await Linking.getInitialURL())
+      if (mounted) stopRouting = startNotificationRouting()
     })
     void checkDaily()
     const back = BackHandler.addEventListener('hardwareBackPress', pop)
     const links = Linking.addEventListener('url', ({ url }) => opened(url))
     const returned = AppState.addEventListener('change', (state) => { if (state === 'active') restoreStatusBar() })
     return () => {
+      mounted = false
+      stopRouting?.()
       back.remove()
       links.remove()
       returned.remove()

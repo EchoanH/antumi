@@ -37,7 +37,7 @@ pnpm dist:win    # → packages/desktop/dist/Antumi-<版本>-windows-x64.exe（m
 pnpm dist:linux  # → packages/desktop/dist/Antumi-<版本>-linux-x86_64.AppImage 和 -linux-amd64.deb（只能在 Linux 上打，要有 C++ 编译器和 python3）
 ```
 
-给 WSL 和远程服务器用的 Linux 后端（`resources/linux-backend/`，见 [WSL.md](WSL.md)、[REMOTE.md](REMOTE.md)）要在 Linux 上编，只有 Release 工作流打的包带着；本机 `dist:*` 打出来的没有，设置里也就不出现「后端位置」。
+给 WSL 和远程服务器用的 Linux 后端（`resources/linux-backend/`，见 [WSL.md](WSL.md)、[REMOTE.md](REMOTE.md)）要在 Linux 上编，只有 Release 工作流打的包带着；本机 `dist:*` 打出来的没有，设置里也就不出现「运行位置」。
 
 `<版本>` 取自 `packages/desktop/package.json`。耗时约 1–3 分钟。日志里出现 `skipped macOS application code signing … 0 valid identities found` 是正常的：没有 Apple 证书，App 走 ad-hoc 签名。
 
@@ -180,7 +180,13 @@ release 包按架构拆成两个 APK，每部手机只下载自己那一份：`a
 
 发布前在真机上至少过一遍：扫码配对、确认码一致、看会话、回答确认、发消息和图片、撤销后被拒、断网重连。推标签前先问用户。
 
-两个 APK 都传到 Release。Release 说明写清这一版需要的桌面端最低版本（手机端要求电脑上的 core 支持 `mobile`），再放上下面这段，把版本号换掉：
+### 用 CI 发布
+
+推 `mobile-vX.Y.Z` 标签会触发 `.github/workflows/android-release.yml`：检查两处版本号与标签一致，用发布密钥打两个 APK，核对证书 SHA-256，再传到 Release。密钥放在仓库 Secrets（Settings → Secrets and variables → Actions）：`ANDROID_RELEASE_KEYSTORE_BASE64`（`base64 -i antumi-release.jks | pbcopy` 得到）、`ANDROID_RELEASE_KEY_ALIAS`、`ANDROID_RELEASE_STORE_PASSWORD`、`ANDROID_RELEASE_KEY_PASSWORD`，缺了就失败，不会退回调试密钥。
+
+推标签前先建同名的草稿 Release，写好这一版的改动和需要的桌面端最低版本（`gh release create mobile-vX.Y.Z --draft --latest=false --title "Antumi Android 手机端 vX.Y.Z" --notes-file notes.md`），工作流传完 APK 后补上「选哪个安装包」并直接发布。没建草稿时，APK 留在它新建的草稿里，补好说明后手动发布。真机检查仍在推标签前做。手动打包时按下面的规则。
+
+两个 APK 都传到 Release，标题 `Antumi Android 手机端 vX.Y.Z`（`mobile-v0.1.7` 及以前叫「Antumi 手机端」，没改），加 `--latest=false`。Release 说明写清这一版需要的桌面端最低版本（手机端要求电脑上的 core 支持 `mobile`），再放上下面这段，把版本号换掉：
 
 ```markdown
 ### 选哪个安装包
@@ -189,6 +195,48 @@ release 包按架构拆成两个 APK，每部手机只下载自己那一份：`a
 - **Antumi-X.Y.Z-android-armeabi-v7a.apk**：只给很老或很便宜的 32 位手机。
 
 不确定就先装 arm64-v8a；提示「应用未安装」或「与设备不兼容」时，换另一个装就行。已经装了 Antumi 的，到 App 的 设置 → 检查更新，会直接给出适合这部手机的那个。
+```
+
+## 鸿蒙手机端
+
+鸿蒙原生版（`packages/harmony`）也不上应用商店，在 GitHub Releases 提供**未签名**的 HAP：鸿蒙手机只装给它签过名的包，签名用的是用户自己的华为账号，所以发布的人不签（见 `docs/MOBILE.md` 的「鸿蒙原生版」）。和 Android 版分开发版：版本号在 `packages/harmony/AppScope/app.json5`（`versionName`，`versionCode` 每次加一），`packages/harmony/package.json` 的 `version` 跟着改成同一个，标签用 `harmony-vX.Y.Z`。桌面端和 Android 版的检查更新都不认这种标签。
+
+打包要 HarmonyOS 命令行工具，版本和 `build-profile.json5` 的 `compileSdkVersion` 同一条线（26.0.0 用 Command Line Tools 26.0.0 Release，不要按日期挑：6.x 是另一条旧线，最近也在发维护版）。工具只能登录华为开发者联盟后从 [下载页](https://developer.huawei.com/consumer/cn/download/command-line-tools-for-hmos) 下载，许可只允许个人使用、不许转发，所以别用网上的镜像，也别放进公共 CI。发布的 HAP 由维护者自己从标签上的代码打包，不用别人打好的包。发布用的包不能带 `agc.local.json`：它会把自己的包名和客户端 ID 打进包里，`collect:hap` 发现了会拒绝。
+
+工程的 `runtimeOS` 是 `OpenHarmony`，hvigor 不用工具里自带的 SDK，而是把 OpenHarmony SDK 下载到 `local.properties` 的 `sdk.dir`（另建一个空目录，不要指向工具里的 `sdk`，否则报「SDK management mode has changed」）。下载前要接受 OpenAtom 的 OpenHarmony SDK 许可：同意记录是 `<sdk.dir>/licenses/OpenHarmony-SDK.sha256`，内容是许可原文的 SHA-256；没有它会报「SDK license agreement is not accepted」。许可原文换了版本要重新接受。hvigor 还要求用户目录有 `~/.npmrc`，并能从华为的源取 `@ohos` 包：
+
+```bash
+# 一次性准备（工具解压到 ~/Library/Huawei/command-line-tools）
+echo '@ohos:registry=https://repo.harmonyos.com/npm/' >> ~/.npmrc
+echo "sdk.dir=$HOME/Library/Huawei/OpenHarmony-sdk" > packages/harmony/local.properties
+
+T=~/Library/Huawei/command-line-tools
+export PATH=$T/bin:$T/tool/node/bin:$PATH DEVECO_SDK_HOME=$T/sdk
+cd packages/harmony
+mv agc.local.json /tmp/ 2>/dev/null   # 有的话先挪开
+hvigorw assembleHap -p product=default --no-daemon
+pnpm collect:hap                      # 复制到 dist/，并写 SHA256SUMS-harmony
+mv /tmp/agc.local.json . 2>/dev/null
+# → dist/Antumi-X.Y.Z-harmony-unsigned.hap
+```
+
+发布前用自己的调试证书签一份装到真机上，至少过一遍：扫码配对、确认码一致、看会话、回答确认、发消息和图片。推标签前先问用户。
+
+HAP 和 `SHA256SUMS-harmony` 传到 Release，标题 `Antumi 鸿蒙手机端 vX.Y.Z`，加 `--latest=false`，免得它顶替桌面端成为 Latest（README 的「最新版本」链接指向 Latest）。说明里写清需要的桌面端最低版本，再放上这段：
+
+```markdown
+### 怎么装
+
+鸿蒙手机只装给它签过名的包，这个 HAP 没有签名，要用自己的华为账号签名后安装：
+
+1. 手机打开开发者模式（设置 → 关于本机，连点版本号），并打开 USB 调试或无线调试。
+2. 用自己的华为开发者账号（要实名认证）签名并安装，二选一：
+   - 第三方的「小白调试助手」（https://github.com/likuai2010/auto-installer ）：登录华为开发者账号，连上手机，选中这个 HAP，它会签名并安装。它不开源，要在里面登录华为账号，是否信任请自己判断。
+   - 华为官方的 DevEco Studio：它不能直接给下载的 HAP 签名，要从源码构建安装：用 DevEco 打开源码里的 `packages/harmony`，在签名配置里勾上「Support HarmonyOS」和自动签名、登录华为账号，然后运行。详见 https://github.com/flyhero/antumi/blob/main/docs/GETTING-STARTED.md#鸿蒙手机签名安装
+3. 调试签名有有效期（没实名认证的账号约 14 天，实名认证后更长），到期后 App 打不开：用同一个华为账号重新签名安装一次，配对和设置都在。
+4. 更新时下载新的 HAP，同样用同一个华为账号签名安装；换了账号签名的要先卸载旧的。
+
+这样装的版本 App 关着时收不到提醒；要推送需要自己构建，见 docs/MOBILE.md 的「鸿蒙原生版」。
 ```
 
 ## 出错时

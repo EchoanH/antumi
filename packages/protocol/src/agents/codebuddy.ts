@@ -39,7 +39,7 @@ export const codebuddy: AgentDescriptor = {
   readOnlyMode: 'plan',
   // Its reviewer settles what would ask, so nothing waits on a person.
   unattendedModes: ['auto'],
-  capabilities: { readOnly: false, unattended: true, bypass: true, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: [], accounts: true },
+  capabilities: { readOnly: false, unattended: true, bypass: true, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: [], accounts: true, managedSteer: true },
   environment: {
     role: '聊天界面以 `codebuddy --acp` 运行它，用的是你登录的中国站或国际站。',
     install: 'npm install -g @tencent-ai/codebuddy-code',

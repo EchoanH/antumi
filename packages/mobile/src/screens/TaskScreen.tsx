@@ -48,6 +48,7 @@ export function TaskScreen({ id }: { id: string }) {
     await run()
     setBusy(null)
   }
+  const conversationId = task.conversationId ?? task.sourceInvestigationConversationId
   const begin = () => act('start', async () => {
     const started = await startTask(task, startModeOf(task, tasks))
     // As on the computer, a start opens the task's chat, where its plan comes for approval.
@@ -72,7 +73,7 @@ export function TaskScreen({ id }: { id: string }) {
       <View style={styles.actions}>
         {operates && blocker === null ? <Button label={start.label} kind="primary" icon={start.icon} wide busy={busy === 'start'} onPress={() => void begin()} /> : null}
         {operates && task.status === 'pending' && blockerText(blocker) ? <Muted>{blockerText(blocker)}</Muted> : null}
-        {task.conversationId ? <Button label={t('openConversation')} icon={MessageSquare} wide onPress={() => push({ name: 'chat', id: task.conversationId! })} /> : null}
+        {conversationId ? <Button label={t('openConversation')} icon={MessageSquare} wide onPress={() => push({ name: 'chat', id: conversationId })} /> : null}
         {operates && closes ? (
           <Button label={task.status === 'review' ? t('accept') : t('markDone')} kind={task.status === 'review' ? 'primary' : 'secondary'} icon={Check} wide busy={busy === 'done'}
             onPress={() => void act('done', () => finishTask(task.id))} />

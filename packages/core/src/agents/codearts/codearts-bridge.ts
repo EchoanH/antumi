@@ -2,6 +2,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
 import { parseSkillFrontmatter } from '../../skill-manifest'
+import { ACP_LITERAL_PROMPT } from '../acp/acp-dialect'
 
 // CodeArts' CLI ships OpenCode 1's ACP server but refuses to start it (`codearts acp` is on its
 // list of commands the CLI does not support). Its local server (`codearts serve`, documented) is
@@ -28,7 +29,7 @@ const Opening = z.looseObject({ cwd: z.string(), mcpServers: z.array(z.unknown()
 const SessionRef = z.looseObject({ sessionId: z.string() })
 const ConfigChange = z.looseObject({ sessionId: z.string(), configId: z.string(), value: z.unknown() })
 const PromptBlock = z.looseObject({ type: z.string(), text: z.string().optional(), data: z.string().optional(), mimeType: z.string().optional(), uri: z.string().optional() })
-const Prompt = z.looseObject({ sessionId: z.string(), prompt: z.array(PromptBlock) })
+const Prompt = z.looseObject({ sessionId: z.string(), prompt: z.array(PromptBlock), _meta: z.looseObject({ [ACP_LITERAL_PROMPT]: z.boolean().optional() }).nullish() })
 const Outcome = z.looseObject({ outcome: z.looseObject({ outcome: z.string(), optionId: z.string().optional() }) })
 
 const Info = z.looseObject({ id: z.string(), parentID: z.string().optional() })
@@ -140,7 +141,8 @@ export class CodeartsBridge {
           protocolVersion: 1,
           agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: false }, promptCapabilities: { image: true, embeddedContext: true }, sessionCapabilities: { fork: {} } },
           authMethods: [],
-          agentInfo: { name: 'antumi-codearts-bridge', version: this.version }
+          agentInfo: { name: 'antumi-codearts-bridge', version: this.version },
+          _meta: { steering: { supported: true } }
         }
       case 'session/new': return this.open(Opening.parse(params), 'new')
       case 'session/load': return this.open(Opening.parse(params), 'load')
@@ -166,6 +168,7 @@ export class CodeartsBridge {
         return {}
       }
       case 'session/prompt': return this.prompt(Prompt.parse(params))
+      case '_session/steering': return this.steer(Prompt.parse(params))
       default: throw new AcpError(-32601, `Method not found: ${method}`)
     }
   }
@@ -308,18 +311,7 @@ export class CodeartsBridge {
     session.error = null
     const idle = new Promise<void>((resolve) => { session.idle = resolve })
     try {
-      const parts = params.prompt.flatMap((block): Record<string, string>[] => {
-        if (block.type === 'text' && block.text) return [{ type: 'text', text: this.expanded(block.text) }]
-        if (block.type === 'image' && block.data && block.mimeType) return [{ type: 'file', url: `data:${block.mimeType};base64,${block.data}`, filename: 'image', mime: block.mimeType }]
-        return []
-      })
-      const [providerID, ...rest] = (session.model ?? '').split('/')
-      await this.api('POST', `/session/${session.id}/prompt_async`, session.cwd, {
-        parts,
-        ...(providerID && rest.length ? { model: { providerID, modelID: rest.join('/') } } : {}),
-        ...(session.mode ? { agent: session.mode } : {}),
-        ...(session.variant ? { variant: session.variant } : {})
-      })
+      await this.post(session, params)
       await idle
       const messages = z.array(Message).safeParse(await this.api('GET', `/session/${session.id}/message`, session.cwd).catch(() => [])).data ?? []
       const info = messages.findLast((message) => message.info.role === 'assistant')?.info
@@ -335,6 +327,31 @@ export class CodeartsBridge {
       session.busy = false
       session.idle = null
     }
+  }
+
+  // A message into the running turn: the server's loop reads the session's messages again before
+  // each step, so one posted while it runs is the next thing the model sees. An idle session is
+  // left alone, as a steer never starts a turn.
+  private async steer(params: z.infer<typeof Prompt>) {
+    const session = this.session(params.sessionId)
+    if (!session.busy || session.cancelled) return { outcome: 'promptRequired', reason: 'noRunningTurn' }
+    await this.post(session, params)
+    return { outcome: 'injected' }
+  }
+
+  private async post(session: SessionState, { prompt, _meta }: z.infer<typeof Prompt>): Promise<void> {
+    const parts = prompt.flatMap((block): Record<string, string>[] => {
+      if (block.type === 'text' && block.text) return [{ type: 'text', text: _meta?.[ACP_LITERAL_PROMPT] ? block.text : this.expanded(block.text) }]
+      if (block.type === 'image' && block.data && block.mimeType) return [{ type: 'file', url: `data:${block.mimeType};base64,${block.data}`, filename: 'image', mime: block.mimeType }]
+      return []
+    })
+    const [providerID, ...rest] = (session.model ?? '').split('/')
+    await this.api('POST', `/session/${session.id}/prompt_async`, session.cwd, {
+      parts,
+      ...(providerID && rest.length ? { model: { providerID, modelID: rest.join('/') } } : {}),
+      ...(session.mode ? { agent: session.mode } : {}),
+      ...(session.variant ? { variant: session.variant } : {})
+    })
   }
 
   // How full its context is, from the turn's last answer, and what the session has cost.

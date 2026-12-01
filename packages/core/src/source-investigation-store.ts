@@ -1,6 +1,8 @@
 import { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
-import { AutoInvestigationConfig, AutoInvestigationRun, SourceId } from '@antumi/protocol'
+import { Rejection } from './rejection'
+import type { TaskCreationLink } from './task-store'
+import { AutoInvestigationConfig, AutoInvestigationRun, SourceId, SourceTaskDraft } from '@antumi/protocol'
 
 export const InvestigationSettings = z.object({
   provider: SourceId, instance: SourceId, config: AutoInvestigationConfig,
@@ -9,6 +11,7 @@ export const InvestigationSettings = z.object({
 })
 export type InvestigationSettings = z.infer<typeof InvestigationSettings>
 export const InvestigationRun = AutoInvestigationRun.extend({
+  taskDraft: SourceTaskDraft.optional(),
   binding: z.string(), scope: z.string(), config: AutoInvestigationConfig.nullable(),
   submitted: z.boolean(), imagesPending: z.boolean().default(false), aliases: z.array(z.string()).default([])
 })
@@ -58,6 +61,9 @@ export class SourceInvestigationStore {
   active(): InvestigationRun[] {
     return this.decode(this.db.prepare("SELECT data FROM source_investigation_runs WHERE json_extract(data,'$.status') IN ('preparing','running')").all())
   }
+  waiting(): InvestigationRun[] {
+    return this.decode(this.db.prepare("SELECT data FROM source_investigation_runs WHERE json_extract(data,'$.status')='waiting-user'").all())
+  }
   queued(provider: string, instance: string): InvestigationRun[] {
     return this.decode(this.db.prepare("SELECT data FROM source_investigation_runs WHERE instance_key=? AND json_extract(data,'$.status') IN ('queued','retry-wait')").all(investigationInstance(provider, instance)))
   }
@@ -79,6 +85,16 @@ export class SourceInvestigationStore {
     const row = this.db.prepare('SELECT data FROM source_investigation_runs WHERE id=(SELECT run_id FROM source_investigation_seen WHERE binding=? AND key=?)').get(binding, key)
     return row ? InvestigationRun.parse(JSON.parse(JsonRow.parse(row).data)) : null
   }
+  // Claim the reviewed version in the same transaction that inserts its task.
+  draftLink(id: string, draftId: string): TaskCreationLink {
+    return { id: draftId, investigationId: id, write: (db) => {
+      const result = db.prepare(`UPDATE source_investigation_runs SET data = json_remove(data, '$.taskDraft')
+        WHERE id = ? AND json_extract(data, '$.taskDraft.id') = ?
+        AND json_extract(data, '$.conversationId') = ? AND json_extract(data, '$.status') IN ('handed-over','completed')`).run(id, draftId, id)
+      if (!result.changes) throw new Rejection('source-draft-changed', '任务草稿已更新，请重新打开')
+    } }
+  }
+
   saveRun(value: InvestigationRun): void {
     this.db.prepare('INSERT INTO source_investigation_runs(id,instance_key,binding,key,data) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data')
       .run(value.id, investigationInstance(value.provider, value.instance), value.binding, value.key, JSON.stringify(InvestigationRun.parse(value)))

@@ -48,12 +48,15 @@ describe('file editor', () => {
     expect(html).toContain('aria-checked="false">编辑</button>')
   })
 
-  it('offers edit and preview in the file location bar for Markdown files only', () => {
-    for (const name of ['README.md', 'notes.MD', 'guide.markdown', 'app.ts']) {
+  it('defaults Markdown to preview and keeps editing available in the file location bar', () => {
+    for (const name of ['README.md', 'notes.MD', 'guide.markdown', 'notes.mdown', 'guide.mkd', 'app.ts']) {
       useFileTabs.setState({ [KEY]: openedFile(EMPTY_FILE_TABS, { path: `/work/app/${name}`, root: '/work/app', relative: name, kind: 'file' }, null) })
       const html = renderToStaticMarkup(createElement(FileEditor, { scope: SCOPE, updatedAt: 0, editor: true }))
       expect(html.includes('Markdown 显示方式')).toBe(name !== 'app.ts')
-      if (name !== 'app.ts') expect(html).toContain('aria-checked="false">预览</button>')
+      if (name !== 'app.ts') {
+        expect(html).toContain('aria-checked="true">预览</button>')
+        expect(html).toContain('aria-checked="false">编辑</button>')
+      }
     }
   })
 

@@ -106,7 +106,6 @@ export function ChatWorking({ phase, tokens, background, since, onReveal }: {
   since: number | null
   onReveal: (tool: ToolItem) => void
 }) {
-  const [started] = useState(() => since ?? Date.now())
   const [now, setNow] = useState(() => Date.now())
   const [listing, setListing] = useState(false)
   useEffect(() => {
@@ -141,7 +140,7 @@ export function ChatWorking({ phase, tokens, background, since, onReveal }: {
   // The count of tokens ticks up as the agent writes: each change lands with a small motion.
   const tick = useTick(tokens)
   const parts = [
-    workedFor(Math.max(0, now - (since ?? started))),
+    ...(since === null ? [] : [workedFor(Math.max(0, now - since))]),
     ...(tokens !== null && tokens > 0 ? [<>↓ <span key={tick ?? 0} className="chat-working-tick">{formatTokens(tokens)}</span></>] : [])
   ]
   return (
@@ -153,9 +152,9 @@ export function ChatWorking({ phase, tokens, background, since, onReveal }: {
           {part}
         </span>
       ))}
-      {out && !waiting && <span className="chat-working-part"><span className="chat-working-dot" aria-hidden="true">·</span>{tr('ChatWorking.background', { out: named })}</span>}
+      {out && !waiting && <span className="chat-working-part">{parts.length > 0 && <span className="chat-working-dot" aria-hidden="true">·</span>}{tr('ChatWorking.background', { out: named })}</span>}
       <span className="chat-working-part">
-        <span className="chat-working-dot" aria-hidden="true">·</span>
+        {(parts.length > 0 || (out && !waiting)) && <span className="chat-working-dot" aria-hidden="true">·</span>}
         {waiting
           ? <span className="chat-sheen chat-working-sheen">{tr('ChatWorking.runningInBackground', { out: named })}</span>
           : <span className={phase === 'asking' ? undefined : 'chat-sheen chat-working-sheen'}>{`${PHASE[phase]}${phase === 'asking' ? '' : t('ChatWorking.inProgressSuffix')}`}</span>}

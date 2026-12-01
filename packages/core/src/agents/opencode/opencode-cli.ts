@@ -1,3 +1,4 @@
+import { refreshActiveAgentProxy, buildActiveAgentChildEnv } from '../../agent-proxy'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { z } from 'zod'
@@ -9,9 +10,10 @@ import type { AgentDetection } from '../agent-adapter'
 
 const execute = promisify(execFile)
 
-async function output(command: string, args: string[], cwd?: string, timeout = 10_000): Promise<string> {
-  const launch = launchFile(command, args, { ...process.env, OPENCODE_DISABLE_AUTOUPDATE: '1' })
-  const result = await execute(launch.file, launch.args, { cwd, env: launch.env, timeout, maxBuffer: 1024 * 1024, windowsHide: true })
+async function output(command: string, args: string[], cwd?: string, timeout = 10_000, maxBuffer = 1024 * 1024): Promise<string> {
+  await refreshActiveAgentProxy()
+  const launch = launchFile(command, args, buildActiveAgentChildEnv('opencode', { OPENCODE_DISABLE_AUTOUPDATE: '1' }))
+  const result = await execute(launch.file, launch.args, { cwd, env: launch.env, timeout, maxBuffer, windowsHide: true })
   return result.stdout
 }
 
@@ -68,6 +70,23 @@ export function parseOpenCodeModels(printed: string): ChatCatalog | null {
 // Asked of a private server (--standalone), so it leaves no shared one running.
 export async function opencodeCatalog(cwd: string): Promise<ChatCatalog | null> {
   return parseOpenCodeModels(await output(await requireOpenCode(), ['api', '--standalone', 'GET', '/api/model', '--param', `location[directory]=${cwd}`], cwd, 30_000))
+}
+
+const ApiError = z.looseObject({ message: z.string() })
+
+// A request to its HTTP API through a private server (--standalone), in the folder a session ran in:
+// it finds the session where the agent keeps it, as the environment the agent starts with says. Its
+// query goes in the path, as --param fills only an operation's own parameters. The answer's JSON, or
+// null where it printed none; a refusal throws with its message.
+export async function opencodeApi(method: 'GET' | 'POST' | 'DELETE', path: string, cwd: string, body?: unknown): Promise<unknown> {
+  const args = ['api', '--standalone', method, path, ...(body === undefined ? [] : ['--data', JSON.stringify(body)])]
+  const printed = await output(await requireOpenCode(), args, cwd, 60_000, 64 * 1024 * 1024).catch((error: unknown) => {
+    const stdout = error instanceof Error && 'stdout' in error && typeof error.stdout === 'string' ? error.stdout : ''
+    let refused: string | undefined
+    try { refused = ApiError.safeParse(JSON.parse(stdout)).data?.message } catch { refused = undefined }
+    throw new Error(refused ?? (error instanceof Error ? error.message : String(error)))
+  })
+  return printed.trim() ? JSON.parse(printed) : null
 }
 
 // Commands published by OpenCode, selected for the core host rather than the client OS.

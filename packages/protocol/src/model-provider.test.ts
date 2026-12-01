@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { MODEL_PROVIDER_PRESETS } from './model-provider-presets'
-import { AnthropicEndpoint, MODEL_PROVIDER_PRESET_IDS, ModelProvider, OpenAiEndpoint, ProviderModel, providerEndpoint, providerRouteKey, providerUrlProblem, providerWireFor } from './model-provider'
+import { AnthropicEndpoint, MODEL_PROVIDER_PRESET_IDS, ModelProvider, OpenAiEndpoint, ProviderModel, ProviderUrl, providerEndpoint, providerRouteKey, providerUrlProblem, providerWireFor } from './model-provider'
 
 const provider = (changes: Partial<ModelProvider> = {}): ModelProvider => ({
   id: 'p1', name: 'P', preset: 'custom',
@@ -37,19 +37,25 @@ describe('model provider presets', () => {
 })
 
 describe('providerUrlProblem', () => {
-  it('takes https anywhere and plain http only on this machine', () => {
-    expect(providerUrlProblem('https://ark.cn-beijing.volces.com/api/plan')).toBeNull()
-    expect(providerUrlProblem('http://127.0.0.1:3425/v1')).toBeNull()
-    expect(providerUrlProblem('http://localhost:8080')).toBeNull()
-    expect(providerUrlProblem('http://example.com/v1')).toBe('insecure')
-    expect(providerUrlProblem('ftp://example.com')).toBe('invalid')
-    expect(providerUrlProblem('not a url')).toBe('invalid')
+  it.each([
+    'https://ark.cn-beijing.volces.com/api/plan',
+    'http://127.0.0.1:3425/v1', 'http://localhost:8080', 'http://[::1]:8317',
+    'http://192.168.29.21:8317', 'http://10.0.0.2:8317/v1', 'http://172.16.0.2:8317/v1',
+    'http://[fd00::1]:8317/v1', 'http://gateway.internal:8317/v1', 'http://example.com/v1'
+  ])('accepts HTTP and HTTPS endpoints: %s', (url) => {
+    expect(providerUrlProblem(url)).toBeNull()
+    expect(ProviderUrl.safeParse(url).success).toBe(true)
   })
 
-  it('refuses an address that would carry a secret into config or a command line', () => {
-    expect(providerUrlProblem('https://user:pass@example.com/v1')).toBe('credentials')
-    expect(providerUrlProblem('https://example.com/v1?key=abc')).toBe('query')
-    expect(providerUrlProblem('https://example.com/v1#frag')).toBe('query')
+  it.each(['ftp://example.com', 'file:///tmp/provider', 'javascript:alert(1)', 'not a url'])('refuses invalid protocols and addresses: %s', (url) => {
+    expect(providerUrlProblem(url)).toBe('invalid')
+    expect(ProviderUrl.safeParse(url).success).toBe(false)
+  })
+
+  it.each(['http', 'https'])('refuses secrets in %s addresses', (scheme) => {
+    expect(providerUrlProblem(`${scheme}://user:pass@example.com/v1`)).toBe('credentials')
+    expect(providerUrlProblem(`${scheme}://example.com/v1?key=abc`)).toBe('query')
+    expect(providerUrlProblem(`${scheme}://example.com/v1#frag`)).toBe('query')
   })
 })
 

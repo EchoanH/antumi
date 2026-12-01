@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { composerDraft } from './composer-drafts'
 
 // A passage of the agent's reply the user quotes in their next message, with what they say about
 // it. source is the entry it came from, to find it again; null when it is not known. anchor ties a
@@ -10,23 +11,29 @@ export type ChatQuote = { id: string; source: string | null; text: string; note:
 // The passages waiting in each chat's input, in the order they were picked.
 const useQuoteStore = create<Record<string, readonly ChatQuote[]>>()(() => ({}))
 
-let nextId = 0
-
 export function useQuotes(conversationId: string): readonly ChatQuote[] {
-  return useQuoteStore((s) => s[conversationId] ?? NONE)
+  return useQuoteStore((s) => s[conversationId] ?? composerDraft(conversationId).quotes ?? NONE)
+}
+
+export function readQuotes(conversationId: string): readonly ChatQuote[] {
+  return useQuoteStore.getState()[conversationId] ?? composerDraft(conversationId).quotes ?? NONE
+}
+
+export function identifyQuotes(quotes: readonly Omit<ChatQuote, 'id'>[]): ChatQuote[] {
+  return quotes.map((quote) => ({ ...quote, id: crypto.randomUUID() }))
 }
 
 const NONE: readonly ChatQuote[] = []
 
 function update(conversationId: string, change: (quotes: readonly ChatQuote[]) => readonly ChatQuote[]): void {
-  useQuoteStore.setState((s) => ({ [conversationId]: change(s[conversationId] ?? NONE) }))
+  useQuoteStore.setState((s) => ({ [conversationId]: change(s[conversationId] ?? composerDraft(conversationId).quotes ?? NONE) }))
 }
 
 // The new quote's id, to tie it to anything shown for it.
 export function addQuote(conversationId: string, source: string | null, text: string, note = '', anchor?: QuoteAnchor): string | null {
   const clean = text.trim()
   if (!clean) return null
-  const id = `q${++nextId}`
+  const id = crypto.randomUUID()
   update(conversationId, (quotes) => [...quotes, { id, source, text: clean, note: note.trim(), ...(anchor ? { anchor } : {}) }])
   return id
 }
@@ -40,7 +47,11 @@ export function removeQuote(conversationId: string, id: string): void {
 }
 
 export function setQuotes(conversationId: string, quotes: readonly Omit<ChatQuote, 'id'>[]): void {
-  update(conversationId, () => quotes.map((quote) => ({ ...quote, id: `q${++nextId}` })))
+  replaceQuotes(conversationId, identifyQuotes(quotes))
+}
+
+export function replaceQuotes(conversationId: string, quotes: readonly ChatQuote[]): void {
+  update(conversationId, () => quotes)
 }
 
 // The message form, shared with the phone, which shows quotes as the chat here does.

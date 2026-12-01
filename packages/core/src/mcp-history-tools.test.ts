@@ -13,13 +13,13 @@ const conversation = (id: string, title: string, at: number, agent = 'claude') =
 const message = (conversationId: string, role: 'user' | 'assistant', text: string, at: number, agent = 'codex') => ({ conversationId, role, text, agent, createdAt: at })
 
 // A core that answers each method as the test says.
-function fakeCore(answers: Record<string, (params: { id?: string; query?: string }) => unknown>) {
-  const rpc = { call: async (method: string, params: { id?: string; query?: string }) => answers[method]?.(params) }
-  // Only call is used; the rest of a connection never is.
+function fakeCore(answers: Record<string, (params: { id?: string; query?: string }) => unknown>, features: readonly string[] = ['agent-memory']) {
+  const rpc = { features, call: async (method: string, params: { id?: string; query?: string }) => answers[method]?.(params) }
+  // Only call and features are used; the rest of a connection never is.
   return async <T>(work: (connection: RpcConnection) => Promise<T>): Promise<T> => work(Object.assign(Object.create(null), rpc))
 }
 
-const core = fakeCore({
+const answers: Parameters<typeof fakeCore>[0] = {
   'conversations.list': () => [conversation(CHAT, '修登录页', day(8), 'codex'), conversation(OLD, '上个月的事', day(1))],
   'tasks.list': () => [{ id: TASK, title: '加缓存', status: 'done', agent: 'claude', repos: [{ path: '/code/api' }], conversationId: TASK_CHAT, createdAt: day(6), updatedAt: day(7) }],
   'discussions.list': () => [],
@@ -29,7 +29,8 @@ const core = fakeCore({
     ? [message(CHAT, 'user', '按钮点不了', day(8, 9)), message(CHAT, 'assistant', '修好了，是 z-index', day(8, 10)), message(CHAT, 'user', '再看看手机上', day(9, 9))]
     : [message(TASK_CHAT, 'assistant', '用 redis 做了缓存', day(7), 'claude')],
   'tasks.get': () => ({ id: TASK, title: '加缓存', details: '给列表接口加缓存', status: 'done', agent: 'claude', repos: [{ path: '/code/api' }], conversationId: TASK_CHAT, attempts: [], abandonReason: null })
-})
+}
+const core = fakeCore(answers)
 
 describe('history tools', () => {
   const tools = historyToolsOverCore(core, CHAT, () => day(10))
@@ -65,6 +66,42 @@ describe('history tools', () => {
     expect(gone.isError).toBe(true)
     expect(gone.text).toContain('可能已删除')
     expect(gone.text).not.toContain('修好了')
+  })
+
+  it('tells core whose words it is about to hand over, and hands none over when core cannot be told', async () => {
+    const READER = '00000000-0000-4000-8000-000000000005'
+    const GROUP = '00000000-0000-4000-8000-000000000006'
+    const [MEMBER, REMOVED] = ['00000000-0000-4000-8000-000000000007', '00000000-0000-4000-8000-000000000008']
+    const told: unknown[] = []
+    let refuses = false
+    const telling = {
+      ...answers,
+      'discussions.list': () => [{ id: GROUP, title: '选型', members: [{ name: '甲' }], archivedAt: null, createdAt: day(8), updatedAt: day(8) }],
+      'discussions.get': () => ({ id: GROUP, title: '选型', topic: '用哪个缓存', members: [{ id: 'm1', name: '甲', conversationId: MEMBER }], formerMembers: [{ id: 'm2', name: '乙', conversationId: REMOVED }] }),
+      'discussions.posts': () => [],
+      'agentMemories.readHistory': (params: object) => { if (refuses) throw new Error('core is busy'); told.push(params) }
+    }
+    const history = historyToolsOverCore(fakeCore(telling), READER, () => day(10))
+    expect((await history.call('read', { id: CHAT })).text).toContain('修好了，是 z-index')
+    expect((await history.call('read', { id: TASK })).text).toContain('给列表接口加缓存')
+    // A group chat's posts are its members' words; a removed member's conversation went with it.
+    expect((await history.call('read', { id: GROUP })).text).toContain('用哪个缓存')
+    expect(told).toEqual([
+      { conversationId: READER, conversations: [CHAT] }, { conversationId: READER, tasks: [TASK], conversations: [TASK_CHAT] }, { conversationId: READER, conversations: [MEMBER] }
+    ])
+    // Listing hands over no one's words, and what was not found none either.
+    await history.call('list', {})
+    await history.call('read', { id: 'ffffffff' })
+    expect(told).toHaveLength(3)
+    refuses = true
+    const refused = await history.call('read', { id: CHAT })
+    expect(refused.isError).toBe(true)
+    expect(refused.text).not.toContain('修好了')
+    // A core that keeps no memory has nothing to be told, nor has one asked by no conversation.
+    refuses = false
+    expect((await historyToolsOverCore(fakeCore(telling, []), READER, () => day(10)).call('read', { id: CHAT })).text).toContain('修好了')
+    expect((await historyToolsOverCore(fakeCore(telling), null, () => day(10)).call('read', { id: CHAT })).text).toContain('修好了')
+    expect(told).toHaveLength(3)
   })
 
   it('is offered only where the user allows it, planning included', async () => {

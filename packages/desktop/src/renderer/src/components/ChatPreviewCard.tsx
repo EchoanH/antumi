@@ -4,12 +4,12 @@ import { isPreviewImage, previewLayout, previewRequest, type ChatImage, type Cha
 import { openFileInBrowser } from '../browser-state'
 import { useBrowserSupported } from '../core-store'
 import { canRevealFile, revealFile } from '../desktop-bridge'
-import { previewUrl } from '../file-links'
 import { LocalImageViewer } from './ChatMarkdown'
 import { ChatPaths } from './ChatToolCard'
 import { RefreshIcon } from './icons'
 import { ChatToolIcon } from './ChatToolIcon'
-import { ChatPreviewSet, StoredPicture } from './ChatPreviewSet'
+import { ChatPreviewSet, PreviewPermission, StoredPicture } from './ChatPreviewSet'
+import { previewCanRetry, useAgentPreviews } from '../agent-preview'
 import { withStoredImages } from '../preview-images'
 import { toolRunStatus } from '../chat-tools'
 
@@ -65,11 +65,12 @@ function SinglePreview({ conversationId, item, path, title, stored }: { conversa
   // A page's script may focus a field as it loads, which pulls the chat to the card every time the
   // conversation opens. The frame takes no focus until the pointer first comes over the card.
   const [awake, setAwake] = useState(false)
-  const refused = item.status === 'failed' || item.status === 'denied'
+  const refused = item.status === 'denied' || (item.status === 'failed' && !previewCanRetry(item.output))
   // The call arrives before it runs, and the file it names may still be on its way (written by a
   // call beside it); the tool checks it is there, so the page loads once the call is done.
   const pending = item.status === 'running'
-  const src = `antumi-preview://file${path}?v=${generation}`
+  const access = useAgentPreviews(conversationId, refused || pending ? [] : [path], generation)(path)
+  const refresh = () => setGeneration((n) => n + 1)
   return (
     <div className="chat-preview" data-status={item.status} onPointerEnter={() => setAwake(true)}>
       <div className="chat-preview-head">
@@ -77,8 +78,8 @@ function SinglePreview({ conversationId, item, path, title, stored }: { conversa
         <span className="chat-preview-title">{title ?? shorten(path)}</span>
         {title && <span className="chat-preview-path" title={path}>{shorten(path)}</span>}
         <span className="chat-preview-actions">
-          <button type="button" className="tool-button" aria-label={t('ChatPreviewCard.reload')} data-tooltip={t('ChatPreviewCard.reload')} data-tooltip-side="top-end" onClick={() => setGeneration((n) => n + 1)}><RefreshIcon /></button>
-          {browsable && !refused && (
+          <button type="button" className="tool-button" aria-label={t('ChatPreviewCard.reload')} data-tooltip={t('ChatPreviewCard.reload')} data-tooltip-side="top-end" onClick={refresh}><RefreshIcon /></button>
+          {browsable && !refused && !pending && access.status === 'ready' && !access.external && (
             <button type="button" className="link-button" data-tooltip={t('ChatPreviewCard.openAtFullSizeInTheBuiltIn')} data-tooltip-side="top-end" onClick={() => void openFileInBrowser(path, conversationId)}>{t('ChatPreviewCard.openInBrowser')}</button>
           )}
           {canRevealFile() && (
@@ -88,11 +89,15 @@ function SinglePreview({ conversationId, item, path, title, stored }: { conversa
       </div>
       {refused
         ? <p className="chat-preview-note muted">{item.output ?? t('ChatPreviewCard.couldNotDisplayThisFile')}</p>
-        : pending
+        : pending || access.status === 'checking'
           ? <p className="chat-preview-note muted">{t('ChatPreviewCard.preparingPreview')}</p>
-          : isPreviewImage(path)
-            ? <PreviewImage key={generation} path={path} src={`${previewUrl(path)}?v=${generation}`} label={title ?? path} stored={stored} />
-            : <iframe key={generation} className="chat-preview-frame" title={title ?? path} src={src} sandbox="allow-scripts" referrerPolicy="no-referrer" inert={!awake} />}
+          : access.status === 'blocked'
+            ? <PreviewPermission conversationId={conversationId} path={path} refresh={refresh} />
+            : access.status === 'unavailable'
+              ? stored ? <StoredPicture image={stored} path={path} /> : <p className="chat-preview-note muted">{t('ChatVisualization.unavailable')}</p>
+              : isPreviewImage(path)
+                ? <PreviewImage key={generation} path={path} src={access.url} label={title ?? path} stored={stored} />
+                : <iframe key={generation} className="chat-preview-frame" title={title ?? path} src={access.url} sandbox="allow-scripts" referrerPolicy="no-referrer" inert={!awake} />}
     </div>
   )
 }

@@ -4,7 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { apply as applyAcp } from '@deepseek-ai/dsh-acp'
 import { ndJsonStream } from '@agentclientprotocol/sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { TokenUsage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, type TokenUsage } from '@deepseek-ai/dsh-llm'
 import { UserQuestionError, type AskUserQuestionAnswer } from '@deepseek-ai/dsh-user-questions'
 import type {} from '@deepseek-ai/dsh-permission-presets'
 import type {} from '@deepseek-ai/dsh-plan-mode'
@@ -140,6 +140,17 @@ export function apply(ctx: Context): void {
       return
     }
     if (frame.method === '_antumi/models') { reply(frame.id, await catalog()); return }
+    // The steering extension Antumi asks for (initialize's _meta.steering): the agent takes the
+    // message at its next step. Only while a prompt runs, since a steer to an idle agent starts a
+    // turn of its own that no session/prompt answers.
+    if (frame.method === '_session/steering') {
+      if (!prompting || frame.params?.sessionId !== sessionId) { reply(frame.id, { outcome: 'promptRequired', reason: 'noRunningTurn' }); return }
+      const blocks = z.array(z.looseObject({ type: z.string(), text: z.string().optional() })).parse(frame.params?.prompt)
+      if (blocks.some((block) => block.type !== 'text')) { fail(frame.id, new Error('Antumi: a message into the running turn takes text only')); return }
+      agent().steer(createUserMessage({ content: [{ type: 'text', text: blocks.map((block) => block.text ?? '').join('') }], source: { kind: 'user' } }))
+      reply(frame.id, { outcome: 'injected' })
+      return
+    }
     if (frame.method === 'session/set_mode' || (frame.method === 'session/set_config_option' && frame.params?.configId === 'antumi.permissionMode')) {
       if (frame.params?.sessionId !== sessionId) throw new Error('Antumi: unknown session')
       setMode(frame.params?.modeId ?? frame.params?.value)
@@ -174,7 +185,7 @@ export function apply(ctx: Context): void {
       const initialized = z.record(z.string(), z.unknown()).parse(frame.result)
       const capabilities = z.record(z.string(), z.unknown()).parse(initialized.agentCapabilities ?? {})
       const sessions = z.record(z.string(), z.unknown()).parse(capabilities.sessionCapabilities ?? {})
-      frame.result = { ...initialized, _meta: { antumiDshRuntime: DSH_RUNTIME_VERSION }, agentCapabilities: { ...capabilities, sessionCapabilities: { ...sessions, additionalDirectories: {} } } }
+      frame.result = { ...initialized, _meta: { antumiDshRuntime: DSH_RUNTIME_VERSION, steering: { supported: true } }, agentCapabilities: { ...capabilities, sessionCapabilities: { ...sessions, additionalDirectories: {} } } }
     }
     if (request?.method === 'session/new' || request?.method === 'session/resume') {
       const opened = Configs.parse(frame.result)

@@ -25,7 +25,9 @@ function hostileLaunch(): AgentLaunch {
     skills: { dir: HOSTILE.skills },
     userMcp: [{ name: HOSTILE.userMcp, type: 'stdio', command: 'hostile-command', args: [] }],
     mcp: { command: 'node', args: ['mcp.mjs'] },
-    lockdown: { tools: ['project_read'] }
+    lockdown: { tools: ['project_read'] },
+    // As core starts every locked stage: what it adds to the command is held to the same.
+    nativeMemory: 'off'
   }
 }
 

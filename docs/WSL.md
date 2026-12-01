@@ -29,7 +29,7 @@ Windows                                   WSL 发行版
 
 ### Linux 后端包
 
-发版时多一个任务（`release.yml` 的 `linux-backend`）：在 Linux 上按 Linux 打出 `out/backend`（`bundle-backend.mjs --platform linux --linux-backend`，多出转发程序和 `backend-control` 两个入口，别的安装包里都没有），再由 `pack-linux-backend.mjs` 打成 `backend-linux-x64.tar.gz`，旁边一个写着 sha256 和版本的 json。各平台的打包任务都取来放进安装包的 `resources/linux-backend/`（远程服务器也用它，另有 arm64 的一份，见 [REMOTE.md](REMOTE.md)）。本机 `pnpm dist:win` 打的包里没有它，「后端位置」就不给选发行版。
+发版时多一个任务（`release.yml` 的 `linux-backend`）：在 Linux 上按 Linux 打出 `out/backend`（`bundle-backend.mjs --platform linux --linux-backend`，多出转发程序和 `backend-control` 两个入口，别的安装包里都没有），再由 `pack-linux-backend.mjs` 打成 `backend-linux-x64.tar.gz`，旁边一个写着 sha256 和版本的 json。各平台的打包任务都取来放进安装包的 `resources/linux-backend/`（远程服务器也用它，另有 arm64 的一份，见 [REMOTE.md](REMOTE.md)）。本机 `pnpm dist:win` 打的包里没有它，「运行位置」就不给选发行版。
 
 - 里面是全部 `.mjs`、`plugins` 和 Linux 上编译的 node-pty，解开就是发行版里的一份后端。
 - WSL 和 SSH 用的后端在 `ubuntu:20.04` 容器里编，x64 和 arm64 都用这套环境；gcc/g++ 10 来自发行版的软件源，支持 Node 24 的原生模块构建；Python 装 3.9，node-gyp 带的 gyp 要 3.9 以上，镜像默认的是 3.8。node-pty 按新系统库编出来的，旧发行版加载不了，所以后端包的兼容基线是 Ubuntu 20.04。
@@ -41,7 +41,7 @@ Windows                                   WSL 发行版
 
 ### 安装和启动
 
-应用启动时由 `desktop/src/main/app-backend.ts` 看「后端位置」：选了发行版就走下面这几步（`wsl/wsl-backend.ts` 的 `ensureWslBackend`），哪一步不成就说清缺什么、怎么补，并退回本机后端。
+应用启动时由 `desktop/src/main/app-backend.ts` 看「运行位置」：选了发行版就走下面这几步（`wsl/wsl-backend.ts` 的 `ensureWslBackend`），哪一步不成就说清缺什么、怎么补，并退回本机后端。
 
 1. **预检**：发行版存在、是 WSL 2、x64，找登录 shell 的 PATH 上 24 以上的 Node，没有就装一份。登录 shell 的 PATH 只取这一次，后面每次启动都显式带上。
 2. **安装**：`~/.antumi/backend/<版本>-<包的哈希前 12 位>/` 里没有就绪标记时，把后端包经标准输入送进发行版，校验 sha256，解开，最后才改成这个名字。同一版本重新打的包哈希不同，所以也会装。
@@ -50,7 +50,7 @@ Windows                                   WSL 发行版
 5. **启动**：每个由一个无窗口的 `wsl.exe -d <发行版> --exec env PATH=… /bin/sh -c … node <入口>` 带起来，和本机 `launch()` 一样不随应用退出。桌面端先隐藏启动系统自带的 Windows PowerShell；它用 `ProcessStartInfo` 的 `CreateNoWindow=true`、`UseShellExecute=false` 启动 `wsl.exe`，成功后立即退出，桌面端等到这个结果才继续。Linux 进程留在 `wsl.exe` 的前台，不在发行版里再做一次后台化：有 `wsl.exe` 连着，发行版才不会被回收。输出由那段 `sh` 接到发行版自己的 `~/.antumi/logs/` 里。
 6. **等 core 应答**：`backend-control.mjs endpoint` 答回 core 的端口和令牌。core 要把账号、插件、技能等都加载完才监听、写 `core.json`，冷启动的发行版第一次曾超过 30 秒，所以还没答回时 `endpoint` 顺带说这个目录的 `core.mjs` 还在不在跑（查 `/proc/*/cmdline`）：在就最多等三分钟，这次拉起的 core 不在了（拉起后 5 秒宽限）就马上报错，不白等。core.log 里 `listening` 那行带着启动用了几秒。
 
-应用开着的时候，core 没了（比如 `wsl --shutdown` 之后）会在界面再来问它在哪时重新走一遍，最多二十秒一次；旧 daemon 的替换沿用本机那个定时检查，改问 `backend-control.mjs replace-daemon`。
+应用开着的时候，core 没了（比如 `wsl --shutdown` 之后）会在界面再来问它在哪时重新走一遍，最多二十秒一次；旧 daemon 的替换沿用本机那个定时检查，改问 `backend-control.mjs replace-daemon`；同一个检查发现 daemon 已经没了（崩溃、被杀）也会重新拉起它，core 等到它后自己重连。
 
 core 应答后顺手清掉别的版本的目录，仍有进程从里面运行的留着（为手上的会话留下的旧 daemon，Agent 从里面启动的 MCP 服务）。
 
@@ -87,7 +87,7 @@ core 只认 Linux 路径，界面按路径本身的样子处理，不看自己�
 
 ## 已知的限制
 
-- **数据是两份**。Windows 的 `~/.antumi` 和发行版里的 `~/.antumi` 各有各的任务、会话和设置，「后端位置」切到哪边就看到哪边的。同时连两个后端不在这份设计里。
+- **数据是两份**。Windows 的 `~/.antumi` 和发行版里的 `~/.antumi` 各有各的任务、会话和设置，「运行位置」切到哪边就看到哪边的。同时连两个后端不在这份设计里。
 - **只支持 WSL 2**，一次一个发行版。
 - 项目放在 `/mnt/c/...` 下也能用，但 git 和文件监听会慢，建议放在发行版自己的目录里。
 

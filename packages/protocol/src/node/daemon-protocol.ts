@@ -38,7 +38,9 @@ const Launch = z.object({
   command: z.string(),
   args: z.array(z.string()),
   cwd: z.string(),
-  env: z.record(z.string(), z.string())
+  env: z.record(z.string(), z.string()),
+  // Variables stripped from the inherited environment before merging env. Older daemons ignore it.
+  unsetEnv: z.array(z.string()).optional()
 })
 
 // What a clean start keeps of the daemon's environment: where programs and the user's home are,
@@ -59,9 +61,18 @@ export function cleanEnv(env: NodeJS.ProcessEnv): Record<string, string> {
   return kept
 }
 
+export function withoutEnv(env: NodeJS.ProcessEnv, unset?: readonly string[], platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  if (!unset?.length) return env
+  const names = new Set(unset.map((name) => platform === 'win32' ? name.toUpperCase() : name))
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !names.has(platform === 'win32' ? key.toUpperCase() : key)))
+}
+
 export const daemonMethods = {
   portsList: { params: z.object({}), result: z.array(HostedPort) },
   portsStop: { params: PortRef, result: Ok },
+  // Whether a process is, or descends from, a live pipe session started with owner as its
+  // PROCESS_OWNER_ENV: the daemon's record of the launch, never the variable a process inherits.
+  processUnder: { params: z.object({ pid: z.number().int().positive(), owner: z.string().min(1) }), result: z.object({ under: z.boolean() }) },
   spawnCliUpgrade: {
     params: Launch.extend({ agent: AgentKind, upgradeId: z.string().uuid(), cols: z.number().int().min(1), rows: z.number().int().min(1) }),
     result: SessionRef

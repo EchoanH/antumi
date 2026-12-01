@@ -120,6 +120,30 @@ it('lets an idle Cursor process go after half an hour, and resumes its session a
   expect(prompts('pipe-2')).toEqual([expect.stringContaining('after a break')])
 })
 
+it('puts a saved agent\'s notes ahead of a Cursor process\'s first prompt, and names its session for the next start', async () => {
+  const prepared: Array<{ providerSessionId: string | null; resume: boolean }> = []
+  const named: string[] = []
+  service.setAgentMemory({
+    prepare: async (_id, session) => { prepared.push(session); return `<agent_memory>\nnote ${prepared.length}\n</agent_memory>` },
+    given: () => `<agent_memory>\nnote ${prepared.length}\n</agent_memory>`,
+    named: (_id, providerSessionId) => { named.push(providerSessionId) }
+  })
+  const created = await service.create('cursor', [])
+  await service.send(created.id, 'first turn'); await settle()
+  await service.send(created.id, 'second turn'); await settle()
+  const providerSessionId = service.stages(created.id).at(-1)?.providerSessionId
+  // Cursor names its session only once it opens.
+  expect(prepared).toEqual([{ providerSessionId: null, resume: false }])
+  expect(named).toEqual([providerSessionId])
+  expect(prompts('pipe-1')).toEqual([expect.stringContaining('note 1'), expect.not.stringContaining('agent_memory')])
+
+  await service.releaseIdle(Date.now() + 31 * 60_000)
+  await service.continue(created.id)
+  await service.send(created.id, 'after a break'); await settle()
+  expect(prepared.at(-1)).toEqual({ providerSessionId, resume: true })
+  expect(prompts('pipe-2')).toEqual([expect.stringContaining('note 2')])
+})
+
 const stallNotice = (id: string) => service.chatPage(id).items.find((item) => item.kind === 'notice' && item.id.startsWith('cursor-stalled:'))
 // What the user sent, without the start note a new process puts ahead of its first prompt.
 const promptText = (sessionId: string) => daemon.written(sessionId).map((frame) => Frame.parse(frame)).filter((frame) => frame.method === 'session/prompt')
@@ -233,7 +257,7 @@ it('cancels a user-stopped Cursor turn before terminating its process', async ()
 
 it('uses conversation-bound MCP on new and load, preserves native resume and forks with visible history into a new session', async () => {
   const created = await service.create('cursor', [])
-  expect(daemon.spawns[0]).toMatchObject({ command: '/fake/cursor-agent', args: ['acp'], cwd: created.workspacePath })
+  expect(daemon.spawns[0]).toMatchObject({ command: '/fake/cursor-agent', args: ['--add-dir', service.previewRoot(created.id).path, 'acp'], cwd: created.workspacePath })
   await service.send(created.id, 'remember this visible message'); await settle()
   const stage = service.stages(created.id).at(-1)!
   const assistant = service.chatPage(created.id).items.find((item) => item.kind === 'assistant')!

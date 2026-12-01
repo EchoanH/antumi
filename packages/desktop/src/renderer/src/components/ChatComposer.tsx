@@ -1,39 +1,43 @@
-import { useComposerInsertions } from '../composer-insertions'
+import { appendComposerInsertion, useComposerInsertions } from '../composer-insertions'
+import { beginQueuedEdit, queueEditConnection, recoverQueuedEdit, recoverQueuedEdits } from '../queued-message-edits'
 import { useComposerCommandRuns } from '../composer-command-runs'
 import { mergeComposerImages } from '../browser-context'
 import { getLocale, t, tr } from '../i18n'
 import { HelperStartOptions } from './HelperModelPicker'
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { chatReferencesIn, chatReferencesFor, type ChatReference, agentDescriptor, canReuseConversation, type ChatImage, type ChatItem, type ChatQueued, type Conversation, type SavedChatCommand } from '@antumi/protocol'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { chatReferencesIn, chatReferencesFor, hasLeadingChatReference, commandOf, type ChatReference, agentDescriptor, canReuseConversation, type ChatImage, type ChatItem, type ChatQueued, type Conversation, type SavedChatCommand } from '@antumi/protocol'
 import { perform, useChatImagesSupported, useChatOptionsSupported, useCore, useFileMentionsSupported, usePastedTextSupported, useScheduleImagesSupported, useSchedulesSupported } from '../core-store'
 import { useComposerFiles } from '../composer-files'
-import { agentEntries, antumiEntries, expandPrompt, takesArguments } from '../chat-commands'
-import { composeMessage, parseQuotes, setQuotes, useQuotes, type ChatQuote } from '../chat-quotes'
+import { agentEntries, antumiEntries, commandQuery, expandPrompt, isAgentCommand, takesArguments } from '../chat-commands'
+import { useAgentCommands } from '../agent-command-catalog'
+import { composeMessage, parseQuotes, readQuotes, removeQuote, replaceQuotes, setQuoteNote, setQuotes, useQuotes, type ChatQuote } from '../chat-quotes'
 import { takeDraft } from '../chat-drafts'
+import { endMessageEdit, messageEditOf, setMessageEditSubmitting, setRestoreFiles, useMessageEdit, type MessageEdit } from '../message-edits'
 import { messageReferences, shiftMentions, readMentionedText, writeMentionedText } from '../chat-mentions'
-import { saidText, usePlans } from '../chat-state'
+import { saidText, useChat, usePlans } from '../chat-state'
 import { QuoteCards } from './ChatQuoteCards'
 import { agentLabel } from '../labels'
 import { currentShortcutLabel, isShortcut, recordingShortcut, useShortcutLabel } from '../keyboard-shortcuts'
 import { usePreferences } from '../preferences'
 import { workingPlaceholder } from '../composer-placeholder'
+import { focusChatInput } from '../helper-conversations'
 import { useChatSurface } from './chat-surface'
 import { ChatAddMenu, ChatImageStrip, useComposerImages } from './ChatImages'
 import { useChatCommandMenu } from './ChatCommandMenu'
 import { useChatMentionMenu } from './ChatMentionMenu'
 import { MentionField, useMentionedText } from './ChatMentionField'
-import { ChatOptionsBar } from './ChatOptionsBar'
+import { ChatOptionsBar, switchesProvider } from './ChatOptionsBar'
 import { RouteBadge } from './RouteBadge'
-import { HandoffAgentPicker, HandoffModePicker, HandoffModelPicker, useComposerHandoff } from './ChatHandoff'
-import { ChevronDownIcon, ClockIcon, CloseIcon, EnterIcon, PencilIcon, StopIcon } from './icons'
+import { HandoffAgentPicker, HandoffModePicker, HandoffModelPicker, HandoffProviderPicker, useComposerHandoff } from './ChatHandoff'
+import { ArrowUpIcon, ArrowDownIcon, ChevronDownIcon, ClockIcon, CloseIcon, EnterIcon, PencilIcon, StopIcon } from './icons'
 import { SchedulePicker } from './SchedulePicker'
 import { createSchedule } from '../schedules'
-import { ChatMessageRelay } from './chat-message-relay'
-import { composerDraft, EMPTY_DRAFT, saveComposerDraft } from '../composer-drafts'
+import { composerDraft, EMPTY_DRAFT, saveComposerDraft, useQueuedEdits, type ComposerDraft } from '../composer-drafts'
 import { useOccludesBrowser } from '../browser-occlusion'
 import { sendWayKeys, sendWays, type SendWay } from '../chat-send-ways'
 import { sendToNewConversation, useReuseConversationSupported } from './ConversationActions'
 import { useInitialMessages } from '../initial-messages'
+import { usePermissionSwitching } from '../permission-switching'
 import { keepChatDelivery, useChatDeliveries } from '../chat-deliveries'
 import { sendChatDelivery } from '../chat-delivery-send'
 
@@ -142,11 +146,16 @@ function ScheduleSendButton({ conversationId, text, references, quotes, images, 
 // failed turn holds them; the first is released from the header, any of them from its row. Each
 // can be edited back into the input, dropped, or, where the agent takes it, put into the running
 // turn at once.
-function QueuedRow({ entry, index, steerable, onEdit, onRelease, onNow, onCancel }: {
+// now: how a waiting message goes at once, into the running turn or after stopping it; null: it waits.
+type SendNow = 'steer' | 'interrupt' | null
+
+function QueuedRow({ entry, index, count, now, onMove, onEdit, onRelease, onNow, onCancel }: {
   entry: ChatQueued
   index: number
-  steerable: boolean
-  onEdit: (entry: ChatQueued) => void
+  count?: number
+  onMove?: (ref: string, direction: 'up' | 'down') => void
+  now: SendNow
+  onEdit?: (entry: ChatQueued) => void
   onRelease: (ref: string) => void
   onNow: (ref: string) => void
   onCancel: (ref: string) => void
@@ -157,13 +166,17 @@ function QueuedRow({ entry, index, steerable, onEdit, onRelease, onNow, onCancel
       <span className="chat-queued-text" title={entry.text}>{queuedText(entry.text)}</span>
       {entry.images.length > 0 && <span className="chat-queued-images">{tr('ChatComposer.images', { value1: entry.images.length })}</span>}
       <span className="chat-queued-actions">
+        {onMove && count !== undefined && count > 1 && <>
+          <button type="button" className="chat-queued-action" disabled={index === 0} aria-label={t('ChatComposer.moveUp')} data-tooltip={t('ChatComposer.moveUp')} data-tooltip-side="top-end" onClick={() => onMove(entry.ref, 'up')}><ArrowUpIcon /></button>
+          <button type="button" className="chat-queued-action" disabled={index === count - 1} aria-label={t('ChatComposer.moveDown')} data-tooltip={t('ChatComposer.moveDown')} data-tooltip-side="top-end" onClick={() => onMove(entry.ref, 'down')}><ArrowDownIcon /></button>
+        </>}
         {entry.held && index > 0 && (
           <button type="button" className="chat-queued-action" aria-label={t('ChatComposer.sendThisMessage')} data-tooltip={t('ChatComposer.sendThisMessage')} data-tooltip-side="top-end" onClick={() => onRelease(entry.ref)}><EnterIcon /></button>
         )}
-        {steerable && (
-          <button type="button" className="chat-queued-action" aria-label={t('ChatComposer.insertIntoTheCurrentTurnImmediately')} data-tooltip={t('ChatComposer.insertNow')} data-tooltip-side="top-end" onClick={() => onNow(entry.ref)}><EnterIcon /></button>
+        {now && (
+          <button type="button" className="chat-queued-action" aria-label={t(now === 'steer' ? 'ChatComposer.insertIntoTheCurrentTurnImmediately' : 'ChatComposer.interruptAndSendQueued')} data-tooltip={t(now === 'steer' ? 'ChatComposer.insertNow' : 'ChatComposer.interruptAndSend')} data-tooltip-side="top-end" onClick={() => onNow(entry.ref)}><EnterIcon /></button>
         )}
-        <button type="button" className="chat-queued-action" aria-label={t('ChatComposer.editInComposer')} data-tooltip={t('chatTools.edit')} data-tooltip-side="top-end" onClick={() => onEdit(entry)}><PencilIcon /></button>
+        {onEdit && entry.ref && <button type="button" className="chat-queued-action" aria-label={t('ChatComposer.editInComposer')} data-tooltip={t('chatTools.edit')} data-tooltip-side="top-end" onClick={() => onEdit(entry)}><PencilIcon /></button>}
         <button type="button" className="chat-queued-action" aria-label={t('ChatCommandSettings.delete')} data-tooltip={t('ChatCommandSettings.delete')} data-tooltip-side="top-end" onClick={() => onCancel(entry.ref)}><CloseIcon /></button>
       </span>
     </>
@@ -174,11 +187,12 @@ function QueuedRow({ entry, index, steerable, onEdit, onRelease, onNow, onCancel
 // saying how many and which goes next, opening on a click. A failed turn holds them; the first is
 // released from the header, any other from its row. Each can be edited back into the input,
 // dropped, or, where the agent takes it, put into the running turn at once.
-function QueuedList({ queue, held, steerable, ...actions }: {
+function QueuedList({ queue, held, now, ...actions }: {
   queue: readonly ChatQueued[]
+  onMove?: (ref: string, direction: 'up' | 'down') => void
   held: boolean
-  steerable: boolean
-  onEdit: (entry: ChatQueued) => void
+  now: SendNow
+  onEdit?: (entry: ChatQueued) => void
   onRelease: (ref: string) => void
   onNow: (ref: string) => void
   onCancel: (ref: string) => void
@@ -189,7 +203,7 @@ function QueuedList({ queue, held, steerable, ...actions }: {
     return (
       <div className="chat-queue chat-queue-one chat-queued" data-held={held || undefined}>
         <span className="chat-queue-label">{held ? t('ChatComposer.previousTurnUnfinishedNotSent') : t('ChatComposer.sendAfterThisTurn')}</span>
-        <QueuedRow entry={first} index={-1} steerable={steerable} {...actions} />
+        <QueuedRow entry={first} index={-1} now={now} {...actions} />
       </div>
     )
   }
@@ -207,11 +221,31 @@ function QueuedList({ queue, held, steerable, ...actions }: {
         <ol className="chat-queue-list">
           {queue.map((entry, index) => (
             <li key={entry.ref} className="chat-queued" data-held={entry.held || undefined}>
-              <QueuedRow entry={entry} index={index} steerable={steerable} {...actions} />
+              <QueuedRow entry={entry} index={index} count={queue.length} now={now} {...actions} />
             </li>
           ))}
         </ol>
       )}
+    </div>
+  )
+}
+
+// Over the input while one of the user's messages is edited where it is: what sending it does, the
+// files the agent could put back, and the way out.
+function EditingBanner({ conversationId, editing, onCancel }: { conversationId: string; editing: MessageEdit; onCancel: () => void }) {
+  const { preview } = editing
+  const detail = !preview?.canRewind ? '' : preview.files.length === 0 ? t('ChatComposer.restoreFilesNothing')
+    : t('ChatComposer.restoreFilesPreview', { count: preview.files.length, insertions: preview.insertions, deletions: preview.deletions })
+  return (
+    <div className="chat-queue chat-queue-one chat-editing">
+      <span className="chat-queue-label">{t('ChatComposer.editingMessage')}</span>
+      {editing.files && (
+        <label className="chat-editing-files" title={[...(preview?.files ?? []), t('ChatComposer.restoreFilesHint')].join('\n')}>
+          <input type="checkbox" checked={editing.restoreFiles} disabled={editing.submitting} onChange={(event) => setRestoreFiles(conversationId, event.target.checked)} />
+          {t('ChatComposer.restoreFiles')}{detail}
+        </label>
+      )}
+      <button type="button" className="link-button" disabled={editing.submitting} onClick={onCancel}>{t('ChatComposer.cancelEdit')}</button>
     </div>
   )
 }
@@ -258,12 +292,87 @@ function SendCardRows({ rows, note }: { rows: readonly SendRow[]; note: string |
   )
 }
 
-// Enter sends when the agent is idle; while it works, Enter queues the message behind any already
-// waiting, and ⌘Enter puts it into the running turn where the agent takes that. With no agent
-// running, it starts one on the same session first. The corner button sends, or stops the turn.
-// Images pasted, dropped or picked from the ＋ below sit above the text until it goes. `state` is
-// the running stage's, for the options row.
-export function ChatComposer({ conversation, state, compact = false }: { conversation: Conversation; state: StateItem | null; compact?: boolean }) {
+type ComposerProps = { conversation: Conversation; state: StateItem | null; onSendNow: () => void; compact?: boolean }
+type ComposerInput = ReturnType<typeof useMentionedText> & {
+  attached: ReturnType<typeof useComposerImages>
+  quotes: readonly ChatQuote[]
+  onQuoteNote: (id: string, note: string) => void
+  onRemoveQuote: (id: string) => void
+}
+
+export function ChatComposer(props: ComposerProps) {
+  return <ConversationComposer key={props.conversation.id} {...props} />
+}
+
+// The ordinary draft stays live while the editor shows a historical message. Insertions and
+// uploads started in the ordinary draft still belong to it.
+function ConversationComposer(props: ComposerProps) {
+  const { id } = props.conversation
+  const [draft] = useState(() => composerDraft(id))
+  const input = useMentionedText(draft)
+  const attached = useComposerImages(draft.images)
+  const quotes = useQuotes(id)
+  const restoredDraft = useRef<ComposerDraft | null>(null)
+  useComposerInsertions(id, (insertion) => {
+    if (insertion.draft) {
+      restoredDraft.current = insertion.draft
+      input.setValue(insertion.draft)
+      attached.setImages([...insertion.draft.images])
+      replaceQuotes(id, insertion.draft.quotes ?? [])
+    } else {
+      input.setValue((current) => appendComposerInsertion(current, insertion))
+      attached.setImages((current) => mergeComposerImages(current, insertion.images))
+    }
+  })
+  useLayoutEffect(() => {
+    if (restoredDraft.current && input.value !== restoredDraft.current) return
+    restoredDraft.current = null
+    saveComposerDraft(id, { ...input.value, images: attached.images, quotes })
+  }, [id, input.value, attached.images, quotes])
+  const editing = useMessageEdit(id)
+  const queueEditRpc = useCore((state) => queueEditConnection(state.rpc))
+  useEffect(() => {
+    if (queueEditRpc && !editing) recoverQueuedEdits(id)
+  }, [id, queueEditRpc, editing])
+  // A fork leaves the message it stopped before in the new conversation's input.
+  useEffect(() => {
+    const offered = takeDraft(id)
+    if (!offered) return
+    const { quotes: quoted, body } = parseQuotes(saidText(offered.text))
+    input.setValue(readMentionedText(body, chatReferencesIn(offered.text, body, offered.references)))
+    if (quoted.length > 0) setQuotes(id, quoted)
+    attached.setImages([...offered.images])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id])
+
+  return <>
+    {editing && <HistoryComposer {...props} editing={editing} />}
+    <ComposerBody {...props} hidden={Boolean(editing)} input={{
+      ...input, attached, quotes,
+      onQuoteNote: (quoteId, note) => setQuoteNote(id, quoteId, note),
+      onRemoveQuote: (quoteId) => removeQuote(id, quoteId)
+    }} />
+  </>
+}
+
+function HistoryComposer({ editing, ...props }: ComposerProps & { editing: MessageEdit }) {
+  const input = useMentionedText(editing.draft.current)
+  const attached = useComposerImages(editing.draft.current.images)
+  const [quotes, setHistoryQuotes] = useState<readonly ChatQuote[]>(() => editing.draft.current.quotes ?? [])
+  useLayoutEffect(() => {
+    editing.draft.current = { ...input.value, images: attached.images, quotes }
+  }, [editing.draft, input.value, attached.images, quotes])
+  return <ComposerBody {...props} editing={editing} input={{
+    ...input, attached, quotes,
+    onQuoteNote: (id, note) => setHistoryQuotes((current) => current.map((quote) => quote.id === id ? { ...quote, note } : quote)),
+    onRemoveQuote: (id) => setHistoryQuotes((current) => current.filter((quote) => quote.id !== id))
+  }} />
+}
+
+// Enter sends when idle and queues while the agent works. The historical editor confirms a rewind.
+function ComposerBody({ conversation, state, onSendNow, compact = false, input, editing, hidden = false }: ComposerProps & {
+  input: ComposerInput; editing?: MessageEdit; hidden?: boolean
+}) {
   const shortcuts = usePreferences((state) => state.panelShortcuts)
   const suggestionKey = useShortcutLabel('accept-suggestion')
   const steerKey = currentShortcutLabel('steer-message', shortcuts)
@@ -274,39 +383,28 @@ export function ChatComposer({ conversation, state, compact = false }: { convers
   const { id } = conversation
   const initialMessage = useInitialMessages((messages) => messages[id])
   const surface = useChatSurface()
-  const beginRelay = useContext(ChatMessageRelay)
-  const [draft] = useState(() => composerDraft(id))
-  const { value, setText, setValue } = useMentionedText({ text: draft.text, mentions: draft.mentions })
+  const { value, setText, setValue, attached, quotes } = input
   const { text } = value
   const [busy, setBusy] = useState(false)
   const submitting = useRef(false)
   const delivering = useChatDeliveries((messages) => messages[id]?.some((message) => message.phase === 'sending') ?? false)
-  const quotes = useQuotes(id)
+  const queueEditRpc = useCore((state) => queueEditConnection(state.rpc))
+  const queuedEdits = useQueuedEdits(id)
+  const queueOrderSupported = useCore((state) => state.rpc?.features.includes('chat-queue-order') ?? false)
+  // A member editing this conversation's directories: an older core refuses any message meanwhile;
+  // a newer one takes the user's, telling the agent to keep its hands off the files.
+  const memberEditing = Boolean(conversation.delegation?.writing)
+  const delegationChat = useCore((state) => state.rpc?.features.includes('delegation-chat') ?? false)
   const imagesSupported = useChatImagesSupported()
   const deliveryRefsSupported = useCore((state) => !state.rpc || state.rpc.features.includes('deferred-conversation-start'))
   const optionsSupported = useChatOptionsSupported()
+  const providerSwitchable = useCore((s) => switchesProvider(conversation, s.rpc?.features ?? []))
   const schedulesSupported = useSchedulesSupported()
   const scheduleImagesSupported = useScheduleImagesSupported()
   const mentionsSupported = useFileMentionsSupported()
   const pastedTextSupported = usePastedTextSupported()
-  const attached = useComposerImages(draft.images)
-  useComposerInsertions(id, (insertion) => {
-    setText((current) => [current, insertion.text].filter(Boolean).join('\n\n'))
-    attached.setImages((current) => mergeComposerImages(current, insertion.images))
-  })
-  useEffect(() => saveComposerDraft(id, { ...value, images: attached.images }), [id, value, attached.images])
-  // A message left here for the user, as a fork leaves the message it stopped before.
-  useEffect(() => {
-    const draft = takeDraft(id)
-    if (!draft) return
-    const { quotes: quoted, body } = parseQuotes(saidText(draft.text))
-    setValue(readMentionedText(body, chatReferencesIn(draft.text, body, draft.references)))
-    if (quoted.length > 0) setQuotes(id, quoted)
-    attached.setImages([...draft.images])
-    // Once, when the composer shows for this conversation.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id])
   const running = conversation.sessionId !== null
+  const switchingPermission = usePermissionSwitching(id) !== null
   // An older core reports only the first waiting message, without a ref to act on it by.
   const queue: readonly ChatQueued[] = !running || !state ? []
     : state.queue.length > 0 ? state.queue
@@ -318,20 +416,23 @@ export function ChatComposer({ conversation, state, compact = false }: { convers
   const idle = running && (turn === 'idle' || betweenTurns)
   const working = running && !betweenTurns && (turn === 'running' || turn === 'awaiting')
   const opening = running && Boolean(conversation.starting)
-  const interruptible = working || opening
+  const interruptible = working || (opening && !switchingPermission)
   // An older core takes a message only between turns.
   const queueable = optionsSupported && working
   const stopped = !running
   // An issue's conversation takes nothing until its agent has started on the issue.
   const preparing = conversation.preparing ?? null
-  const starting = Boolean(conversation.starting) || (stopped && busy) || Boolean(initialMessage) || preparing !== null
+  const initialBlocksInput = Boolean(initialMessage && (!initialMessage.released || initialMessage.phase !== 'failed'))
+  const starting = Boolean(conversation.starting) || (stopped && busy) || initialBlocksInput || preparing !== null
+  // Keep the editor writable while a process starts or restarts (e.g. bypass switch); only sending waits.
+  const inputReadOnly = initialBlocksInput || preparing !== null
   const mentionMenu = useChatMentionMenu({ conversationId: conversation.id, value, setText, setValue, roots: conversation.projectPaths, cwd: conversation.workspacePath, agent: conversation.agent })
   const files = useComposerFiles({
     conversationId: id, cwd: conversation.workspacePath, input: mentionMenu.inputProps.input, setValue, addImages: attached.add,
-    images: imagesSupported, mentions: mentionsSupported, pastes: pastedTextSupported, readOnly: starting
+    images: imagesSupported, mentions: mentionsSupported, pastes: pastedTextSupported, readOnly: inputReadOnly
   })
-  const initialHint = initialMessage ? initialMessage.phase === 'failed' ? t('ChatComposer.retryTheFirstMessageAboveFirst') : initialMessage.phase === 'sending' ? t('ChatComposer.sendingFirstMessage') : t('ChatComposer.starting', { value1: agentLabel(conversation.agent) }) : null
-  const canTake = (idle || queueable || stopped) && !busy && !delivering && !starting && !surface.sendBlocker && !conversation.delegation?.writing && attached.uploading === 0 && files.pasting === 0
+  const initialHint = initialBlocksInput && initialMessage ? initialMessage.phase === 'failed' ? t('ChatComposer.retryTheFirstMessageAboveFirst') : initialMessage.phase === 'sending' ? t('ChatComposer.sendingFirstMessage') : t('ChatComposer.starting', { value1: agentLabel(conversation.agent) }) : null
+  const canTake = !hidden && (idle || queueable || stopped) && !busy && !editing?.submitting && !delivering && !starting && !switchingPermission && !surface.sendBlocker && (delegationChat || !memberEditing) && attached.uploading === 0 && files.pasting === 0
   const canSend = canTake && (text.trim() !== '' || attached.images.length > 0 || quotes.length > 0)
   // What the agent guesses comes next, as Claude Code shows it: grey in the empty input, Tab or →
   // takes it, typing anything else puts it away for good.
@@ -339,67 +440,123 @@ export function ChatComposer({ conversation, state, compact = false }: { convers
   const offered = idle ? conversation.chat?.suggestion ?? null : null
   // Another agent picked in the agent switch: the next send hands the chat to it instead.
   const handoff = useComposerHandoff(conversation, attached.images)
-  const handingOff = handoff.target?.agent ?? null
-  const suggestion = !handingOff && offered && offered !== dismissed && text === '' && attached.images.length === 0 && quotes.length === 0 && !surface.sendBlocker ? offered : null
-  const canSteer = !handingOff && queueable && steerable && canSend
+  const handingOff = editing || hidden ? null : handoff.target?.agent ?? null
+  // The toolbar shows for a running agent's state, or for the next start's saved choices.
+  const optionsBar = optionsSupported && (conversation.sessionId !== null ? Boolean(state) : Boolean(conversation.chatOptions))
+  const suggestion = !editing && !handingOff && offered && offered !== dismissed && text === '' && attached.images.length === 0 && quotes.length === 0 && !surface.sendBlocker ? offered : null
+  const canSteer = !editing && !handingOff && queueable && steerable && canSend
+  // An agent that takes nothing into its turn is stopped instead, and the message goes as the next.
+  const interruptSendable = useCore((s) => s.rpc?.features.includes('chat-interrupt-settle') ?? false) && deliveryRefsSupported && !steerable
+  const canInterruptSend = !editing && !handingOff && queueable && interruptSendable && canSend
   // Not held by this conversation's turn: the new one runs beside it.
-  const reusable = useReuseConversationSupported() && canReuseConversation(conversation) && !compact
-  const canSendNew = reusable && !handingOff && !busy && !starting && attached.uploading === 0 && files.pasting === 0 && (text.trim() !== '' || attached.images.length > 0 || quotes.length > 0)
+  const reusable = useReuseConversationSupported() && canReuseConversation(conversation) && !compact && !editing && !hidden
+  const canSendNew = reusable && !handingOff && !busy && !starting && !switchingPermission && attached.uploading === 0 && files.pasting === 0 && (text.trim() !== '' || attached.images.length > 0 || quotes.length > 0)
   const chatCommands = useCore((s) => s.chatCommands)
-  const commandEntries = useMemo(
-    () => [...antumiEntries(chatCommands, conversation.projectPaths), ...agentEntries(state?.commands ?? [])],
-    [chatCommands, conversation.projectPaths, state?.commands, getLocale()]
+  const builtInCommands = conversation.channel ? undefined : agentDescriptor(conversation.agent).builtInChatCommands
+  const commandDiscoverySupported = useCore((s) => s.rpc?.features.includes('chat-command-discovery') ?? false)
+  const discoverable = commandDiscoverySupported && surface.inspector === 'conversation' && !conversation.taskId && !conversation.discussionId && !conversation.channel
+  const discoveredCommands = useAgentCommands(
+    discoverable ? { id } : null,
+    stopped && !starting && !handingOff && commandQuery(text) !== null,
+    JSON.stringify([conversation.agent, conversation.projectPaths, conversation.workspacePath, conversation.profile, conversation.chatOptions?.account, conversation.modelProvider])
   )
+  // What the last run offered stays on offer until a read of the agent as it is now comes back.
+  const commands = (stopped && discoverable ? discoveredCommands.commands : null) ?? state?.commands ?? builtInCommands
+  const commandEntries = useMemo(
+    () => [...antumiEntries(chatCommands, conversation.projectPaths), ...agentEntries(commands ?? [], builtInCommands)],
+    [chatCommands, conversation.projectPaths, commands, builtInCommands, getLocale()]
+  )
+  // Look at the written offsets: a short label can spell a command once written as a path.
+  const writtenMessage = writeMentionedText(value, handingOff ?? conversation.agent)
+  const written = writtenMessage.text
+  const leadingReference = hasLeadingChatReference(written, writtenMessage.references)
   const commandMenu = useChatCommandMenu({
-    text,
+    text: leadingReference ? '' : text,
     entries: commandEntries,
     agentLabel: agentLabel(conversation.agent),
     input: mentionMenu.inputProps.input,
+    loading: discoveredCommands.loading,
     sendCommand: (command) => void send(false, command)
   })
-  // The input as the agent reads it, each mention written out.
-  const writtenMessage = writeMentionedText(value, handingOff ?? conversation.agent)
-  const written = writtenMessage.text
-  // steer: into the running turn now; otherwise a message while the agent works waits its turn.
+  const shouldQuote = (message: string, startsWithReference: boolean, entries = commandEntries) =>
+    quotes.length > 0 && (startsWithReference || !isAgentCommand(message, entries))
+  // steer: into the running turn now; interrupting: the turn is stopped first and the message goes
+  // as the next once it has ended; otherwise a message while the agent works waits its turn.
   // The user's own command expands into the input to be read over, rather than going.
-  const send = async (steer = false, message = written) => {
-    const expanded = commandMenu.expand(message)
+  const send = async (steer = false, message = written, interrupting = false) => {
+    const startsWithReference = message === written && leadingReference
+    const expanded = startsWithReference ? null : commandMenu.expand(message)
     if (expanded !== null) {
       setText(expanded)
       return
     }
-    // Quotes go before what the user wrote; a command must open its message, so it goes alone.
-    const quoting = quotes.length > 0 && !message.trim().startsWith('/')
-    const composed = quoting ? composeMessage(quotes, message) : message.trim()
-    if (!canTake || submitting.current || (composed === '' && attached.images.length === 0) || (steer && !canSteer)) return
+    if (!canTake || submitting.current || (!message.trim() && !quotes.length && !attached.images.length) || (steer && !canSteer) || (interrupting && !canInterruptSend)) return
+    const images = attached.images
+    // Keep the edit in memory on a failed or missing reply. The ordinary draft is independent.
+    if (editing) {
+      const composed = shouldQuote(message, startsWithReference) ? composeMessage(quotes, message) : message.trim()
+      if (messageEditOf(id)?.submitting) return
+      setMessageEditSubmitting(id, true)
+      const sent = await perform((rpc) => rpc.call('conversations.rewind', {
+        id, stageId: editing.stageId, itemId: editing.itemId, text: composed,
+        ...(images.length ? { images: images.map((image) => image.id) } : {}),
+        references: messageReferences(writtenMessage, composed),
+        ...(editing.restoreFiles ? { restoreFiles: true } : {})
+      }))
+      if (sent) {
+        endMessageEdit(id)
+        focusChatInput(id)
+      } else setMessageEditSubmitting(id, false)
+      return
+    }
     submitting.current = true
     setBusy(true)
-    const images = attached.images
-    const clear = () => {
-      setText('')
-      attached.setImages([])
-      if (quoting) setQuotes(id, [])
-      saveComposerDraft(id, EMPTY_DRAFT)
-    }
+    const draft = composerDraft(id)
     try {
-      if ((queueable && !steer) || !deliveryRefsSupported) {
-        const ready = await surface.prepareSend(stopped)
+      let prepareSend = surface.prepareSend
+      let latestState = state
+      let entries = commandEntries
+      const stoppedForSend = !useCore.getState().conversations[id]?.sessionId
+      const maybeCommand = quotes.length > 0 && !startsWithReference && commandOf(message) !== null
+      const refreshCommands = stoppedForSend && maybeCommand
+      // Resuming can change which slash commands the agent offers before it accepts a message.
+      if (refreshCommands) {
+        if (!await prepareSend(true)) return
+        prepareSend = async () => true
+      }
+      if (maybeCommand) {
+        latestState = useChat.getState()[id]?.items.findLast((item) => item.kind === 'state') ?? (refreshCommands ? null : state)
+        entries = agentEntries(latestState?.commands ?? builtInCommands ?? [], builtInCommands)
+      }
+      const quoting = shouldQuote(message, startsWithReference, entries)
+      const composed = quoting ? composeMessage(quotes, message) : message.trim()
+      const clear = () => {
+        if (refreshCommands && composerDraft(id) !== draft) return
+        setText('')
+        attached.setImages([])
+        if (quoting) setQuotes(id, [])
+        saveComposerDraft(id, quoting ? EMPTY_DRAFT : { ...EMPTY_DRAFT, quotes: readQuotes(id) })
+      }
+      if (!deliveryRefsSupported && !interrupting) {
+        const ready = await prepareSend(stoppedForSend)
         const sent = ready && await perform((rpc) => rpc.call('conversations.send', {
           id, text: composed,
-          ...(queueable ? steer ? { steer: true } : { queue: true } : {}),
+          ...(steer ? { steer: true } : queueable || stopped ? { queue: true } : {}),
           ...(rpc.features.includes('chat-references') ? { references: messageReferences(writtenMessage, composed) } : {}),
           ...(images.length ? { images: images.map((image) => image.id) } : {})
         }))
         if (sent) clear()
       } else {
         const ref = crypto.randomUUID()
-        beginRelay(ref, mentionMenu.inputProps.input.current?.contentDOM ?? null)
+        onSendNow()
         keepChatDelivery(id, {
           ref, text: composed, images, references: messageReferences(writtenMessage, composed),
-          stageId: state?.stageId ?? 'pending', at: Date.now(), ...(steer ? { steer: true } : {})
+          stageId: latestState?.stageId ?? 'pending', at: Date.now(), ...(steer ? { steer: true } : {})
         })
         clear()
-        await sendChatDelivery(id, ref, surface.prepareSend)
+        // Sent however the stop went: to the turn's end, or after it, still running, in the queue.
+        if (interrupting) await perform((rpc) => rpc.call('conversations.interrupt', { id, settle: true }))
+        await sendChatDelivery(id, ref, prepareSend)
       }
     } finally {
       submitting.current = false
@@ -411,10 +568,10 @@ export function ChatComposer({ conversation, state, compact = false }: { convers
   // alone, unless the agent cannot take it now, when it waits in the input instead.
   const runPinned = async (command: SavedChatCommand) => {
     const prompt = expandPrompt(command.prompt, '')
-    if (!takesArguments(command) && canTake) {
+    if (!editing && !takesArguments(command) && canTake) {
       setBusy(true)
       const ready = await surface.prepareSend(stopped)
-      const sent = ready && await perform((rpc) => rpc.call('conversations.send', { id, text: prompt, ...(queueable ? { queue: true } : {}) }))
+      const sent = ready && await perform((rpc) => rpc.call('conversations.send', { id, text: prompt, ...(queueable || stopped ? { queue: true } : {}) }))
       setBusy(false)
       if (sent) return
     }
@@ -428,15 +585,15 @@ export function ChatComposer({ conversation, state, compact = false }: { convers
       view.dispatch({ selection: { anchor: Math.min(opening.length, view.state.doc.length) } })
     })
   }
-  useComposerCommandRuns(id, (command) => void runPinned(command))
+  useComposerCommandRuns(hidden ? null : id, (command) => void runPinned(command))
   // The view moves to the new conversation as it opens, so the input is cleared in storage too.
   const sendNew = async () => {
-    const expanded = commandMenu.expand(written)
+    const expanded = leadingReference ? null : commandMenu.expand(written)
     if (expanded !== null) {
       setText(expanded)
       return
     }
-    const quoting = quotes.length > 0 && !written.trim().startsWith('/')
+    const quoting = shouldQuote(written, leadingReference)
     const composed = quoting ? composeMessage(quotes, written) : written.trim()
     if (!canSendNew || (composed === '' && attached.images.length === 0)) return
     setBusy(true)
@@ -446,11 +603,11 @@ export function ChatComposer({ conversation, state, compact = false }: { convers
     setText('')
     attached.setImages([])
     if (quoting) setQuotes(id, [])
-    saveComposerDraft(id, EMPTY_DRAFT)
+    saveComposerDraft(id, quoting ? EMPTY_DRAFT : { ...EMPTY_DRAFT, quotes: readQuotes(id) })
   }
   // The note and images go together in the new agent's first message.
   const handOff = async () => {
-    if (busy || starting || submitting.current || handoff.blocker || attached.uploading > 0 || files.pasting > 0) return
+    if (busy || starting || switchingPermission || submitting.current || handoff.blocker || attached.uploading > 0 || files.pasting > 0) return
     const quoting = quotes.length > 0
     submitting.current = true
     setBusy(true)
@@ -476,17 +633,16 @@ export function ChatComposer({ conversation, state, compact = false }: { convers
   const cancelQueued = (ref: string) => perform((rpc) => rpc.call('conversations.cancelQueued', { id, ...(ref ? { ref } : {}) }))
   const releaseQueued = (ref: string) => void perform((rpc) => rpc.call('conversations.sendQueued', { id, ...(ref ? { ref } : {}) }))
   const sendQueuedNow = (ref: string) => void perform((rpc) => rpc.call('conversations.sendQueued', { id, ...(ref ? { ref } : {}), now: true }))
+  // Stops the turn, then sends the waiting message as the next, once an agent stopped with the
+  // turn has started again.
+  const interruptThenSendQueued = async (ref: string) => {
+    await perform((rpc) => rpc.call('conversations.interrupt', { id, settle: true }))
+    if (!useCore.getState().conversations[id]?.sessionId && !await surface.prepareSend(true)) return
+    sendQueuedNow(ref)
+  }
   const editQueued = async (entry: ChatQueued) => {
-    if (await cancelQueued(entry.ref)) {
-      const parsed = parseQuotes(entry.text)
-      if (parsed.quotes.length) setQuotes(id, [...parsed.quotes, ...quotes])
-      const restored = readMentionedText(parsed.body, chatReferencesIn(entry.text, parsed.body, entry.references))
-      setValue((current) => {
-        const prefix = restored.text + (restored.text && current.text ? '\n\n' : '')
-        return { text: prefix + current.text, mentions: [...restored.mentions, ...current.mentions.map((mention) => ({ ...mention, start: mention.start + prefix.length, end: mention.end + prefix.length }))] }
-      })
-      attached.setImages((current) => mergeImages(entry.images, current))
-    }
+    if (editing || !queueEditRpc) return
+    if (await beginQueuedEdit(id, entry)) mentionMenu.inputProps.input.current?.focus()
   }
   const interrupt = () => void perform((rpc) => rpc.call('conversations.interrupt', { id }))
   const sendRow: Record<SendWay, Omit<SendRow, 'way'>> = {
@@ -494,50 +650,70 @@ export function ChatComposer({ conversation, state, compact = false }: { convers
     interrupt: { label: t(opening ? 'ChatComposer.cancelStartup' : 'ChatComposer.interrupt'), disabled: false, run: interrupt },
     queue: { label: t('ChatComposer.sendAfterTheTurn'), disabled: !canSend, run: () => void send() },
     steer: { label: t('ChatComposer.insertNow'), disabled: !canSteer, run: () => void send(true) },
+    interruptSend: { label: t('ChatComposer.interruptAndSend'), disabled: !canInterruptSend, run: () => void send(false, written, true) },
     newConversation: { label: t('ChatComposer.sendToNewConversation'), disabled: !canSendNew, run: () => void sendNew() }
   }
-  const sendRows = sendWays({ working: interruptible, queueable, steerable, reusable }).map((way) => ({ way, ...sendRow[way] }))
+  const ways: SendWay[] = editing ? ['send'] : sendWays({ working: interruptible, queueable, steerable, reusable, interruptSendable })
+  const sendRows = ways.map((way) => ({ way, ...sendRow[way] }))
+  const cancelEdit = () => {
+    if (messageEditOf(id)?.submitting) return
+    endMessageEdit(id)
+    focusChatInput(id)
+  }
   return (
     <>
-    {queue.length > 0 && (
+    {editing && <EditingBanner conversationId={id} editing={editing} onCancel={cancelEdit} />}
+    {!hidden && queue.length > 0 && (
       <QueuedList
         queue={queue}
         held={queue.some((entry) => entry.held)}
-        steerable={steerable && working}
-        onEdit={(entry) => void editQueued(entry)}
+        now={!working ? null : steerable ? 'steer' : interruptSendable && queueable ? 'interrupt' : null}
+        onEdit={queueEditRpc ? (entry) => void editQueued(entry) : undefined}
         onRelease={releaseQueued}
-        onNow={sendQueuedNow}
+        onMove={queueOrderSupported ? (ref, direction) => { void perform((rpc) => rpc.call('conversations.moveQueued', { id, ref, direction })) } : undefined}
+        onNow={(ref) => void (steerable ? sendQueuedNow(ref) : interruptThenSendQueued(ref))}
         onCancel={(ref) => void cancelQueued(ref)}
       />
     )}
     <div
       className="chat-input-card"
-      data-working={working || starting || undefined}
+      hidden={hidden}
+      inert={hidden}
+      data-working={working || starting || switchingPermission || undefined}
       data-awaiting={turn === 'awaiting' || undefined}
       onDragOver={files.onDragOver}
       onDropCapture={files.onDropCapture}
     >
-      {commandMenu.menu}
-      {mentionMenu.menu}
-      {quotes.length > 0 && <QuoteCards conversationId={id} quotes={quotes} onDone={() => mentionMenu.inputProps.input.current?.focus()} />}
-      {imagesSupported && <ChatImageStrip images={attached.images} uploading={attached.uploading} onRemove={attached.remove} />}
+      {!hidden && queuedEdits.map((entry) => (
+        <button key={entry.ref} type="button" className="button ghost chat-queued-recover" disabled={!queueEditRpc || Boolean(editing)} onClick={() => {
+          void recoverQueuedEdit(id, entry.ref).then((restored) => { if (restored) mentionMenu.inputProps.input.current?.focus() })
+        }}>{t('ChatDelivery.recoverQueuedEdit', { message: queuedText(entry.text) })}</button>
+      ))}
+      {!hidden && commandMenu.menu}
+      {!hidden && mentionMenu.menu}
+      {!hidden && quotes.length > 0 && <QuoteCards
+        quotes={quotes} onNote={input.onQuoteNote} onRemove={input.onRemoveQuote}
+        onDone={() => mentionMenu.inputProps.input.current?.focus()}
+      />}
+      {!hidden && imagesSupported && <ChatImageStrip images={attached.images} uploading={attached.uploading} onRemove={attached.remove} />}
       <MentionField
         value={value}
         aria-label={t('ChatComposer.messageToAgent')}
         {...commandMenu.inputProps}
         {...mentionMenu.inputProps}
-        readOnly={starting}
-        autoFocus={compact}
+        readOnly={inputReadOnly}
+        autoFocus={!hidden && (compact || Boolean(editing))}
         placeholder={compact ? t('ChatComposer.askHelper') :
           handingOff ? t('ChatComposer.handOffToAddInstructionsOrPressEnter', { value1: agentLabel(handingOff), send: sendHint })
-          : surface.sendBlocker ?? initialHint ?? suggestion ?? (idle || stopped ? t('ChatComposer.messageAgentEnterToSendShiftEnterFor', { send: sendHint, value1: commandEntries.length > 0 ? t('ChatComposer.forCommands') : '', value2: mentionsSupported ? t('ChatComposer.toReferenceFiles') : '' })
-            : workingPlaceholder({ awaiting: turn === 'awaiting', queueable, steerable }, { send: currentShortcutLabel('send-message', shortcuts), steer: steerKey, interrupt: currentShortcutLabel('interrupt-turn', shortcuts) }))
+          : surface.sendBlocker ?? initialHint ?? (switchingPermission ? t('ChatComposer.switchingPermission') : null) ?? suggestion ?? (memberEditing && delegationChat ? t('ChatComposer.memberEditing') : null) ?? (idle || stopped ? t('ChatComposer.messageAgentEnterToSendShiftEnterFor', { send: sendHint, value1: commandEntries.length > 0 ? t('ChatComposer.forCommands') : '', value2: mentionsSupported ? t('ChatComposer.toReferenceFiles') : '' })
+            : workingPlaceholder({ awaiting: turn === 'awaiting', queueable, steerable, interruptSendable }, { send: currentShortcutLabel('send-message', shortcuts), steer: steerKey, interrupt: currentShortcutLabel('interrupt-turn', shortcuts) }))
         }
         setValue={(next) => {
           if (suggestion && next.text) setDismissed(suggestion)
           setValue(next)
         }}
         onPasteCapture={(event) => {
+          commandMenu.onPaste(event.clipboardData.getData('text/plain'))
           if (imagesSupported) attached.handlers.onPaste(event)
           files.onPasteCapture(event)
         }}
@@ -554,7 +730,7 @@ export function ChatComposer({ conversation, state, compact = false }: { convers
             void sendNew()
           } else if (steersMessage(event)) {
             event.preventDefault()
-            void send(true)
+            void (canInterruptSend ? send(false, written, true) : send(true))
           } else if (sendsMessage(event)) {
             event.preventDefault()
             void send()
@@ -565,23 +741,24 @@ export function ChatComposer({ conversation, state, compact = false }: { convers
         }}
       />
       {/* Under the input, inside its box: what goes with the message, how the agent runs, and send. */}
-      <div className="chat-options">
-        {(imagesSupported || files.picksFiles) && <ChatAddMenu disabled={starting} onAdd={attached.add} onFiles={files.picksFiles ? files.addPicked : undefined} />}
-        {!compact && handoff.targets.length > 0 && <HandoffAgentPicker conversationId={id} handoff={handoff} disabled={busy || starting} />}
-        {!compact && !handoff.target && <RouteBadge conversation={conversation} locked />}
+      {!hidden && <div className="chat-options">
+        {(imagesSupported || files.picksFiles) && <ChatAddMenu disabled={inputReadOnly} onAdd={attached.add} onFiles={files.picksFiles ? files.addPicked : undefined} />}
+        {!editing && !compact && handoff.targets.length > 0 && <HandoffAgentPicker conversationId={id} handoff={handoff} disabled={busy || starting || switchingPermission} />}
+        {!compact && !handoff.target && !(optionsBar && providerSwitchable) && <RouteBadge conversation={conversation} locked={Boolean(conversation.profile || conversation.helperOf || conversation.squadRunId || conversation.discussionId)} />}
         {handingOff ? (
           <>
             <HandoffModePicker conversationId={id} handoff={handoff} />
+            <HandoffProviderPicker conversationId={id} agent={handingOff} />
             <span className="chat-dock-spacer" />
             <HandoffModelPicker conversationId={id} agent={handingOff} />
           </>
-        ) : optionsSupported && state ? <ChatOptionsBar compact={compact} conversation={conversation} state={state} /> : compact ? <HelperStartOptions conversation={conversation} /> : null}
+        ) : optionsBar ? <ChatOptionsBar compact={compact} conversation={conversation} state={state} /> : compact ? <HelperStartOptions conversation={conversation} /> : null}
         {suggestion && suggestionKey && (
           <span className="chat-suggestion-hint" aria-hidden="true">{tr('ChatComposer.useSuggestion', { value1: <kbd>{suggestionKey}</kbd> })}</span>
         )}
         {/* A routine's chat is out of the list and its follow-ups light nothing: a run scheduled
             here would finish unseen. Running again belongs to the routine's own schedule. */}
-        {!handingOff && schedulesSupported && agentDescriptor(conversation.agent).capabilities.unattended && !conversation.routineId && !conversation.helperOf && (
+        {!editing && !handingOff && schedulesSupported && agentDescriptor(conversation.agent).capabilities.unattended && !conversation.routineId && !conversation.helperOf && (
           <ScheduleSendButton
             conversationId={id}
             text={written}
@@ -603,6 +780,9 @@ export function ChatComposer({ conversation, state, compact = false }: { convers
         {canSteer && (
           <button type="button" className="button ghost chat-steer-button" data-tooltip-side="top-end" data-tooltip={t('ChatComposer.sendToAgentNow', { keys: steerKey ? `（${steerKey}）` : '' })} onClick={() => void send(true)}>{t('ChatComposer.insertNow')}</button>
         )}
+        {canInterruptSend && (
+          <button type="button" className="button ghost chat-steer-button" data-tooltip-side="top-end" data-tooltip={t('ChatComposer.interruptAndSendTooltip', { value1: agentLabel(conversation.agent), keys: steerKey ? `（${steerKey}）` : '' })} onClick={() => void send(false, written, true)}>{t('ChatComposer.interruptAndSend')}</button>
+        )}
         {handingOff && !opening ? (
           <button
             type="button"
@@ -611,12 +791,12 @@ export function ChatComposer({ conversation, state, compact = false }: { convers
             data-tooltip-side="top-end"
             aria-disabled={handoff.blocker !== null}
             data-tooltip={handoff.blocker ? t('ChatComposer.cannotHandOffYet', { value1: handoff.blocker }) : t('ChatComposer.handOffToEnter', { value1: handoff.stopsRunning ? t('ChatComposer.stop', { value1: agentLabel(handoff.from) }) : '', value2: agentLabel(handingOff), keys: sendKey ? ` · ${sendKey}` : '' })}
-            disabled={busy || starting || attached.uploading > 0 || files.pasting > 0}
+            disabled={busy || starting || switchingPermission || attached.uploading > 0 || files.pasting > 0}
             onClick={() => void handOff()}
           >{t('ChatComposer.handOff')}</button>
         ) : (
-          <SendCard rows={sendRows} note={initialHint ?? (preparing ? t(preparing.error === null ? 'InvestigationPreparing.waitForTheIssue' : 'InvestigationPreparing.retryFirst') : starting ? t('ChatComposer.starting', { value1: agentLabel(conversation.agent) }) : null)}>
-            {interruptible ? (
+          <SendCard rows={sendRows} note={initialHint ?? (switchingPermission ? t('ChatComposer.switchingPermission') : preparing ? t(preparing.error === null ? 'InvestigationPreparing.waitForTheIssue' : 'InvestigationPreparing.retryFirst') : starting ? t('ChatComposer.starting', { value1: agentLabel(conversation.agent) }) : null)}>
+            {interruptible && !editing ? (
               <button type="button" className="chat-input-button" data-stop aria-label={opening ? t('ChatComposer.cancelStartup') : interruptLabel} onClick={interrupt}>
                 <StopIcon />
               </button>
@@ -627,7 +807,7 @@ export function ChatComposer({ conversation, state, compact = false }: { convers
             )}
           </SendCard>
         )}
-      </div>
+      </div>}
     </div>
     </>
   )

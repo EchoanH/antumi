@@ -303,6 +303,32 @@ describe('ClaudeStream state', () => {
     }
   })
 
+  it.each([
+    { model: '<synthetic>', usage: { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 } },
+    { model: 'claude-test', usage: { input_tokens: 0, output_tokens: 0 } },
+    { model: 'claude-test', usage: {} },
+    { model: 'claude-test', usage: { output_tokens: 2 } }
+  ])('keeps the last context when an assistant message has no input count: %j', ({ model, usage }) => {
+    const driver = replay([
+      { dir: 'out', at: 1, ref: 'ref-1', frame: { type: 'user', message: { role: 'user', content: 'hello' } } },
+      { dir: 'in', at: 2, frame: { type: 'system', subtype: 'init', model: 'claude-test' } },
+      { dir: 'in', at: 3, frame: { type: 'assistant', message: { id: 'real', model: 'claude-test', content: [{ type: 'text', text: 'hello' }], usage: { input_tokens: 10, cache_read_input_tokens: 17_990, output_tokens: 8 } } } }
+    ])
+    const context = stateOf(driver)?.context
+    expect(context?.used).toBe(18_000)
+    driver.apply({ dir: 'in', at: 4, frame: { type: 'assistant', message: { id: 'extra', model, content: [{ type: 'text', text: 'notification' }], usage } } })
+    expect(stateOf(driver)?.context).toEqual(context)
+    expect(stateOf(driver)?.turnUsage).toEqual({ input: 18_000, output: 8 + (usage.output_tokens ?? 0) })
+    driver.apply({ dir: 'in', at: 5, frame: { type: 'result', subtype: 'success', usage: { input_tokens: 18_000, output_tokens: 10 }, modelUsage: { 'claude-test': { contextWindow: 200_000 } } } })
+    expect(stateOf(driver)?.context).toEqual({ used: 18_000, window: 200_000 })
+    expect(ofKind(driver.items.list(), 'turn')[0]?.metering?.models[0]?.requestInputs).toEqual([18_000])
+  })
+
+  it('leaves context unknown until an assistant reports a positive input count', () => {
+    const driver = replay([{ dir: 'in', at: 1, frame: { type: 'assistant', message: { id: 'synthetic', model: '<synthetic>', content: [], usage: { input_tokens: 0, output_tokens: 0 } } } }])
+    expect(stateOf(driver)?.context).toBeNull()
+  })
+
   it('empties the context ring to what a compaction left', () => {
     const boundary = (metadata: object) => ({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual', pre_tokens: 180_000, ...metadata } })
     const compacted = (metadata: object): ChatRecord => ({ dir: 'in', at: 9e12, frame: boundary(metadata) })
@@ -311,6 +337,7 @@ describe('ClaudeStream state', () => {
     expect(driver.logged(boundary({ post_tokens: 9_881 }))).toEqual({ type: 'system', subtype: 'compact_boundary', compact_metadata: { post_tokens: 9_881 } })
     // An older CLI names only what there was.
     expect(stateOf(replay([...records, compacted({})]))?.context).toBeNull()
+    expect(stateOf(replay([...records, compacted({ post_tokens: 0 })]))?.context?.used).toBe(0)
   })
 
   it('follows the permission mode as the CLI reports it change', () => {
@@ -352,11 +379,41 @@ describe('ClaudeStream state', () => {
     expect(stateOf(replay(before, { ...OPTIONS, preferred: { model: 'sonnet' } }))?.model).toBe('sonnet')
   })
 
-  it('names a listed model run with a 1M context by the alias that keeps it, offered beside the model', () => {
+  it.each(['claude-test[1M]', 'claude-test[1m]'])('resolves an uppercase 1M report to the provider row %s', (id) => {
+    const driver = replay([
+      { dir: 'in', at: 1, frame: { type: 'system', subtype: 'init', model: 'claude-test[1M]' } },
+      { dir: 'in', at: 2, frame: { type: 'assistant', message: { id: 'reply', model: 'claude-test', content: [], usage: { input_tokens: 42 } } } }
+    ], { ...OPTIONS, providerModels: [{ id, label: 'Claude Test', description: null, efforts: [], isDefault: true }] })
+    expect(stateOf(driver)).toMatchObject({
+      model: id,
+      billingModel: 'claude-test',
+      context: { used: 42, window: 1_000_000 },
+      models: [{ id, label: 'Claude Test', isDefault: true }]
+    })
+  })
+
+  it('keeps the provider 1M default distinct from the bare model', () => {
+    const providerModels = [
+      { id: 'm', label: 'Model', description: null, efforts: [], isDefault: false },
+      { id: 'm[1m]', label: 'Model (1M)', description: null, efforts: [], isDefault: true }
+    ]
+    const driver = replay([
+      { dir: 'out', at: 1, frame: { type: 'control_request', request_id: 'antumi-init', request: { subtype: 'initialize' } } }
+    ], { ...OPTIONS, providerModels })
+    expect(stateOf(driver)).toMatchObject({ model: 'm[1m]', models: providerModels })
+    driver.apply({ dir: 'in', at: 2, frame: { type: 'system', subtype: 'init', model: 'm' } })
+    expect(stateOf(driver)).toMatchObject({ model: 'm[1m]', billingModel: 'm', models: providerModels })
+    driver.apply({ dir: 'out', at: 3, frame: { type: 'control_request', request_id: 'antumi-option-1', request: { subtype: 'set_model', model: 'm' } } })
+    driver.apply({ dir: 'in', at: 4, frame: { type: 'control_response', response: { subtype: 'success', request_id: 'antumi-option-1' } } })
+    driver.apply({ dir: 'in', at: 5, frame: { type: 'system', subtype: 'init', model: 'm' } })
+    expect(stateOf(driver)).toMatchObject({ model: 'm', billingModel: 'm', models: providerModels })
+  })
+
+  it.each(['[1m]', '[1M]'])('names a listed model run with %s by the alias that keeps its 1M context', (suffix) => {
     const init = records.findIndex((record) => record.dir === 'in' && JSON.stringify(record.frame).includes('"subtype":"init"'))
     const listed = stateOf(replay(records.slice(0, init)))?.models.find((model) => model.id === 'opus')
     const reported = replay(records.slice(0, init + 1).map((record, index): ChatRecord => index === init && record.dir === 'in' && typeof record.frame === 'object' && record.frame
-      ? { ...record, frame: { ...record.frame, model: 'claude-opus-5-5[1m]' } } : record))
+      ? { ...record, frame: { ...record.frame, model: `claude-opus-5-5${suffix}` } } : record))
     const state = stateOf(reported)
     expect(state).toMatchObject({ model: 'opus[1m]', billingModel: 'claude-opus-5-5' })
     const ids = state?.models.map((model) => model.id) ?? []
@@ -577,7 +634,9 @@ describe('ClaudeStream commands', () => {
   it('takes one message at a time and waits on approvals', () => {
     const driver = started()
     const frame = driver.send('clean up').wire
-    expect(frame).toEqual({ type: 'user', message: { role: 'user', content: 'clean up' } })
+    // Each with an id of its own, which names Claude's checkpoint of the files.
+    expect(frame).toEqual({ type: 'user', message: { role: 'user', content: 'clean up' }, uuid: expect.stringMatching(/^[0-9a-f-]{36}$/) })
+    expect(driver.send('clean up').wire).not.toMatchObject({ uuid: Reflect.get(Object(frame), 'uuid') })
     driver.apply({ dir: 'out', at, frame, ref: 'ref-1' })
     expect(driver.activity()).toBe('running')
     expect(() => driver.send('again').wire).toThrow(expect.objectContaining({ reason: 'chat-busy' }))
@@ -748,8 +807,8 @@ describe('ClaudeStream commands', () => {
     expect(wire).toEqual({ type: 'user', message: { role: 'user', content: [
       { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AQID' } },
       { type: 'text', text: 'what is this' }
-    ] } })
-    expect(logged).toEqual({ type: 'user', message: { role: 'user', content: 'what is this' } })
+    ] }, uuid: expect.any(String) })
+    expect(logged).toEqual({ type: 'user', message: { role: 'user', content: 'what is this' }, uuid: Reflect.get(Object(wire), 'uuid') })
     expect(driver.send('', [image]).wire).toMatchObject({ message: { content: [{ type: 'image' }] } })
     const big = { ...image, read: () => new Uint8Array(5 * 1024 * 1024 + 1) }
     expect(() => driver.send('x', [big])).toThrow(expect.objectContaining({ reason: 'chat-image-too-large' }))

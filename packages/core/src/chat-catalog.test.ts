@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { probeChatCatalog } from './chat-catalog'
+import { probeChatCatalog, probeChatCommands } from './chat-catalog'
 import { createDriver } from './chat-host'
 import { AcpDriver } from './agents/acp/acp-driver'
 import { antigravityDialect } from './agents/antigravity/antigravity-dialect'
@@ -89,5 +89,48 @@ describe('probeChatCatalog', () => {
   it('gives nothing for a CLI that is not there or quits', async () => {
     expect(await probeChatCatalog(driver('claude'), { command: path.join(root, 'missing'), args: [] }, root)).toBeNull()
     expect(await probeChatCatalog(driver('claude'), { command: process.execPath, args: ['-e', 'process.exit(1)'] }, root)).toBeNull()
+  })
+
+  it('reads commands without needing models or sending Claude a prompt', async () => {
+    const cli = `require('readline').createInterface({ input: process.stdin }).on('line', line => {
+      const frame = JSON.parse(line)
+      if (frame.type !== 'control_request') process.exit(1)
+      const response = frame.request.subtype === 'initialize' ? { commands: [{ name: 'review', description: 'Review code' }] } : { effective: {} }
+      console.log(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response } }))
+    })`
+    expect(await probeChatCommands(driver('claude'), { command: process.execPath, args: ['-e', cli] }, root)).toEqual([
+      { name: 'review', description: 'Review code', argumentHint: null }
+    ])
+  })
+
+  it('reads enabled Codex skills in the chosen folder without opening a thread or turn', async () => {
+    const log = path.join(root, 'commands-methods')
+    const cli = FAKE_CODEX.replace("if (frame.method === 'initialize')", `if (frame.method === 'skills/list') setTimeout(() => reply({ data: [{ skills: [
+      { name: 'local-review', description: 'Review here', path: process.cwd() + '/SKILL.md', enabled: true },
+      { name: 'disabled', description: '', path: '/disabled/SKILL.md', enabled: false }
+    ] }] }), 250)\n  if (frame.method === 'initialize')`)
+    const discovered = driver('codex')
+    const commands = await probeChatCommands(discovered, { command: process.execPath, args: ['-e', cli, log] }, root)
+    expect(commands?.map(({ name, kind }) => [name, kind])).toEqual([['compact', undefined], ['review', undefined], ['local-review', 'skill']])
+    expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['initialize', 'initialized', 'model/list', 'config/read', 'skills/list'])
+    expect(discovered.items.list().some((item) => item.kind === 'user')).toBe(false)
+  })
+
+  it('waits for ACP commands announced after its session response', async () => {
+    const log = path.join(root, 'acp-commands')
+    const cli = FAKE_ANTIGRAVITY.replace("if (frame.method === 'session/new') reply({ sessionId: 'probe', ...config('flash') })", `if (frame.method === 'session/new') {
+      reply({ sessionId: 'probe', ...config('flash') })
+      setTimeout(() => console.log(JSON.stringify({ method: 'session/update', params: { sessionId: 'probe', update: { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'review', description: 'Review code', kind: 'skill' }] } } })), 50)
+    }`)
+    const driver = new AcpDriver(antigravityDialect, 'commands', { cwd: root, extraDirs: [], resume: null })
+    expect(await probeChatCommands(driver, { command: process.execPath, args: ['-e', cli, log] }, root)).toEqual([
+      { name: 'review', description: 'Review code', argumentHint: null, kind: 'skill' }
+    ])
+    expect(readFileSync(log, 'utf8')).not.toContain('session/prompt')
+  })
+
+  it('returns null for missing or unresponsive command providers', async () => {
+    expect(await probeChatCommands(driver('claude'), { command: path.join(root, 'missing'), args: [] }, root)).toBeNull()
+    expect(await probeChatCommands(driver('claude'), { command: process.execPath, args: ['-e', 'process.stdin.resume()'] }, root, 100)).toBeNull()
   })
 })

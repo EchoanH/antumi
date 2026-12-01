@@ -20,6 +20,7 @@ export const kimi: AgentDescriptor = {
   label: 'Kimi Code',
   cli: 'kimi',
   setup: 'account',
+  proxyPolicy: 'noProxy',
   modes: {
     ask: { label: 'Default', description: '按 Kimi Code 的手动审批规则执行' },
     plan: { label: 'Plan', description: '探索代码、制定计划，确认后再修改' },
@@ -31,7 +32,7 @@ export const kimi: AgentDescriptor = {
   discussionMode: 'plan',
   readOnlyMode: 'plan',
   unattendedModes: ['auto'],
-  capabilities: { unattended: true, bypass: true, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: [], accounts: false },
+  capabilities: { readOnly: false, unattended: true, bypass: true, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: [], accounts: false },
   environment: {
     role: '聊天界面以 `kimi acp` 运行它，需要 Node.js 版 Kimi Code CLI。',
     install: 'npm install -g @moonshot-ai/kimi-code@latest（需要 Node.js 22.19 以上）',

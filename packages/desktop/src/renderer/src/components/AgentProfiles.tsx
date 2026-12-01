@@ -18,21 +18,22 @@ import { useChannels } from '../channels'
 import { channelPlatform, forChannels, allowsChannels } from '@antumi/protocol'
 import { usePreferences } from '../preferences'
 import { newAgentConversation, pinAgent } from '../pinned-agents'
-import { AgentProfileEditor } from './AgentProfileEditor'
+import { AgentProfileEditor, type ProfileEditorSection } from './AgentProfileEditor'
 import './agent-profiles.css'
 
-const useProfileEditor = create<{ editorKey: string; view: 'list' | 'editor'; templatesOpen: boolean; profile: AgentProfile | null; seed: AgentProfileFields | null; template: AgentProfileTemplate | null }>(() => ({ editorKey: crypto.randomUUID(), view: 'list', templatesOpen: false, profile: null, seed: null, template: null }))
-export function openAgentProfile(id: string): void {
+// section: the one the editor opens on, where something led here about it (an agent's memory).
+const useProfileEditor = create<{ editorKey: string; view: 'list' | 'editor'; templatesOpen: boolean; profile: AgentProfile | null; seed: AgentProfileFields | null; template: AgentProfileTemplate | null; section?: ProfileEditorSection }>(() => ({ editorKey: crypto.randomUUID(), view: 'list', templatesOpen: false, profile: null, seed: null, template: null }))
+export function openAgentProfile(id: string, section?: ProfileEditorSection): void {
   const profile = useCore.getState().agentProfiles[id]
   if (!profile) return
   selectSquad(null)
   useCore.setState({ agentProfilesTab: 'profiles' })
-  useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile, seed: null, template: null })
+  useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile, seed: null, template: null, section })
 }
 export function editAgentProfile(seed: AgentProfileFields): void {
   selectSquad(null)
   useCore.setState({ agentProfilesTab: 'profiles' })
-  useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile: null, seed, template: null })
+  useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile: null, seed, template: null, section: undefined })
 }
 export function AgentsView() {
   const supported = useCore((state) => state.rpc?.features.includes('agent-profiles') ?? false)
@@ -58,7 +59,7 @@ function ProfilesView() {
   const channels = useChannels()
   const [tab, setTab] = useState<'active' | 'archived'>('active')
   const tabsId = useId()
-  const { view, templatesOpen, profile, seed, template, editorKey } = useProfileEditor()
+  const { view, templatesOpen, profile, seed, template, editorKey, section } = useProfileEditor()
   const editing = view === 'editor'
   const all = Object.values(profiles).sort((a, b) => b.updatedAt - a.updatedAt)
   const archived = all.filter((item) => item.archivedAt !== null)
@@ -66,9 +67,9 @@ function ProfilesView() {
   const [busy, setBusy] = useState(false)
   const now = Date.now()
   const create = () => useProfileEditor.setState({ templatesOpen: true })
-  const blank = () => useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile: null, seed: null, template: null })
-  const pick = (template: AgentProfileTemplate) => useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile: null, seed: agentProfileTemplateSeed(template, installed), template })
-  const edit = (profile: AgentProfile) => useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile, seed: null, template: null })
+  const blank = () => useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile: null, seed: null, template: null, section: undefined })
+  const pick = (template: AgentProfileTemplate) => useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile: null, seed: agentProfileTemplateSeed(template, installed), template, section: undefined })
+  const edit = (profile: AgentProfile) => useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile, seed: null, template: null, section: undefined })
   const leave = () => useProfileEditor.setState({ view: 'list', templatesOpen: false })
   const archive = async (item: AgentProfile) => {
     setBusy(true)
@@ -79,7 +80,7 @@ function ProfilesView() {
   return <section className="worktrees-page agents-page agent-profiles-page" data-editing={editing || undefined} aria-label={t('AgentProfiles.roles')}>
     <AgentsPageHeader title={editing ? t(profile ? 'AgentProfiles.configure' : 'AgentProfiles.create') : t('AgentProfiles.roles')} description={editing ? null : t('AgentProfiles.roleDescription')} back={editing ? { label: t('AgentProfiles.back'), onClick: leave } : undefined}
       actions={view === 'list' && <button type="button" className="button primary" onClick={create}><PlusIcon />{t('AgentProfiles.create')}</button>} />
-    {editing ? <AgentProfileEditor key={editorKey} profile={profile} seed={seed} template={template} onSaved={(saved) => { const current = useProfileEditor.getState(); if (current.view !== 'editor' || current.editorKey !== editorKey) return; setTab('active'); useProfileEditor.setState({ profile: saved, seed: null, template: null }) }} /> : <section className="agent-profiles-section" aria-label={t('AgentProfiles.roles')}>
+    {editing ? <AgentProfileEditor key={editorKey} profile={profile} seed={seed} template={template} initialSection={section} onSaved={(saved) => { const current = useProfileEditor.getState(); if (current.view !== 'editor' || current.editorKey !== editorKey) return; setTab('active'); useProfileEditor.setState({ profile: saved, seed: null, template: null }) }} /> : <section className="agent-profiles-section" aria-label={t('AgentProfiles.roles')}>
       <div className="squads-tabs">
         <span id={tabsId} className="visually-hidden">{t('RoutinesSection.show')}</span>
         <Segmented labelId={tabsId} value={tab} options={[{ value: 'active', label: t('Squads.inUse', { value1: all.length - archived.length }) }, { value: 'archived', label: t('Squads.archived', { value1: archived.length }) }]} onChange={setTab} />

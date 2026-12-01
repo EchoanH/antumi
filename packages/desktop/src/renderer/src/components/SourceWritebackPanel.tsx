@@ -41,6 +41,7 @@ function guardNote(write: SourceWrite): string | null {
 // Writing back to the issue a task or an investigation came from: moving its status, posting a
 // comment (by default the summary its agent drafted), and what has been written so far.
 export function SourceWritebackPanel({ target }: { target: SourceUpdateTarget }) {
+  const taskInvestigationId = useCore((state) => target.kind === 'task' ? state.tasks[target.id]?.sourceInvestigationConversationId : null)
   const view = useSourceWriteback(target)
   const source = useCore((state) => (target.kind === 'task' ? state.tasks[target.id]?.source : state.conversations[target.id]?.source))
   const ids = useId()
@@ -78,9 +79,10 @@ export function SourceWritebackPanel({ target }: { target: SourceUpdateTarget })
     if (loaded) setPlan(loaded)
   })
   const report = view.report
+  const investigationId = target.kind === 'conversation' ? target.id : taskInvestigationId
 
   return <section className="source-writeback" aria-label={t('SourceWriteback.title', { source: source.name })}>
-    {target.kind === 'conversation' && <ConversationSourceFix id={target.id} />}
+    {investigationId && <ConversationSourceFix id={investigationId} showTaskLink={target.kind === 'conversation'} />}
     <header className="source-writeback-header">
       <span className="settings-field-label">{t('SourceWriteback.title', { source: source.name })}</span>
       {transitions && <span className="source-writeback-status">{t('SourceWriteback.current', { status: transitions.status })}</span>}

@@ -5,6 +5,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Task, type TaskStatus } from '@antumi/protocol'
 import { WorktreeService, type WorktreeTasks } from './worktree-service'
+import { WorktreeRoots } from './worktree-roots'
 
 describe('WorktreeService', () => {
   let dir: string
@@ -245,5 +246,32 @@ describe('WorktreeService', () => {
     expect(removed).toEqual(['call-m'])
     expect(existsSync(member)).toBe(false)
     expect(git(app, 'branch', '--list', 'antumi/m')).toContain('antumi/m')
+  })
+
+  it('lists, cleans and finds idle the worktrees of every root, leaving each root and a worktree of the user\'s own', async () => {
+    const before = worktree('d')
+    task('d', 'done', before)
+    const picked = path.join(dir, 'picked')
+    const unmounted = path.join(dir, 'unmounted')
+    let current = picked
+    const roots = new WorktreeRoots(root, { picked: () => current })
+    mkdirSync(picked)
+    // Remembered once laid out under, as the setting moves on.
+    await roots.forId(id('c'))
+    const after = path.join(picked, id('c').slice(0, 8), 'app')
+    git(app, 'worktree', 'add', '-q', '--no-track', '-b', 'antumi/c', after, 'origin/main')
+    const mine = path.join(picked, 'mine', 'app')
+    git(app, 'worktree', 'add', '-q', '-b', 'mine', mine, 'origin/main')
+    current = unmounted
+
+    const worktrees = new WorktreeService(roots, hooks, () => {})
+    expect((await worktrees.list()).map((each) => each.path).sort()).toEqual([before, after].sort())
+    expect(await worktrees.idle(Date.now() + 60_000)).toEqual([after])
+    expect((await worktrees.clean([after, before, mine])).map((result) => [result.path, result.removed, result.reason])).toEqual([
+      [after, true, null], [before, true, null], [mine, false, 'worktree-not-found']
+    ])
+    expect([path.dirname(after), path.dirname(before)].map(existsSync)).toEqual([false, false])
+    expect([picked, root, mine].map(existsSync)).toEqual([true, true, true])
+    expect(existsSync(unmounted)).toBe(false)
   })
 })

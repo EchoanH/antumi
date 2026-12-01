@@ -11,6 +11,28 @@ export const conversationCrashed = (conversation: Conversation) => conversation.
 
 export type ConversationAlert = 'crashed' | 'waiting' | 'finished' | 'finishedAsking'
 
+// How many conversations a phone's app icon counts: those waiting on the user, or holding a
+// question the agent asked in passing, as the phone's own list has them first. Helpers, archived
+// ones and those opened for a chat platform are on no phone's list.
+export function waitingCount(conversations: Iterable<Conversation>): number {
+  let count = 0
+  for (const conversation of conversations) {
+    if (isHelper(conversation) || conversation.archivedAt != null || conversation.channel) continue
+    if (conversationWaiting(conversation) || conversationAsking(conversation)) count += 1
+  }
+  return count
+}
+
+export function conversationFinished(before: Conversation, conversation: Conversation): boolean {
+  if (conversation.delegation?.open) return false
+  if (conversation.lastTurn !== undefined) {
+    const turn = conversation.lastTurn
+    return turn?.state === 'completed' && (turn.stageId !== before.lastTurn?.stageId || turn.id !== before.lastTurn?.id)
+  }
+  return (before.chat?.turn === 'running' || before.chat?.turn === 'awaiting') &&
+    !conversationWorking(conversation) && conversation.chat?.turn === 'idle'
+}
+
 // Judged on the turn, not the task, so a task's chat is told of once. A routine's conversation is
 // told of through its run, not here, and a conversation first seen now is not told of at all.
 // inSquad: whether a task belongs to a team, whose members are told of only when held up.
@@ -22,6 +44,6 @@ export function conversationAlert(before: Conversation | undefined, conversation
   if (conversation.taskId && inSquad(conversation.taskId) && !(conversationWaiting(conversation) || conversationAsking(conversation))) return null
   if (conversationCrashed(conversation) && !conversationCrashed(before)) return 'crashed'
   if (waitingNow) return 'waiting'
-  if (conversationWorking(before) && !conversationWorking(conversation)) return conversationAsking(conversation) ? 'finishedAsking' : 'finished'
+  if (conversationFinished(before, conversation)) return conversationAsking(conversation) ? 'finishedAsking' : 'finished'
   return null
 }

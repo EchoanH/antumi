@@ -52,6 +52,8 @@ describe('CodeArts through its bridge', () => {
   it('asks before a command its blacklist flags, as the command with the reason, and runs it once allowed', () => {
     const driver = replayed('codearts-approve.jsonl')
     expect(items(driver, 'approval')).toMatchObject([{ tool: 'commandExecution', resolution: 'allowed', detail: expect.stringContaining('删除目录') }])
+    // Its title names only the tool ("bash"), so the detail keeps the command being approved.
+    expect(items(driver, 'approval')[0]?.detail).toContain('rmdir /work/junk')
     const [approval] = items(driver, 'approval')
     const [tool] = items(driver, 'tool')
     expect(approval?.toolItemId).toBe(tool?.id)

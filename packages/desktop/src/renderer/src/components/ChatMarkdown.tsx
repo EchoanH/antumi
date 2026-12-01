@@ -5,7 +5,7 @@ import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 
 import rehypeHighlight from 'rehype-highlight'
 import { remarkPlugins } from '../markdown-syntax'
 import { remarkChatLinks } from '../markdown-links'
-import { perform, showError, useFindFileSupported } from '../core-store'
+import { perform, showError, useCore, useFindFileSupported } from '../core-store'
 import { canRevealFile, revealFile } from '../desktop-bridge'
 import { fileCandidates, fileReference, isAbsolutePath, isImagePath, linkTarget, previewUrl, type FileReference, type LinkTarget } from '../file-links'
 import { CopyButton } from './CopyButton'
@@ -33,8 +33,10 @@ function FileLink({ reference, code = true, children }: { reference: FileReferen
   const supported = useFilePreviewSupported()
   const candidates = fileCandidates(reference.path, roots)
   if ((!canRevealFile() && !(scope && supported)) || candidates.length === 0) return code ? <code>{children}</code> : <>{children}</>
+  // A reply from a former workspace must keep resolving relative paths there.
+  const target = scope && roots !== scope.roots && candidates.length === 1 ? { ...reference, path: candidates[0]! } : reference
   const reveal = async () => {
-    if (scope) return showChatFile(scope, reference)
+    if (scope) return showChatFile(scope, target)
     if (await revealFile(candidates)) return
     const found = searchable && roots.length > 0 && !isAbsolutePath(reference.path)
       ? await perform((rpc) => rpc.call('projects.findFile', { roots: [...roots], path: reference.path }))
@@ -47,7 +49,7 @@ function FileLink({ reference, code = true, children }: { reference: FileReferen
       type="button"
       className={code ? 'chat-file-link' : 'chat-link'}
       title={scope && supported ? t('ChatMarkdown.preview', { value1: reference.path, value2: reference.line ? `:${reference.line}` : '' }) : t('ChatMarkdown.showIn', { FILE_MANAGER: FILE_MANAGER(), value2: reference.path })}
-      data-file-path={reference.path}
+      data-file-path={target.path}
       data-file-line={reference.line ?? undefined}
       onClick={() => void reveal()}
     >
@@ -174,10 +176,14 @@ function LinkedImages({ node }: { node: HastElement | undefined }) {
 
 // react-markdown drops what it cannot tell is safe, a.ts:12 and file:// among it; a file is shown
 // by Antumi rather than followed, so its link is kept, as is a note's, which main opens in Obsidian.
-function urlTransform(url: string): string {
+function urlTransform(url: string, windowsPaths: boolean): string {
   if (conversationReferenceId(url)) return url
   const kind = linkTarget(url)?.kind
-  return kind === 'file' || kind === 'app' ? url : defaultUrlTransform(url)
+  if (kind === 'file') {
+    // Some replies put a bare drive path in a Markdown link with the leading slash of a file URL.
+    return windowsPaths ? url.replace(/^\/(?=[a-z](?::|%3a)[\\/])/i, '') : url
+  }
+  return kind === 'app' ? url : defaultUrlTransform(url)
 }
 
 function languageOf(code: HastElement | undefined): string | null {
@@ -239,13 +245,14 @@ function SettledDiagram({ source, code }: { source: string; code: ReactNode }) {
 export function ChatMarkdown({ text, highlight = true, runnable = false, visualization }: { text: string; highlight?: boolean; runnable?: boolean; visualization?: VisualizationScope }) {
   const theme = usePreferences((state) => state.markdownTheme)
   const packs = usePreferences((state) => state.markdownThemePacks)
+  const windowsPaths = useCore((state) => state.rpc?.home?.windows) ?? (globalThis.window?.antumi?.platform === 'win32')
   return (
     <MarkdownSurface theme={theme} packs={packs}>
       <ChatRunnable.Provider value={runnable}>
         <ChatSettled.Provider value={highlight}>
           {(visualization ? codexVisualizations(text, !highlight) : [{ kind: 'markdown' as const, text }]).map((part, index) => part.kind === 'visualization' && visualization
             ? <ChatVisualization key={`${index}:${part.reference.path}`} scope={visualization} reference={part.reference} />
-            : part.kind === 'markdown' ? <Markdown key={index} remarkPlugins={chatRemarkPlugins} rehypePlugins={highlight ? rehypePlugins : []} components={components} urlTransform={urlTransform}>{part.text}</Markdown> : null)}
+            : part.kind === 'markdown' ? <Markdown key={index} remarkPlugins={chatRemarkPlugins} rehypePlugins={highlight ? rehypePlugins : []} components={components} urlTransform={(url) => urlTransform(url, windowsPaths)}>{part.text}</Markdown> : null)}
         </ChatSettled.Provider>
       </ChatRunnable.Provider>
     </MarkdownSurface>

@@ -11,15 +11,17 @@
 .delegation-worktree[data-warn] { color: var(--warning); }
 .delegation-dialog .modal-footer { gap: 8px; justify-content: flex-end; }
 .delegation-history { margin-right: auto; font-size: 12px; }
-.delegation-panel { padding: 0 16px 24px; }
-.delegation-panel-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 16px 0 12px; font-size: 12px; }
-.delegation-panel-header strong { font-weight: 500; }
-.delegation-list { list-style: none; margin: 8px 0 0; padding: 0; }
-.delegation-item { min-width: 0; padding: 0 0 28px; }
-.delegation-item:last-child { padding-bottom: 0; }
+/* How much of an entry's limit is written, where a dialog's other way out would be. */
+.agent-call-memory-length { margin-right: auto; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.agent-call-memory-length[data-over] { color: var(--danger); }
+.delegation-team { margin-bottom: 16px; }
+.delegation-panel-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.delegation-panel-header h3 { margin: 0; font-size: inherit; font-weight: 500; }
+.delegation-list { display: grid; gap: 12px; list-style: none; margin: 12px 0 0; padding: 0; }
+.delegation-item { min-width: 0; }
 /* A card's 详情 marks its record without changing its alignment. */
-.delegation-item[data-focused] .delegation-record { margin: -8px 0; padding: 8px 0; border-radius: var(--radius); background: var(--fill); }
-.delegation-record { min-width: 0; font-size: 12px; }
+.delegation-item[data-focused] .delegation-record { border-radius: var(--radius); background: var(--fill); }
+.delegation-record { min-width: 0; padding: 8px 12px; font-size: 12px; }
 .delegation-record-head { display: flex; align-items: center; gap: 8px; }
 .delegation-record-head > svg, .delegation-record-head > .agent-avatar { width: 18px; height: 18px; flex-shrink: 0; }
 .delegation-record-head strong { min-width: 0; flex: 1; overflow-wrap: anywhere; font-weight: 500; }
@@ -58,3 +60,5 @@
 .delegation-delivery-result > header strong { font-weight: 500; color: var(--text); }
 .delegation-delivery-result > header .link-button { margin-left: auto; font-size: inherit; }
 @media (prefers-reduced-motion: reduce) { .delegation-instruction summary::before { transition: none; } .delegation-delivery-body { animation: none; } }
+/* As wide as its choices, not the dialog. */
+.delegation-field > .segmented { align-self: flex-start; }

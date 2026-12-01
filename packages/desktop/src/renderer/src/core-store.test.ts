@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Discussion, Task, createRpcClient, type Conversation, type RpcConnection } from '@antumi/protocol'
+import { AgentProfile, Discussion, Task, createRpcClient, type Conversation, type RpcConnection } from '@antumi/protocol'
 import { actionableItems } from './attention'
 import {
-  openAttentionItem, openConversationDraft, selectConversation, selectTask, openOverview, openGit, setGitLocation, setGitMaximized, toggleGitPanel, toggleFilesPanel, setFilesMaximized, toggleBrowserPanel, filesContext, setOverviewFilter, setOverviewScroll, setOverviewView, setRoutinesOpen,
+  conversationDraftKey, reusableAgentAccount, reusableAgentProfile, openAttentionItem, openConversationDraft, selectConversation, selectTask, openOverview, openGit, setGitLocation, setGitMaximized, toggleGitPanel, toggleFilesPanel, setFilesMaximized, toggleBrowserPanel, filesContext, setOverviewFilter, setOverviewScroll, setOverviewView, setRoutinesOpen,
   openPluginPage, leavePluginPage, receivePlugins, refreshAttentionSummaries, setInboxOpen, setTaskStarting, openChatWhileStarting, setSchedulesOpen, setSettingsOpen, setWorktreesOpen, useCore,
   clearInspectorFile, closeConversationDraft, installAgentCli, openConversationTarget, openDiscussionDraft, switchDraftMode, showConversationChanges, showInspectorFile, showTaskChanges, selectSquad, selectDiscussion
 } from './core-store'
@@ -19,6 +19,21 @@ const chat: Conversation = {
 }
 
 beforeEach(() => useCore.setState(useCore.getInitialState(), true))
+
+it('opens an investigation link in its repair task once ownership changes', () => {
+  const id = '00000000-0000-4000-8000-000000000001'
+  const repair = { ...task, sourceInvestigationConversationId: id, conversationId: null }
+  const investigation = { ...chat, id, taskId: null, autoInvestigationId: id }
+  useCore.setState({ tasks: { [task.id]: repair }, conversations: { [id]: investigation } })
+  selectConversation(id)
+  expect(useCore.getState()).toMatchObject({ section: 'conversations', selectedConversationId: id })
+  useCore.setState({
+    tasks: { [task.id]: { ...repair, conversationId: id } },
+    conversations: { [id]: { ...investigation, taskId: task.id } }
+  })
+  selectConversation(id)
+  expect(useCore.getState()).toMatchObject({ section: 'tasks', selectedId: task.id, view: 'chat' })
+})
 
 describe('Git panel', () => {
   afterEach(() => vi.unstubAllGlobals())
@@ -389,6 +404,63 @@ describe('attention snapshot retry', () => {
 })
 
 describe('new conversation page', () => {
+  const profile = AgentProfile.parse({ id: '11111111-1111-4111-8111-111111111111', name: 'Reviewer', agent: 'codex', archivedAt: null, createdAt: 1, updatedAt: 1 })
+  const from = { key: 'copied', title: 'Source', configuration: { agent: 'codex' as const, profileId: profile.id, projectPaths: ['/code/app'], model: 'gpt-6', effort: 'high', permissionMode: 'plan' } }
+
+  it('keeps a reusable profile from the configuration or explicit selection', () => {
+    const other = { ...profile, id: '22222222-2222-4222-8222-222222222222', audience: 'both' as const }
+    useCore.setState({ agentProfiles: { [profile.id]: profile, [other.id]: other } })
+    openConversationDraft(from.configuration.projectPaths, null, from)
+    expect(useCore.getState().draftProfileId).toBe(profile.id)
+    openConversationDraft(from.configuration.projectPaths, null, from, other.id)
+    expect(useCore.getState().draftProfileId).toBe(other.id)
+    openConversationDraft(undefined, null, null, profile.id)
+    expect(useCore.getState().draftProfileId).toBe(profile.id)
+  })
+
+  it.each(['missing', 'archived', 'channels', 'agent-changed'] as const)('drops a %s profile without discarding copied settings', (change) => {
+    const current = { ...profile,
+      ...(change === 'archived' ? { archivedAt: 2 } : {}),
+      ...(change === 'channels' ? { audience: 'channels' as const } : {}),
+      ...(change === 'agent-changed' ? { agent: 'claude' as const } : {})
+    }
+    useCore.setState({ agentProfiles: change === 'missing' ? {} : { [current.id]: current }, draftProfileId: profile.id })
+    openConversationDraft(from.configuration.projectPaths, null, from)
+    expect(useCore.getState()).toMatchObject({ draftProfileId: null, conversationDraftFrom: from, conversationDraftProjects: { paths: from.configuration.projectPaths } })
+    expect(reusableAgentProfile(useCore.getState().agentProfiles, profile.id, 'codex')).toBeNull()
+  })
+
+  it('clears a pinned profile when opening an ordinary, project or issue draft', () => {
+    useCore.setState({ agentProfiles: { [profile.id]: profile } })
+    for (const projects of [undefined, ['/code/app']]) {
+      openConversationDraft(undefined, null, null, profile.id)
+      openConversationDraft(projects)
+      expect(useCore.getState().draftProfileId).toBeNull()
+    }
+    openConversationDraft(undefined, null, from)
+    openConversationDraft(['/code/issue'], { provider: 'github', instance: 'default', key: '1', title: 'Bug', url: 'https://example.com/1', source: 'GitHub' })
+    expect(useCore.getState()).toMatchObject({ draftProfileId: null, conversationDraftFrom: null })
+  })
+
+  it('remounts for every reuse even with the same profile, and when leaving a pinned draft', () => {
+    const keys = [conversationDraftKey(profile.id, null), conversationDraftKey(profile.id, from), conversationDraftKey(profile.id, { ...from, key: 'another' })]
+    expect(new Set(keys).size).toBe(3)
+    expect(conversationDraftKey(null, null)).toBe('blank')
+    expect(conversationDraftKey(null, from)).toBe('copied:')
+    expect(conversationDraftKey(profile.id, from)).not.toBe(conversationDraftKey(null, from))
+  })
+
+  it('reuses accounts only for their own agent and never alongside a provider', () => {
+    const account = { id: 'work', agent: 'codex' as const, label: 'Work', email: null, plan: null, signedIn: true, createdAt: 1 }
+    const accounts = { accounts: [account], active: {}, autoSwitch: false }
+    expect(reusableAgentAccount(accounts, 'codex', 'work', null)).toBe('work')
+    expect(reusableAgentAccount(null, 'codex', 'work', null)).toBe('work')
+    expect(reusableAgentAccount(accounts, 'claude', 'work', null)).toBeNull()
+    expect(reusableAgentAccount(accounts, 'codex', 'removed', null)).toBeNull()
+    expect(reusableAgentAccount(accounts, 'codex', 'work', 'provider')).toBeNull()
+    expect(reusableAgentAccount(accounts, 'codex', null, null)).toBeNull()
+  })
+
   it('clears copied settings when opening an ordinary draft or an investigation', () => {
     const from = { key: 'copied', title: 'Source', configuration: { agent: 'codex' as const, projectPaths: ['/code/app'], model: 'gpt-6', effort: 'high', permissionMode: 'plan' } }
     openConversationDraft(from.configuration.projectPaths, null, from)
@@ -435,6 +507,23 @@ describe('opening a task\'s chat while it starts', () => {
 
   it('goes back to the details when the start fails', async () => {
     expect(await openChatWhileStarting('task', async () => null)).toBe(false)
+    expect(useCore.getState()).toMatchObject({ selectedId: 'task', view: 'detail', startingTasks: [] })
+  })
+
+  it('stays on the chat when a start fails for a task with an existing conversation, and returns to detail otherwise', async () => {
+    const existing = { ...task, id: 'planned', status: 'pending' as const, conversationId: 'conv-1' }
+    useCore.setState({ tasks: { [existing.id]: existing } })
+    expect(await openChatWhileStarting(existing.id, async () => null)).toBe(false)
+    expect(useCore.getState()).toMatchObject({ selectedId: existing.id, view: 'chat', startingTasks: [] })
+
+    const noChat = { ...task, id: 'running-no-chat', status: 'running' as const, conversationId: null }
+    useCore.setState({ tasks: { [noChat.id]: noChat } })
+    expect(await openChatWhileStarting(noChat.id, async () => null)).toBe(false)
+    expect(useCore.getState()).toMatchObject({ selectedId: noChat.id, view: 'detail', startingTasks: [] })
+  })
+
+  it('clears startingTasks and returns to details when the start callback throws for a task without a chat', async () => {
+    await expect(openChatWhileStarting('task', async () => { throw new Error('boom') })).rejects.toThrow('boom')
     expect(useCore.getState()).toMatchObject({ selectedId: 'task', view: 'detail', startingTasks: [] })
   })
 })

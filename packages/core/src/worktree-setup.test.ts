@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Terminal } from '@antumi/protocol'
 import type { TrustedSetup } from './project-config'
-import { copyListed, WorktreeSetup } from './worktree-setup'
+import { copyListed, runProjectCommand, WorktreeSetup } from './worktree-setup'
 
 describe('copyListed', () => {
   let dir: string
@@ -64,6 +64,73 @@ describe('WorktreeSetup', () => {
     }
   }
   const setup = (repoPath: string, config: TrustedSetup['config']): TrustedSetup => ({ repoPath, topLevel: repoPath, config, hash: 'h' })
+
+  it('kills a running setup terminal when its signal aborts while waiting for exit', async () => {
+    const terminals = fakeTerminals({})
+    let stop: () => void = () => {}
+    const exit = new Promise<null>((resolve) => { stop = () => resolve(null) })
+    const runner = {
+      ...terminals,
+      waitForExit: vi.fn((_id: string) => exit),
+      kill: vi.fn(async (id: string) => { await terminals.kill(id); stop() })
+    }
+    const abort = new AbortController()
+    const running = runProjectCommand(runner, 'conv', setup('/code/app', { setup: 'pnpm install' }), '/wt/app', 'setup', abort.signal)
+
+    await expect.poll(() => runner.waitForExit.mock.calls.length).toBe(1)
+    const terminalId = runner.waitForExit.mock.calls[0]?.[0]
+    expect(runner.kill).not.toHaveBeenCalled()
+    abort.abort()
+    expect(runner.kill).toHaveBeenCalledWith(terminalId)
+    await expect(running).resolves.toMatchObject({ terminalId, exitCode: null })
+  })
+
+
+  it('waits on a setup still running in the worktree instead of starting another', async () => {
+    const terminals = fakeTerminals({})
+    const live = { id: randomUUID(), sessionId: 's', cwd: '/wt/app', title: 'setup · app', createdAt: 0, conversationId: 'conv', command: 'pnpm install', exited: false, purpose: 'setup' as const }
+    const runner = {
+      ...terminals,
+      list: () => [live, { ...live, id: randomUUID(), cwd: '/wt/other' }, { ...live, id: randomUUID(), conversationId: 'other' }],
+      waitForExit: vi.fn(async (_id: string) => 0)
+    }
+
+    await expect(runProjectCommand(runner, 'conv', setup('/code/app', { setup: 'pnpm install' }), '/wt/app', 'setup')).resolves.toMatchObject({ terminalId: live.id, exitCode: 0 })
+    expect(terminals.ran).toEqual([])
+    expect(runner.waitForExit).toHaveBeenCalledExactlyOnceWith(live.id)
+
+    live.exited = true
+    await runProjectCommand(runner, 'conv', setup('/code/app', { setup: 'pnpm install' }), '/wt/app', 'setup')
+    expect(terminals.ran).toHaveLength(1)
+  })
+
+  it('requests a stop on abort and closes the tab only after confirmed exit', async () => {
+    const terminals = fakeTerminals({})
+    let confirmExit = () => {}
+    const exit = new Promise<number>((resolve) => { confirmExit = () => resolve(130) })
+    const runner = {
+      ...terminals,
+      waitForExit: vi.fn((_id: string) => exit),
+      stop: vi.fn(async (_conversationId: string, _id: string) => { throw new Error('kill failed') }),
+      kill: vi.fn(terminals.kill)
+    }
+    const abort = new AbortController()
+    const finished = vi.fn()
+    const running = runProjectCommand(runner, 'conv', setup('/code/app', { setup: 'pnpm install' }), '/wt/app', 'setup', abort.signal).then(finished)
+
+    await expect.poll(() => runner.waitForExit.mock.calls.length).toBe(1)
+    const terminalId = runner.waitForExit.mock.calls[0]?.[0]
+    abort.abort()
+    await Promise.resolve()
+    expect(runner.stop).toHaveBeenCalledWith('conv', terminalId)
+    expect(runner.kill).not.toHaveBeenCalled()
+    expect(finished).not.toHaveBeenCalled()
+
+    confirmExit()
+    await running
+    expect(runner.kill).toHaveBeenCalledExactlyOnceWith(terminalId)
+    expect(finished).toHaveBeenCalledWith(expect.objectContaining({ terminalId, exitCode: 130 }))
+  })
 
   it('runs setup in each new worktree with the project and worktree in its environment', async () => {
     const terminals = fakeTerminals({ 'pnpm install': 1 })

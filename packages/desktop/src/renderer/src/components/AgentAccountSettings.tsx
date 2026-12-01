@@ -1,13 +1,14 @@
 import { getLocale, t } from '../i18n'
-import { useCallback, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { AGENT_KINDS, DEFAULT_ACCOUNT, accountUsage, accountsSupported, activeAccount, agentDescriptor, type AccountKey, type AgentAccount, type AgentKind } from '@antumi/protocol'
-import { activateAccount, addAccount, removeAccount, renameAccount, setAccountAutoSwitch, setAccountKey, setSettingsOpen, signInAccount, useAccountKeysSupported, useCore } from '../core-store'
+import { activateAccount, addAccount, showError, signInLink, useSignInLinkSupported, removeAccount, renameAccount, setAccountAutoSwitch, setAccountKey, setSettingsOpen, signInAccount, useAccountKeysSupported, useCore } from '../core-store'
 import { accountName, accountsOf } from '../agent-accounts'
 import { filesHere } from '../desktop-bridge'
 import { agentLabel } from '../labels'
 import { SettingsQuotaReadout } from './SettingsQuotaReadout'
 import { accountDetail } from './AccountPicker'
 import { SettingsEmptyState } from './SettingsEmptyState'
+import { FIRST_LOOK_MS, SEARCH_MS, START as POLL_START, WATCH_MS, afterLook, type PollState } from './sign-in-link-poll'
 import { ContextMenu, type MenuPoint } from './ContextMenu'
 import { AgentIcon, MoreIcon, PersonIcon } from './icons'
 import { SettingsGroup, SettingsRow, Toggle } from './SettingsControls'
@@ -131,7 +132,7 @@ function AddAccount({ agent }: { agent: AgentKind }) {
   const [adding, setAdding] = useState(false)
   if (keys && keysSupported) {
     return adding
-      ? <KeyForm agent={agent} withLabel submit={(label, key) => addAccount(agent, label, key)} onCancel={() => setAdding(false)} />
+      ? <KeyForm agent={agent} withLabel submit={async (label, key) => (await addAccount(agent, label, key)) !== null} onCancel={() => setAdding(false)} />
       : <div className="chat-command-actions account-add"><button type="button" className="button" title={keys.hint} onClick={() => setAdding(true)}>{t('AgentAccounts.add', { value1: agentLabel(agent) })}</button></div>
   }
   // An older core adds none of an agent that takes only keys.
@@ -139,16 +140,66 @@ function AddAccount({ agent }: { agent: AgentKind }) {
   return <TerminalAccount agent={agent} />
 }
 
+// The sign-in's web address as buttons, while the sign-in runs: the terminal prints it, but wrapped at its
+// width and not to be clicked, so it is read from what was printed and offered here, to open or to copy (to
+// open in a private window, since the browser's own window signs in the account it already holds). The same
+// on every system: the browser is the system's own, and the copy goes to the system clipboard.
+function SignInLink({ agent, id, onGone }: { agent: AgentKind; id: string; onGone: () => void }) {
+  const supported = useSignInLinkSupported()
+  const [url, setUrl] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+  // The rule for when to look again and when the buttons go is sign-in-link-poll.ts's.
+  useEffect(() => {
+    if (!supported) return
+    let stopped = false
+    let state: PollState = POLL_START
+    let timer = setTimeout(() => void look(), FIRST_LOOK_MS)
+    async function look() {
+      const found = await signInLink(agent, id)
+      if (stopped) return
+      const step = afterLook(state, found)
+      state = step.state
+      setUrl(state.url)
+      if (step.next === 'stop') { onGone(); return }
+      timer = setTimeout(() => void look(), step.next === 'wait-long' ? WATCH_MS : SEARCH_MS)
+    }
+    return () => { stopped = true; clearTimeout(timer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [supported, agent, id])
+  if (!supported || !url) return null
+  return (
+    <div className="account-sign-in-link">
+      <a className="button" href={url} target="_blank" rel="noreferrer">{t('AgentAccounts.openSignInLink')}</a>
+      <button type="button" className="button ghost" onClick={() => void navigator.clipboard.writeText(url).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000) }, () => showError(t('fileActions.copyFailedTryAgain')))}>
+        {copied ? t('AgentAccounts.signInLinkCopied') : t('AgentAccounts.copySignInLink')}
+      </button>
+    </div>
+  )
+}
+
+// What the account is called where it is signed in to, in a browser: the service, not the command-line tool
+// (TRAE CLI's accounts are TRAE accounts).
+function accountServiceName(agent: AgentKind): string {
+  return agentLabel(agent).replace(/\s+CLI$/i, '')
+}
+
 function TerminalAccount({ agent }: { agent: AgentKind }) {
+  // An agent with several sites to sign in at (TRAE's China and international ones) asks which; the
+  // first is the default. A core that does not know sites ignores the choice.
+  const sites = agentDescriptor(agent, getLocale()).accountSites ?? []
+  const [site, setSite] = useState(sites[0]?.id ?? '')
   const [label, setLabel] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [started, setStarted] = useState(false)
+  // The account whose sign-in is running, whose address is offered as buttons.
+  const [signingIn, setSigningIn] = useState<string | null>(null)
   const add = async (event: FormEvent) => {
     event.preventDefault()
     if (label === null || busy) return
     setBusy(true)
     try {
-      await addAccount(agent, label.trim() || null)
+      const added = await addAccount(agent, label.trim() || null, undefined, site || undefined)
+      if (added?.signingIn) setSigningIn(added.id)
       setStarted(true)
       setLabel(null)
     } finally {
@@ -159,15 +210,24 @@ function TerminalAccount({ agent }: { agent: AgentKind }) {
     return (
       <div className="chat-command-actions account-add">
         {started && <span className="settings-note">{t('AgentAccounts.signInHint')}</span>}
+        {signingIn && <SignInLink agent={agent} id={signingIn} onGone={() => setSigningIn(null)} />}
         <button type="button" className="button" onClick={() => setLabel('')}>{t('AgentAccounts.add', { value1: agentLabel(agent) })}</button>
       </div>
     )
   }
   return (
-    <form className="chat-command-actions account-add" onSubmit={(event) => void add(event)}>
+    <form className="chat-command-actions account-add account-add-form" onSubmit={(event) => void add(event)}>
+      <div className="account-add-fields">
+      {sites.length > 1 && (
+        <select className="input" aria-label={t('AgentAccounts.site')} value={site} onChange={(event) => setSite(event.target.value)}>
+          {sites.map((each) => <option key={each.id} value={each.id}>{each.label}</option>)}
+        </select>
+      )}
       <input className="input" aria-label={t('AgentAccounts.namePlaceholder')} autoFocus value={label} maxLength={60} placeholder={t('AgentAccounts.namePlaceholder')} onChange={(event) => setLabel(event.target.value)} />
       <button type="button" className="button ghost" onClick={() => setLabel(null)}>{t('ChatCommandSettings.cancel')}</button>
       <button type="submit" className="button primary" disabled={busy}>{t('AgentAccounts.addAndSignIn')}</button>
+      </div>
+      {sites.length > 0 && <p className="settings-note account-add-note">{t('AgentAccounts.freshBrowserHint', { value1: accountServiceName(agent) })}</p>}
     </form>
   )
 }

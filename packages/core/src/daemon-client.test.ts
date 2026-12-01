@@ -4,6 +4,7 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import { createLineDecoder, DaemonRequest, daemonSchemas } from '@antumi/protocol/node'
 import { DaemonClient } from './daemon-client'
 
@@ -33,6 +34,12 @@ describe('daemon method discovery', () => {
           const params = daemonSchemas.spawnPipeClean.params.safeParse(request.params)
           if (params.success) reply({ result: startProcess() })
           else reply({ error: params.error.message })
+        } else if (request.method === 'spawnPipe') {
+          // As a daemon from before TRAE: its agent enum lacks it, and zod says so at the field.
+          const params = z.object({ agent: z.enum(['claude', 'codex']).optional(), cwd: z.string() }).safeParse(request.params)
+          if (!params.success) reply({ error: params.error.message })
+          else if (params.data.cwd === 'refuse') reply({ error: 'refused' })
+          else reply({ result: { sessionId: 'pipe-1' } })
         } else {
           reply({ error: 'unknown-method' })
         }
@@ -68,6 +75,17 @@ describe('daemon method discovery', () => {
     const { client, startProcess } = await connect(false)
     await expect(client.supports('spawnPipeClean')).resolves.toBe(false)
     expect(startProcess).not.toHaveBeenCalled()
+  })
+
+  it('starts an agent an older daemon does not know, unmarked, and nothing else', async () => {
+    const { client, requests } = await connect(false)
+    const launch = { command: 'traecli', args: ['acp', 'serve'], cwd: '/tmp', env: {} }
+    const started = await client.request('spawnPipe', { ...launch, agent: 'trae' })
+    expect(started).toEqual({ sessionId: 'pipe-1' })
+    const spawns = requests.filter((request) => (request as { method: string }).method === 'spawnPipe').map((request) => (request as { params: unknown }).params)
+    expect(spawns).toEqual([{ ...launch, agent: 'trae' }, launch])
+    // Any other refusal stands.
+    await expect(client.request('spawnPipe', { ...launch, agent: 'claude', cwd: 'refuse' })).rejects.toMatchObject({ reason: expect.stringContaining('refused') })
   })
 
   it('does not mistake a disconnected daemon for an unsupported method', async () => {

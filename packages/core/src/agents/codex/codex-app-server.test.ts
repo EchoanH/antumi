@@ -192,6 +192,19 @@ describe('CodexAppServer steering', () => {
     expect(driver.queuedToSend()).toMatchObject({ text: 'too late', ref: 'm2' })
   })
 
+  it('drops a message meant for that turn alone when the turn would not take it', () => {
+    const { driver, answer } = running()
+    const { wire } = driver.steer('too late')
+    driver.apply({ dir: 'out', at: 1, frame: wire, ref: 'm2', strict: true })
+    answer({ id: 'antumi-steer-1', error: { code: -32600, message: 'no active turn to steer' } })
+    expect(driver.items.get('u:m2')).toBeUndefined()
+    expect(driver.items.get('steer-refused:m2')).toMatchObject({ kind: 'notice', text: expect.stringContaining('too late') })
+    answer({ method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-1', status: 'completed' } } })
+    // Nothing waits to start a turn of its own.
+    expect(driver.queuedToSend()).toBeNull()
+    expect(ofKind(driver.items.list(), 'state')[0]?.queue).toEqual([])
+  })
+
   it('takes nothing into a review, nor before the turn has begun', () => {
     const { driver } = running('review/start')
     expect(driver.canSteer()).toBe(false)
@@ -359,6 +372,20 @@ describe('CodexAppServer options', () => {
 
 describe('CodexAppServer commands', () => {
   const at = 1
+  it.each([
+    ['no rollout found for thread id unsaved', true],
+    ['authentication required', false]
+  ])('classifies resume failure %s as a lost session: %s', (message, lost) => {
+    const driver = new CodexAppServer('stage-1', { ...OPTIONS, resume: 'unsaved' })
+    driver.due().forEach((frame) => driver.apply({ dir: 'out', at, frame }))
+    driver.apply({ dir: 'in', at, frame: { id: 'antumi-init', result: {} } })
+    driver.due().forEach((frame) => driver.apply({ dir: 'out', at, frame }))
+    driver.apply({ dir: 'in', at, frame: { id: 'antumi-thread', error: { code: -32600, message } } })
+    expect(driver.ready()).toBe(false)
+    expect(driver.failure()).toBe(message)
+    expect(driver.sessionLost()).toBe(lost)
+  })
+
   const handshake = (driver: CodexAppServer, threadId = 'thread-1', thread: Record<string, unknown> = {}) => {
     driver.due().forEach((frame) => driver.apply({ dir: 'out', at, frame }))
     driver.apply({ dir: 'in', at, frame: { id: 'antumi-init', result: {} } })
@@ -458,9 +485,9 @@ describe('CodexAppServer commands', () => {
     const driver = withSkills()
     expect(JSON.stringify(driver.logged(skillsReply))).not.toContain('Detail.')
     expect(ofKind(driver.items.list(), 'state')[0]?.commands).toEqual([
-      { name: 'compact', description: expect.any(String), argumentHint: null },
-      { name: 'review', description: expect.any(String), argumentHint: '[分支]' },
-      { name: 'simplify', description: 'Simplify code.', argumentHint: null }
+      { name: 'compact', description: expect.any(String), argumentHint: null, argumentMode: 'none' },
+      { name: 'review', description: expect.any(String), argumentHint: '[分支]', argumentMode: 'any' },
+      { name: 'simplify', description: 'Simplify code.', argumentHint: null, kind: 'skill' }
     ])
   })
 
@@ -491,6 +518,18 @@ describe('CodexAppServer commands', () => {
     expect(driver.interrupt()).toContainEqual(expect.objectContaining({ params: { threadId: 'thread-1', turnId: 't-1' } }))
   })
 
+  it('sends a root file named like a command as a prompt, even without quotes', () => {
+    const driver = withSkills()
+    const text = '/review main'
+    expect(driver.send(text, [], [{ start: 0, end: 7, target: { kind: 'file', path: '/review', relative: null } }]).wire)
+      .toMatchObject({ method: 'turn/start', params: { input: [{ type: 'text', text }] } })
+    const quoted = '<!-- quote 1 -->\n> history quote\n\nedited history note\n\n\n' + text
+    expect(driver.send(quoted).wire)
+      .toMatchObject({ method: 'turn/start', params: { input: [{ type: 'text', text: quoted }] } })
+    expect(driver.send('/review feature/fixture').wire)
+      .toMatchObject({ method: 'review/start', params: { target: { type: 'baseBranch', branch: 'feature/fixture' } } })
+  })
+
   it('sends a skill along with the message that names it, and anything else as typed', () => {
     const driver = withSkills()
     expect(driver.send('/simplify calc.py').wire).toMatchObject({
@@ -498,7 +537,10 @@ describe('CodexAppServer commands', () => {
       params: { input: [{ type: 'text', text: '/simplify calc.py' }, { type: 'skill', name: 'simplify', path: '/home/.codex/skills/simplify/SKILL.md' }] }
     })
     expect(driver.send('/old').wire).toMatchObject({ method: 'turn/start', params: { input: [{ type: 'text', text: '/old' }] } })
-    expect(driver.send('/review is this right?').wire).toMatchObject({ method: 'turn/start' })
+    expect(driver.send('/review is this right?').wire).toMatchObject({
+      method: 'turn/start',
+      params: { input: [{ type: 'text', text: '/review is this right?' }, { type: 'skill', name: 'review', path: '/home/.codex/skills/review/SKILL.md' }] }
+    })
   })
 
   it('lists the skills again when Codex says they changed', () => {
@@ -658,7 +700,7 @@ describe('CodexAppServer commands', () => {
     const driver = new CodexAppServer('stage-1', OPTIONS)
     handshake(driver)
     driver.apply({ dir: 'out', at, frame: driver.send('go').wire, ref: 'ref-1' })
-    expect(() => driver.interrupt()).toThrow(expect.objectContaining({ reason: 'chat-busy' }))
+    expect(() => driver.interrupt()).toThrow(expect.objectContaining({ reason: 'chat-turn-not-started' }))
     driver.apply({ dir: 'in', at, frame: { id: 'antumi-turn-1', result: { turn: { id: 'turn-9' } } } })
     driver.apply({ dir: 'in', at, frame: { id: 4, method: 'item/tool/requestUserInput', params: { questions: [{ id: 'q1', header: 'Pick', question: 'Which?', options: [{ label: 'A' }] }] } } })
     expect(driver.interrupt()).toEqual([
@@ -1016,6 +1058,57 @@ describe('CodexAppServer usage limits', () => {
     // A retried request goes on; one Codex gave up on ends the turn with the same error.
     frame({ method: 'turn/completed', params: { turn: willRetry ? { id: 'turn-a', status: 'completed' } : { id: 'turn-a', status: 'failed', error: { message: error.message, codexErrorInfo: error.codexErrorInfo } } } })
   ]
+
+  it.each([
+    ['structured 503', { codexErrorInfo: { responseStreamConnectionFailed: { httpStatusCode: 503 } } }, 'model-unavailable'],
+    ['Codex HTTP wrapper', { message: 'unexpected status 503 Service Unavailable: upstream, url: https://example.invalid/private' }, 'model-unavailable'],
+    ['open circuits', { message: 'unexpected status 500 Internal Server Error: {"error":{"message":"All channels are in circuit breaker state"}}, url: https://example.invalid/private' }, 'model-unavailable'],
+    ['all channels unavailable', { message: 'unexpected status 500 Internal Server Error: {"error":{"message":"all channels are in circuit breaker or unavailable"}}' }, 'model-unavailable'],
+    ['structured auth', { codexErrorInfo: 'unauthorized' }, 'credentials-invalid'],
+    ['provider API key', { message: 'unexpected status 401 Unauthorized: {"error":{"code":"invalid_api_key","message":"example secret"}}' }, 'credentials-invalid'],
+    ['expired provider key', { message: 'unexpected status 401 Unauthorized: {"error":{"code":"api_key_expired"}}' }, 'credentials-invalid'],
+    ['403 permission', { message: 'unexpected status 403 Forbidden: {"error":{"type":"permission_denied"}}' }, undefined],
+    ['429 quota', { message: 'unexpected status 429 Too Many Requests: {"error":{"code":"insufficient_quota"}}' }, undefined],
+    ['ordinary network failure', { codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } }, message: 'connection reset' }, undefined],
+    ['unattributed text', { message: 'The user wrote invalid_api_key and 503' }, undefined]
+  ])('classifies only reliable terminal provider evidence (%s)', (_name, error, reason) => {
+    const [terminal] = ofKind(replay(records(error, false)).items.list(), 'turn')
+    expect(terminal?.state).toBe('failed')
+    expect(terminal?.failureReason).toBe(reason)
+    const [recovered] = ofKind(replay(records(error, true)).items.list(), 'turn')
+    expect(recovered?.state).toBe('completed')
+    expect(recovered?.failureReason).toBeUndefined()
+  })
+
+  it.each([
+    { change: 'an error from another turn', turnId: 'turn-other', willRetry: false, terminalStatus: 'failed' },
+    { change: 'a retryable error', turnId: 'turn-a', willRetry: true, terminalStatus: 'failed' },
+    { change: 'an error without retry status', turnId: 'turn-a', willRetry: undefined, terminalStatus: 'failed' },
+    { change: 'a recovered turn', turnId: 'turn-a', willRetry: false, terminalStatus: 'completed' },
+    { change: 'an interrupted turn', turnId: 'turn-a', willRetry: false, terminalStatus: 'interrupted' }
+  ])('does not carry an earlier classification from $change', ({ turnId, willRetry, terminalStatus }) => {
+    const driver = replay([
+      { dir: 'out', at, frame: { method: 'turn/start', params: {} }, ref: 'ref-1' },
+      frame({ method: 'turn/started', params: { turn: { id: 'turn-a' } } }),
+      frame({ method: 'error', params: { error: { codexErrorInfo: 'unauthorized' }, turnId, willRetry } }),
+      frame({ method: 'turn/completed', params: { turn: { id: 'turn-a', status: terminalStatus, error: { message: 'Turn ended' } } } }),
+      { dir: 'out', at, frame: { method: 'turn/start', params: { input: [{ type: 'text', text: 'unexpected status 503 Service Unavailable' }] } }, ref: 'ref-2' },
+      frame({ method: 'turn/started', params: { turn: { id: 'turn-b' } } }),
+      frame({ method: 'error', params: { error: { codexErrorInfo: 'unauthorized' }, turnId: 'turn-a', willRetry: false } }),
+      frame({ method: 'item/completed', params: { turnId: 'turn-b', item: { id: 'reply', type: 'agentMessage', text: 'unexpected status 503 Service Unavailable' } } }),
+      frame({ method: 'turn/completed', params: { turn: { id: 'turn-b', status: 'failed', error: { message: 'Turn failed' } } } })
+    ])
+    expect(ofKind(driver.items.list(), 'turn').map(({ state, failureReason }) => [state, failureReason]))
+      .toEqual([[terminalStatus, undefined], ['failed', undefined]])
+  })
+
+  it.each(['usageLimitExceeded', 'rateLimitExceeded'])('keeps a terminal %s separate from a previous provider failure', (codexErrorInfo) => {
+    const prior = records({ codexErrorInfo: 'unauthorized' }, false).slice(0, -1)
+    const driver = replay([...prior, frame({ method: 'turn/completed', params: { turn: { id: 'turn-a', status: 'failed', error: { codexErrorInfo } } } })])
+    const [terminal] = ofKind(driver.items.list(), 'turn')
+    expect(terminal?.state).toBe('failed')
+    expect(terminal?.failureReason).toBeUndefined()
+  })
 
   it('shows the plan limit once, as a limit item after the turn instead of an error notice', () => {
     const driver = replay(records({ message: "You've hit your usage limit.", codexErrorInfo: 'usageLimitExceeded' }, false))

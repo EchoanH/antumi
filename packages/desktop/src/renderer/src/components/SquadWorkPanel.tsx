@@ -1,12 +1,14 @@
-import { SupportActions } from './ContactAuthor'
 import { localized, t, tr } from '../i18n'
 import { useState } from 'react'
-import type { SquadRun, SquadWork } from '@antumi/protocol'
+import { ChatPermissionMode, squadModes, type SquadRun, type SquadWork } from '@antumi/protocol'
 import { perform, useCore } from '../core-store'
+import { rememberSquadMode, squadModeLabel } from '../squads'
 import { clockText, memberProgress, orderedWorks, workHeadline, type MemberProgress, type MemberState } from '../squad-progress'
 import { durationText } from '../stat-format'
 import { useNow } from '../usage-format'
 import { ChatMarkdown } from './ChatMarkdown'
+import { modeTone } from './ChatOptionsBar'
+import { ChatPicker } from './ChatPicker'
 import { AgentIcon } from './icons'
 import { Spinner } from './Spinner'
 
@@ -91,7 +93,7 @@ function WorkRow({ run, work, live, now, onConversation }: { run: SquadRun; work
         <div className="squad-work-detail">
           <h4>{t('ChatSubagents.instructions')}</h4>
           <p className="squad-work-instruction">{work.instruction}</p>
-          {work.error && <p className="modal-error">{work.error}<SupportActions error={work.error} /></p>}
+          {work.error && <p className="modal-error">{work.error}</p>}
           {work.result && <><h4>{t('ChatSubagents.result')}</h4><div className="squad-work-result"><ChatMarkdown text={work.result} /></div></>}
           {(conversationId || retry) && <div className="squad-work-detail-actions">{actions}</div>}
         </div>
@@ -100,8 +102,22 @@ function WorkRow({ run, work, live, now, onConversation }: { run: SquadRun; work
   )
 }
 
+// The team's development permissions, switched while it runs: for its develop work under way and
+// to come, and remembered as the team's for its next start.
+function RunMode({ run }: { run: SquadRun }) {
+  const modes = squadModes(run.squad, run.allowBypass)
+  const switchTo = async (mode: ChatPermissionMode) => {
+    if (!await perform((rpc) => rpc.call('squads.setPermissionMode', { id: run.id, permissionMode: mode }))) return
+    rememberSquadMode(run.squad.id, mode)
+  }
+  return <ChatPicker label={t('SquadLaunchDialog.developmentPermissions')} value={run.permissionMode} placeholder={squadModeLabel(run.permissionMode)} tone={modeTone(run.permissionMode)} align="end" placement="below"
+    options={modes.map((mode) => ({ value: mode, label: squadModeLabel(mode) }))}
+    onChange={(value) => { const parsed = ChatPermissionMode.safeParse(value); if (parsed.success && parsed.data !== run.permissionMode) void switchTo(parsed.data) }} />
+}
+
 function RunSection({ run, current, now, onConversation }: { run: SquadRun; current: boolean; now: number; onConversation(id: string): void }) {
   const conversations = useCore((state) => state.conversations)
+  const switchable = useCore((state) => state.rpc?.features.includes('squad-permission-mode') ?? false)
   const [showAll, setShowAll] = useState(false)
   const live = current && (run.state === 'running' || run.state === 'paused')
   const members = memberProgress(run, conversations)
@@ -116,6 +132,7 @@ function RunSection({ run, current, now, onConversation }: { run: SquadRun; curr
       <header className="squad-run-heading">
         <strong>{run.squad.name}</strong>
         <span className="muted">{current ? RUN_STATE[run.state] : t('SquadWorkPanel.pastRuns')}{summary && ` · ${summary}`}</span>
+        {live && switchable && <RunMode run={run} />}
         {live && <button type="button" className="button ghost" onClick={() => void perform((rpc) => rpc.call('squads.control', { id: run.id, action: run.state === 'paused' ? 'resume' : 'stop' }))}>{run.state === 'paused' ? t('SquadWorkPanel.resumeSquad') : t('SquadWorkPanel.stopSquad')}</button>}
       </header>
       {current && (

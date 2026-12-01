@@ -49,11 +49,13 @@ createInterface({input:process.stdin}).on('line', line => {
 `)
 
 let actions = [], wire = 'openai-chat', call = 0, admitted
+const bodies = []
 const key = 'fake-dsh-smoke-key'
 const server = createServer(async (req, res) => {
   let body = ''
   for await (const bytes of req) body += bytes
   const request = JSON.parse(body)
+  bodies.push(body)
   const action = actions.shift() ?? { text: 'done' }
   admitted?.()
   admitted = undefined
@@ -126,6 +128,7 @@ const absent = async (file) => assert.equal(await access(file).then(() => true, 
 async function opened(client, resume) {
   const init = await client.request('initialize', { protocolVersion: 1, clientCapabilities: { fs: {}, terminal: false } })
   assert.equal(init._meta.antumiDshRuntime, 1)
+  assert.equal(init._meta.steering?.supported, true)
   const session = await client.request(resume ? 'session/resume' : 'session/new', { cwd: main, mcpServers: ['antumi', 'probe'].map((name) => ({ name, command: process.execPath, args: [mcp], env: [] })), ...(resume ? { sessionId: resume } : {}) })
   return session.sessionId ?? resume
 }
@@ -159,6 +162,14 @@ try {
   assert.equal((await readFile(path.join(extra, 'shell.txt'), 'utf8')).trim(), 'shell-ok')
   await prompt(client, session, [{ tool: 'bash', args: { description: 'Check provider key isolation', command: 'printf "%s" "$ANTUMI_MODEL_PROVIDER_KEY"' } }])
   assert(!JSON.stringify(client.updates).includes(key))
+  assert.deepEqual(await client.request('_session/steering', { sessionId: session, prompt: [{ type: 'text', text: 'Too early.' }] }), { outcome: 'promptRequired', reason: 'noRunningTurn' })
+  const stepped = new Promise((resolve) => { admitted = resolve })
+  actions = [{ tool: 'bash', args: { description: 'Give the steer time to land', command: 'sleep 1' } }, { text: 'done' }]
+  const steering = client.request('session/prompt', { sessionId: session, prompt: [{ type: 'text', text: 'Run a slow step.' }] })
+  await stepped
+  assert.deepEqual(await client.request('_session/steering', { sessionId: session, prompt: [{ type: 'text', text: 'STEER-SMOKE' }] }), { outcome: 'injected' })
+  assert.equal((await steering).stopReason, 'end_turn')
+  assert(bodies.at(-1).includes('STEER-SMOKE'))
   const started = new Promise((resolve) => { admitted = resolve })
   actions = [{ hang: true }]
   const cancelled = client.request('session/prompt', { sessionId: session, prompt: [{ type: 'text', text: 'Wait for cancellation.' }] })
@@ -173,7 +184,7 @@ try {
   await prompt(restored, session, [{ tool: 'write', args: { file_path: path.join(extra, 'resumed'), content: 'denied' } }])
   await absent(path.join(extra, 'resumed'))
   await restored.stop()
-  console.log('PASS Chat: MCP coexistence and key isolation, extra project edits and shell, outside denial, plan approval, questions, cancel, read-only resume')
+  console.log('PASS Chat: MCP coexistence and key isolation, extra project edits and shell, outside denial, plan approval, questions, steering, cancel, read-only resume')
   for (const protocol of ['openai-responses', 'anthropic']) {
     wire = protocol
     const other = start()

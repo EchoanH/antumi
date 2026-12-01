@@ -51,7 +51,7 @@ function zcode(sessionId: string, text: string): void {
     } else if (frame.method === 'v4/conversation/subscribe') {
       emit({ id: frame.id, result: { ack: { subscriptionId: 's', mode: 'snapshot', logEpoch: 'e' } } })
       topic({ kind: 'snapshot', snapshot: { sessionId: 'sess_z', revision: 1, control: { phase: 'draft' }, config, rows: { window: [] } } }, 1)
-    } else if (frame.method === 'session/read') {
+    } else if (frame.method === 'session/resume') {
       emit({ id: frame.id, result: { settings: { model: { available: [], current: null } }, slashCommands: [] } })
     } else if (frame.params?.type === 'sendText') {
       const source = frame.params.commandId

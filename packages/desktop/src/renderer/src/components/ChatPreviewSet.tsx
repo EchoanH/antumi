@@ -5,7 +5,7 @@ import { useImageUrl } from '../attachment-images'
 import { openFileInBrowser } from '../browser-state'
 import { useBrowserSupported } from '../core-store'
 import { canRevealFile, revealFile } from '../desktop-bridge'
-import { previewUrl } from '../file-links'
+import { authorizePreview, previewCanRetry, useAgentPreviews, type PreviewAccess } from '../agent-preview'
 import { LocalImageViewer } from './ChatMarkdown'
 import { ChatPaths } from './ChatToolCard'
 import { ChatToolIcon } from './ChatToolIcon'
@@ -21,6 +21,12 @@ export function StoredPicture({ image, path }: { image: ChatImage | null | undef
   if (!image) return <p className="chat-preview-note muted">{tr('ChatBrowserCard.imageIsNoLongerAvailable', { path })}</p>
   return url ? <div className="chat-preview-shot"><img src={url} alt="" draggable={false} /></div> : null
 }
+
+export function PreviewPermission({ conversationId, path, refresh }: { conversationId: string; path: string; refresh: () => void }) {
+  return <p className="chat-preview-note muted">{t('ChatPreview.outside')}{' '}<button type="button" className="link-button" onClick={() => void authorizePreview({ conversationId, path }).then((allowed) => { if (allowed) refresh() })}>{t('ChatPreview.allowFile')}</button></p>
+}
+
+const refused = (file: PreviewSetFile) => file.status === 'denied' || (file.status === 'failed' && !previewCanRetry(file.output))
 
 // Past two rows of thumbnails the rest wait behind the last one, in the viewer.
 const GRID_SHOWN = 8
@@ -42,10 +48,14 @@ function countLabel(files: readonly PreviewSetFile[]): string {
 
 // A file's place in the card: still on its way, refused, a running page, or a picture that opens
 // the viewer.
-function FileBody({ file, src, awake, onView }: { file: PreviewSetFile; src: string; awake: boolean; onView: () => void }) {
+function FileBody({ file, access, conversationId, refresh, awake, onView }: { file: PreviewSetFile; access: PreviewAccess; conversationId: string; refresh: () => void; awake: boolean; onView: () => void }) {
   const [missing, setMissing] = useState(false)
   if (file.status === 'running') return <p className="chat-preview-note muted">{t('ChatPreviewCard.preparingPreview')}</p>
-  if (file.status === 'failed' || file.status === 'denied') return <p className="chat-preview-note muted">{file.output ?? t('ChatPreviewCard.couldNotDisplayThisFile')}</p>
+  if (refused(file)) return <p className="chat-preview-note muted">{file.output ?? t('ChatPreviewCard.couldNotDisplayThisFile')}</p>
+  if (access.status === 'checking') return <p className="chat-preview-note muted">{t('ChatPreviewCard.preparingPreview')}</p>
+  if (access.status === 'blocked') return <PreviewPermission conversationId={conversationId} path={file.path} refresh={refresh} />
+  if (access.status !== 'ready') return file.stored ? <StoredPicture image={file.stored} path={file.path} /> : <p className="chat-preview-note muted">{t('ChatVisualization.unavailable')}</p>
+  const src = access.url
   if (isPreviewPage(file.path)) return <iframe className="chat-preview-frame" title={labelOf(file)} src={src} sandbox="allow-scripts" referrerPolicy="no-referrer" inert={!awake} />
   if (missing) return <StoredPicture image={file.stored} path={file.path} />
   return (
@@ -121,8 +131,13 @@ export function ChatPreviewSet({ conversationId, name, status, title, files, lay
   const [awake, setAwake] = useState(false)
   const [viewing, setViewing] = useState<number | null>(null)
   const tabs = useRef<HTMLDivElement>(null)
-  const src = (path: string) => `${previewUrl(path)}?v=${generation}`
-  const images = files.filter((file) => !isPreviewPage(file.path) && file.status === 'done').map((file) => ({ path: file.path, src: src(file.path) }))
+  const readyToCheck = files.filter((file) => file.status !== 'running' && !refused(file))
+  const access = useAgentPreviews(conversationId, readyToCheck.map((file) => file.path), generation)
+  const refresh = () => setGeneration((n) => n + 1)
+  const images = readyToCheck.flatMap((file) => {
+    const entry = access(file.path)
+    return !isPreviewPage(file.path) && entry.status === 'ready' ? [{ path: file.path, src: entry.url }] : []
+  })
   const viewFile = (file: PreviewSetFile) => setViewing(Math.max(0, images.findIndex((image) => image.path === file.path)))
   const current = files[Math.min(index, files.length - 1)]
   const choose = (next: number) => {
@@ -137,21 +152,24 @@ export function ChatPreviewSet({ conversationId, name, status, title, files, lay
     else return
     event.preventDefault()
   }
-  const switches = placed === 'compare' && files.length === 2 && pictures
+  const canWipe = placed === 'compare' && files.length === 2 && pictures && images.length === 2
+  const switches = canWipe
     ? <Segmented label={t('ChatPreviewSet.layout')} value={view === 'wipe' ? 'wipe' : 'compare'} onChange={setView} options={[{ value: 'compare', label: t('ChatPreviewSet.sideBySide') }, { value: 'wipe', label: t('ChatPreviewSet.wipe') }]} />
     : placed !== 'compare' && pictures && files.length <= GRID_SHOWN
       ? <Segmented label={t('ChatPreviewSet.layout')} value={view === 'grid' ? 'grid' : 'tabs'} onChange={setView} options={[{ value: 'tabs', label: t('ChatPreviewSet.oneAtATime') }, { value: 'grid', label: t('ChatPreviewSet.tiled') }]} />
       : null
   const page = view === 'tabs' && current && isPreviewPage(current.path) ? current : null
+  const pageAccess = page ? access(page.path) : null
   let body: ReactNode
-  if (view === 'wipe') {
-    body = <Wipe files={files} srcs={files.map((file) => src(file.path))} />
-  } else if (view === 'compare') {
+  const fileBody = (file: PreviewSetFile) => <FileBody key={file.path} file={file} access={access(file.path)} conversationId={conversationId} refresh={refresh} awake={awake} onView={() => viewFile(file)} />
+  if (view === 'wipe' && canWipe) {
+    body = <Wipe files={files} srcs={images.map((image) => image.src)} />
+  } else if (view === 'compare' || view === 'wipe') {
     body = (
       <div className="chat-preview-compare" data-count={files.length}>
         {files.map((file) => (
           <figure key={file.path}>
-            <FileBody file={file} src={src(file.path)} awake={awake} onView={() => viewFile(file)} />
+            {fileBody(file)}
             <figcaption>{labelOf(file)}</figcaption>
           </figure>
         ))}
@@ -165,7 +183,7 @@ export function ChatPreviewSet({ conversationId, name, status, title, files, lay
           const more = hidden > 0 && at === GRID_SHOWN - 1
           return (
             <figure key={file.path} data-more={more ? `+${hidden + 1}` : undefined}>
-              <FileBody file={file} src={src(file.path)} awake={awake} onView={() => viewFile(file)} />
+              {fileBody(file)}
               <figcaption>{more ? t('ChatPreviewSet.more') : labelOf(file)}</figcaption>
             </figure>
           )
@@ -183,7 +201,7 @@ export function ChatPreviewSet({ conversationId, name, status, title, files, lay
           ))}
         </div>
         <div className="chat-preview-current" role="tabpanel" data-page={isPreviewPage(current.path) || undefined}>
-          <FileBody key={current.path} file={current} src={src(current.path)} awake={awake} onView={() => viewFile(current)} />
+          {fileBody(current)}
         </div>
         <div className="chat-preview-foot">
           <span>{t('ChatPreviewSet.position', { label: labelOf(current), index: index + 1, count: files.length })}</span>
@@ -200,8 +218,8 @@ export function ChatPreviewSet({ conversationId, name, status, title, files, lay
         {title && <span className="chat-preview-count">{countLabel(files)}</span>}
         <span className="chat-preview-actions">
           {switches}
-          <button type="button" className="tool-button" aria-label={t('ChatPreviewCard.reload')} data-tooltip={t('ChatPreviewCard.reload')} data-tooltip-side="top-end" onClick={() => setGeneration((n) => n + 1)}><RefreshIcon /></button>
-          {page && browserSupported && (
+          <button type="button" className="tool-button" aria-label={t('ChatPreviewCard.reload')} data-tooltip={t('ChatPreviewCard.reload')} data-tooltip-side="top-end" onClick={refresh}><RefreshIcon /></button>
+          {page && !refused(page) && page.status !== 'running' && pageAccess?.status === 'ready' && !pageAccess.external && browserSupported && (
             <button type="button" className="link-button" data-tooltip={t('ChatPreviewCard.openAtFullSizeInTheBuiltIn')} data-tooltip-side="top-end" onClick={() => void openFileInBrowser(page.path, conversationId)}>{t('ChatPreviewCard.openInBrowser')}</button>
           )}
           {canRevealFile() && (

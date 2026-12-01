@@ -24,9 +24,3 @@
 .port-confirm > div { display: flex; gap: 8px; margin-top: 8px; }
 .port-problem { color: var(--danger); overflow-wrap: anywhere; }
 .ports-panel-footer { padding: 12px 16px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-muted); }
-.statusbar .statusbar-ports { display: inline-flex; align-items: center; gap: 4px; width: auto; height: 24px; margin-left: auto; padding: 0 8px; }
-.statusbar .statusbar-ports svg { width: 16px; height: 16px; }
-.statusbar .statusbar-worktrees + .statusbar-ports,
-.statusbar .statusbar-schedules + .statusbar-ports,
-.statusbar .statusbar-terminal + .statusbar-ports { margin-left: 0; }
-.statusbar .statusbar-ports[aria-pressed='true'] { background: var(--fill); color: var(--text); }

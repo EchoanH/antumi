@@ -3,8 +3,8 @@ import { createContext, useContext, useEffect, useState, useSyncExternalStore } 
 import { terminalToolKind, type ChatDiff, type ChatItem, type ChatToolStatus } from '@antumi/protocol'
 import { ChatFindExpansion, useDisclosure } from '../chat-disclosure'
 import { itemKey } from '../chat-state'
-import { showTerminal } from '../core-store'
-import { commandExitCode, diffCounts, elapsedText, runHeadline, toolDisplayStatus, toolLabel, toolRunStatus } from '../chat-tools'
+import { showTerminal, useCore } from '../core-store'
+import { commandExitCode, diffCounts, elapsedText, runHeadline, toolDisplayStatus, toolLabel, toolRunStatus, toolTitle } from '../chat-tools'
 import { DiffLines } from './DiffLines'
 import { ChatToolIcon } from './ChatToolIcon'
 import { ChatToolInput } from './ChatToolInput'
@@ -14,9 +14,11 @@ import { useJustFinished } from '../chat-motion'
 import { ChatCopyRegion } from './ChatCopyRegion'
 import { copyTextForItem } from '../message-copy'
 import { fileReference } from '../file-links'
+import { isMemoryTool, memoryNoteProfile, memoryRowLabel, memoryRunSummary } from '../memory-tool-presentation'
+import { useHeldMemories } from '../agent-memories'
+import { ChatMemoryHeld } from './ChatMemoryHeld'
 import { canStop, isBackgroundCommand, limitAt, limitText, stoppedAtLimitText } from '../background-work'
 import { BackgroundStopButton } from './BackgroundStopButton'
-import { antumiToolTitle } from '../antumi-tool-presentation'
 import { isDarkTheme, onThemeChange } from '../appearance'
 import { FileTypeIcon } from './FileTypeIcon'
 
@@ -160,7 +162,12 @@ function ToolLine({ tool }: { tool: ToolItem }) {
   const code = commandExitCode(tool)
   const details = Boolean(tool.input || tool.output || (code !== null && code !== 0))
   const status = toolDisplayStatus(tool)
-  const title = antumiToolTitle(tool) ?? tool.title
+  const title = toolTitle(tool)
+  // The agent a caller left an entry with, by the name the user gave it.
+  const noteProfile = memoryNoteProfile(tool)
+  const notedFor = useCore((state) => (noteProfile ? state.agentProfiles[noteProfile]?.name ?? null : null))
+  // A write core held for the user, as it stands now: what the row is called, and what to do about it.
+  const held = useHeldMemories([tool]).get(tool) ?? null
   const finished = useJustFinished(status === 'running')
   const background = isBackgroundCommand(tool)
   const limit = status === 'running' ? limitAt(tool) : null
@@ -180,8 +187,9 @@ function ToolLine({ tool }: { tool: ToolItem }) {
           <span className="chat-tool-description" title={tool.title}>{tool.description}</span>
         ) : (
           <>
-            <span className="chat-tool-name">{toolLabel(tool.name, tool.display)}</span>
-            <span className="chat-tool-title mono" data-file-path={fileReference(title)?.path} title={title}>{shorten(title)}</span>
+            <span className="chat-tool-name">{memoryRowLabel(tool, status, { agent: notedFor, standing: held?.standing }) ?? toolLabel(tool.name, tool.display, status)}</span>
+            {/* A memory's words are prose, not a command or a path. */}
+            <span className={isMemoryTool(tool.name) ? 'chat-tool-title' : 'chat-tool-title mono'} data-file-path={fileReference(title)?.path} title={title}>{shorten(title)}</span>
           </>
         )}
         {details && <span className="chat-tool-chevron" aria-hidden="true"><ChevronRightIcon /></span>}
@@ -191,10 +199,12 @@ function ToolLine({ tool }: { tool: ToolItem }) {
           : tool.stopReason === 'user'
             ? <span className="chat-tool-status" data-status="interrupted">{t('backgroundWork.stoppedByYou')}</span>
             : <ToolStatus status={status} since={tool.at} />}
+        {held?.standing === 'accepted' && <span className="chat-tool-status">{t('memoryTools.accepted')}</span>}
         {limit !== null && <BackgroundLimit at={limit} />}
       </button>
       {/* Beside the row rather than in it: a button cannot hold another. */}
       <BackgroundStopButton tool={tool} />
+      {held && <ChatMemoryHeld held={held} />}
       {open && <CommandExit tool={tool} />}
       {open && tool.input && <ChatToolInput name={tool.name} input={tool.input} />}
       {open && tool.output && <ChatCopyRegion text={tool.output}><pre className="chat-tool-io">{searching ? tool.output : clipped(tool.output)}</pre></ChatCopyRegion>}
@@ -203,24 +213,33 @@ function ToolLine({ tool }: { tool: ToolItem }) {
   )
 }
 
+const NO_TOOLS: readonly ToolItem[] = []
+
 // Only execution exceptions reach the group header; exit results stay in each call's details.
 export function ChatToolRun({ tools, summary }: { tools: readonly ToolItem[]; summary?: string }) {
   const [only] = tools
   const [open, setOpen] = useDisclosure(`run:${only ? itemKey(only) : ''}`)
   const shorten = useContext(ChatPaths)
   const running = tools.find((tool) => tool.status === 'running')
-  const runningTitle = running ? antumiToolTitle(running) ?? running.title : ''
+  const runningTitle = running ? toolTitle(running) : ''
   const finished = useJustFinished(Boolean(running))
+  // A turn's many memory calls as one row (gatherMemory): what they came to, by what core answered
+  // each and how the ones it held stand now, with how many still wait for the user.
+  const memories = summary === undefined && tools.length > 1 && tools.every((tool) => isMemoryTool(tool.name))
+  const held = useHeldMemories(memories ? tools : NO_TOOLS)
   if (tools.length === 1 && only && summary === undefined) return <ToolLine tool={only} />
   const outcome = toolRunStatus(tools)
-  const headline = summary === undefined ? runHeadline(tools) : { text: summary, described: false }
+  const memory = memories ? memoryRunSummary(tools, (tool) => held.get(tool)?.standing ?? null) : null
+  const waiting = memory && memory.waiting > 0 ? t('memoryTools.runWaiting', { count: memory.waiting }) : null
+  // With nothing to say of them yet (all still running, or refused), as any run of calls reads.
+  const headline = memory?.text || waiting ? { text: memory?.text ?? '', described: false } : summary === undefined ? runHeadline(tools) : { text: summary, described: false }
   // The rail beside the open list fills as the calls finish, top down.
   const settled = tools.filter((tool) => tool.status !== 'running').length
   return (
     <div className="chat-tool-run" data-open={open || undefined} data-live={Boolean(running) || finished || undefined} data-finished={finished || undefined}>
       <button type="button" className="chat-tool-row" aria-expanded={open} onClick={() => setOpen(!open)}>
         <ChatToolIcon name={running?.name ?? only?.name ?? ''} display={(running ?? only)?.display} status={outcome.status} />
-        <span className="chat-tool-summary" title={headline.described ? running?.title : undefined}>{headline.text}</span>
+        <span className="chat-tool-summary" title={headline.described ? running?.title : undefined}>{headline.text}{waiting && <>{headline.text && '，'}<span className="chat-memory-waiting">{waiting}</span></>}</span>
         <span className="chat-tool-chevron" aria-hidden="true"><ChevronRightIcon /></span>
         {running && !headline.described && <span className="chat-tool-title mono" title={runningTitle}>{shorten(runningTitle)}</span>}
         {running && <ToolStatus status="running" since={running.at} />}
@@ -248,7 +267,7 @@ export function ChatToolCard({ item }: { item: ToolItem }) {
   const code = commandExitCode(item)
   const details = Boolean(item.diffs.length || item.input || item.output || (code !== null && code !== 0))
   const status = toolDisplayStatus(item)
-  const title = antumiToolTitle(item) ?? item.title
+  const title = toolTitle(item)
   // A command the agent runs in a terminal of its own: the card opens the panel on it.
   const terminal = terminalToolKind(item.name) === 'run' ? TERMINAL_ID.exec(item.output ?? '')?.[1] ?? null : null
   const finished = useJustFinished(status === 'running')
@@ -262,7 +281,7 @@ export function ChatToolCard({ item }: { item: ToolItem }) {
         onClick={() => setOpen(!open)}
       >
         <ChatToolIcon name={item.name} display={item.display} status={status} />
-        <span className="chat-tool-name">{toolLabel(item.name, item.display)}:</span>
+        <span className="chat-tool-name">{toolLabel(item.name, item.display, status)}:</span>
         {item.diffs.length > 0 && <ChatFileIcon path={item.diffs[0]?.path ?? item.title} />}
         <span className="chat-tool-title" data-file-path={item.diffs[0]?.path ?? fileReference(title)?.path} title={title}>{shorten(title)}</span>
         <DiffCount diffs={item.diffs} />

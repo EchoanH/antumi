@@ -11,10 +11,10 @@ export function runInComposer(conversationId: string, command: SavedChatCommand)
   useRuns.setState((state) => ({ [conversationId]: [...(state[conversationId] ?? []), command] }))
 }
 
-export function useComposerCommandRuns(conversationId: string, run: (command: SavedChatCommand) => void): void {
-  const pending = useRuns((state) => state[conversationId] ?? EMPTY)
+export function useComposerCommandRuns(conversationId: string | null, run: (command: SavedChatCommand) => void): void {
+  const pending = useRuns((state) => conversationId === null ? EMPTY : state[conversationId] ?? EMPTY)
   useEffect(() => {
-    if (!pending.length) return
+    if (conversationId === null || !pending.length) return
     useRuns.setState({ [conversationId]: EMPTY })
     for (const command of pending) run(command)
   }, [conversationId, pending, run])

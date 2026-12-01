@@ -1,3 +1,4 @@
+import type { WorkFailureReason } from './work-failure'
 import { z } from 'zod'
 
 // The phone link (docs/MOBILE.md). What core, desktop and the phone share about devices and
@@ -24,7 +25,9 @@ export const MobileDevice = z.object({
   access: MobileAccess,
   pairedAt: z.number(),
   lastSeenAt: z.number().nullable(),
-  online: z.boolean()
+  online: z.boolean(),
+  // Whether the phone gave its own push endpoint. Absent from an older core.
+  push: z.boolean().optional()
 })
 export type MobileDevice = z.infer<typeof MobileDevice>
 
@@ -96,6 +99,29 @@ export type MobileStatus = z.infer<typeof MobileStatus>
 
 export const MobilePort = z.number().int().min(1024).max(65535)
 export const MobilePushUrl = z.string().trim().url().max(500).refine((url) => /^https?:\/\//i.test(url), 'http or https only')
+
+// A phone's push endpoint from its UnifiedPush distributor, with the Web Push keys (RFC 8291,
+// base64url) its pushes are encrypted to.
+export const MobileWebPushSubscription = z.object({
+  endpoint: MobilePushUrl,
+  p256dh: z.string().regex(/^[A-Za-z0-9_-]{80,100}$/),
+  auth: z.string().regex(/^[A-Za-z0-9_-]{16,32}$/),
+  failurePayloadVersion: z.number().int().optional().catch(undefined),
+  // Echoed in task review notices so a tap is bound to this pairing.
+  taskReviewPairedAt: z.number().int().nonnegative().optional().catch(undefined)
+})
+export type MobileWebPushSubscription = z.infer<typeof MobileWebPushSubscription>
+// A HarmonyOS phone's Push Kit token, which core pushes to through Huawei with the user's own
+// service account (docs/MOBILE.md, 鸿蒙推送).
+export const MobileHarmonyPushSubscription = z.object({ harmony: z.string().regex(/^[A-Za-z0-9._:+/=-]{16,512}$/) })
+export const MobilePushSubscription = z.union([MobileWebPushSubscription, MobileHarmonyPushSubscription])
+export type MobilePushSubscription = z.infer<typeof MobilePushSubscription>
+
+// What an encrypted push carries, read by the phone's native code: which computer and
+// conversation, what happened (a ConversationAlert), and the conversation's title.
+export type MobilePushPayload = { v: 1; c: string; id: string; alert: string; title: string }
+export type MobileFailurePush = { v: 2; c: string; id: string; eventId: string; kind: 'turn' | 'member'; reason?: WorkFailureReason }
+export type MobileTaskReviewPush = { v: 3; c: string; id: string; eventId: string; pairedAt: number }
 
 // A host the phone joins with the computer's port: a name or an IPv4 address, or an IPv6 one with
 // at least two colons, so that `1.2.3.4:7820` or `host:7820` is not taken for one.
@@ -172,6 +198,33 @@ export function decodePairingCode(text: string): MobilePairingCode | null {
   } catch {
     return null
   }
+}
+
+// A push's tap target: the conversation, and which paired computer it is on (its public key).
+export type MobileChatLink = { computer: string; conversation: string }
+
+const CHAT_PREFIX = 'antumi://chat?'
+
+export function encodeChatLink(link: MobileChatLink): string {
+  return `${CHAT_PREFIX}c=${encodeURIComponent(link.computer)}&id=${encodeURIComponent(link.conversation)}`
+}
+
+// Parsed by hand: React Native's URLSearchParams has lacked get().
+export function decodeChatLink(text: string): MobileChatLink | null {
+  const trimmed = text.trim()
+  if (!trimmed.startsWith(CHAT_PREFIX)) return null
+  const params = new Map<string, string>()
+  try {
+    for (const pair of trimmed.slice(CHAT_PREFIX.length).split('&')) {
+      const at = pair.indexOf('=')
+      if (at > 0) params.set(pair.slice(0, at), decodeURIComponent(pair.slice(at + 1)))
+    }
+  } catch {
+    return null
+  }
+  const computer = params.get('c')
+  const conversation = params.get('id')
+  return computer && conversation ? { computer, conversation } : null
 }
 
 // What a phone said of itself in the handshake's last message; shown, never trusted.

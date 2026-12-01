@@ -21,6 +21,12 @@ describe('ways to send', () => {
     expect(sendWays({ ...idle, reusable: false })).toEqual(['send'])
   })
 
+  it('stops and sends at once where the agent takes nothing into its turn', () => {
+    expect(sendWays({ ...idle, working: true, queueable: true, interruptSendable: true })).toEqual(['interrupt', 'queue', 'interruptSend', 'newConversation'])
+    expect(sendWays({ ...idle, working: true, queueable: true, steerable: true, interruptSendable: true })).toEqual(['interrupt', 'queue', 'steer', 'newConversation'])
+    expect(sendWayKeys('interruptSend')).toEqual(['⌘', '↩'])
+  })
+
   it('displays saved bindings and omits disabled shortcuts', () => {
     const settings = withShortcut({ version: 1 }, 'darwin', 'send-message', { key: 'F6', ctrl: false, meta: false, alt: false, shift: false })
     expect(sendWayKeys('send', settings)).toEqual(['F6'])

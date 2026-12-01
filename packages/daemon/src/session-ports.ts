@@ -1,20 +1,8 @@
 import type { HostedPort, PortRef } from '@antumi/protocol'
+import { rootOf } from './process-lineage'
 import { readListeningProcesses, readProcessFolders, readProcessOwners, stopListeningProcess, type ProcessIdentity, type ProcessSnapshot } from './listening-processes'
 
 export type PortSession = { sessionId: string; pid: number; canStopRoot: boolean }
-
-// The session whose process tree a process is in: its closest ancestor that is a session's root.
-function sessionOf(identity: ProcessIdentity, processes: ReadonlyMap<number, ProcessIdentity>, roots: ReadonlyMap<number, PortSession>): PortSession | undefined {
-  let ancestor: ProcessIdentity | undefined = identity
-  const visited = new Set<number>()
-  while (ancestor && !visited.has(ancestor.pid)) {
-    visited.add(ancestor.pid)
-    const owner = roots.get(ancestor.pid)
-    if (owner) return owner
-    ancestor = processes.get(ancestor.parentPid)
-  }
-  return undefined
-}
 
 // Listening processes no session's tree leads to: the ones whose environment may still say whose
 // they are, having left the tree when the shell or agent that started them went.
@@ -23,7 +11,7 @@ export function strayListeners(snapshot: ProcessSnapshot, sessions: readonly Por
   const roots = new Map(sessions.map((each) => [each.pid, each]))
   return [...new Set(snapshot.listeners.flatMap((listener) => {
     const identity = processes.get(listener.pid)
-    return identity && !sessionOf(identity, processes, roots) ? [listener.pid] : []
+    return identity && !rootOf(identity, processes, roots) ? [listener.pid] : []
   }))]
 }
 
@@ -37,7 +25,7 @@ export function sessionPorts(snapshot: ProcessSnapshot, sessions: readonly PortS
   for (const listener of snapshot.listeners) {
     const identity = processes.get(listener.pid)
     if (!identity) continue
-    const session = sessionOf(identity, processes, roots)
+    const session = rootOf(identity, processes, roots)
     const owner = session ? undefined : owners.get(listener.pid)
     if (!session && !owner) continue
     const key = `${listener.pid}/${listener.address}/${listener.port}`

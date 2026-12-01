@@ -28,6 +28,7 @@ export type Connection = {
   readonly browsing: Set<string>
   // Conversations whose wire log this client follows (debug.wireEntries).
   readonly wiring: Set<string>
+  watchingWechat?: boolean
   // The usage window kinds this client reads, as it last named them (usage.list).
   readonly usageKinds: Set<string>
   notify<N extends RpcNotificationName>(name: N, params: RpcNotificationParams<N>): void
@@ -53,6 +54,9 @@ export function holdToChannelTools(connection: Connection, conversationId: strin
 export function ownsChannelTools(connection: Connection, conversationId: string): boolean {
   return connection.channelTools?.conversationId === conversationId
 }
+
+// What a connection held to a conversation's channel tools may call, each for that conversation alone.
+const CHANNEL_TOOLS_METHODS: ReadonlySet<string> = new Set(['channelTools.call', 'channelTools.list', 'conversations.ownsProcess'])
 
 export type RpcHandlers = {
   [M in RpcMethod]: (
@@ -111,7 +115,7 @@ export function startRpcServer(options: {
     if (connection.mobile && method !== 'system.hello' && !mobileMayCall(method, connection.mobile.access)) {
       return errorFrame(id, RPC_ERROR.rejected, `${method} is not available on this phone`, 'mobile-not-allowed')
     }
-    if (connection.channelTools && method !== 'channelTools.call') {
+    if (connection.channelTools && !CHANNEL_TOOLS_METHODS.has(method)) {
       return errorFrame(id, RPC_ERROR.rejected, `${method} is not available to a channel's tools`, 'channel-tools-only')
     }
     try {

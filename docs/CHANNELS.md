@@ -1,8 +1,8 @@
 # 聊天平台接入
 
-> Slack、飞书（含 Lark）和钉钉都已实现。飞书用真实的应用联调过，Lark、Slack 和钉钉还没有。实现状态见文末。
+> Slack、飞书（含 Lark）、钉钉和企业微信都已实现。飞书用真实的应用联调过，Lark 有用户用真实的应用在用，Slack 和钉钉还没有联调过。实现状态见文末。
 
-给智能体接上聊天平台：同事在 Slack、飞书、Lark 或钉钉里 @ 它，它读指定的项目来答疑、查问题；接入开启「允许创建任务」后，也能按工作指令把明确需求收进任务。它不改代码，也碰不到这台电脑上别的东西。
+给智能体接上聊天平台：同事在 Slack、飞书、Lark、钉钉或企业微信里 @ 它，它读指定的项目来答疑、查问题；接入开启「允许创建任务」后，也能按工作指令把明确需求收进任务。它不改代码，也碰不到这台电脑上别的东西。
 
 不引入新的实体。智能体提供「是谁」（名称、工作指令、模型）；接入（代码里叫 channel）提供「在哪、谁能问、能看什么」。
 
@@ -45,7 +45,7 @@ Slack / 飞书  ⇄(出站长连接)⇄  channel-gateway（core 的子进程）
 
 ## 协议（`protocol/src/channel.ts`、`channel-platforms.ts`）
 
-功能标记 `channels`（没有 `ChannelService` 的 core 不宣布）。全部是新增，没有动 `PROTOCOL_VERSION`。这些方法都不在 `MOBILE_METHODS` 里。
+功能标记 `channels`（没有 `ChannelService` 的 core 不宣布）。新增企业微信时，`PROTOCOL_VERSION` 升到 20。桌面、core 和手机客户端需配套升级，daemon 协议不变。这些方法都不在 `MOBILE_METHODS` 里。
 
 - `ChannelFields`：用户填的部分。`profileId`、`platform`、`enabled`、`projectPaths`、`allowedUsers`、`allowedPlaces`（能 @ 它的群聊）、`allowDirect`、`dailyPerUser`（默认 20）、`dailyTotal`（200）、`maxConcurrent`（2）、`turnTimeoutSec`（300）。谁都不填就谁都问不了。
 - `Channel`：给客户端看的。多出 `id`、`stored`（存了哪几个凭据，永远不带值）、`tenant` / `tenantName` / `botUserId`（连上后平台说的）、`state`（`off` / `connecting` / `connected` / `failed`）、`error`。
@@ -93,11 +93,12 @@ Slack / 飞书  ⇄(出站长连接)⇄  channel-gateway（core 的子进程）
 
 - `channel-gateway-main.ts`：入口。IPC 断开就退出，每条消息先 `safeParse`。打包成 `channel-gateway.mjs`（`desktop/scripts/bundle-backend.mjs`）。
 - `channel-gateway-ipc.ts`：两个方向的消息，zod 判别联合，两边都解析。
-- `channel-gateway.ts`：`ChannelGateway` 按 core 给的全量名单开、换、关各个接入的连接，以及连接器登记表 `CONNECTORS`。
+- `channel-gateway.ts`：`ChannelGateway` 按 core 给的全量名单开、换、关各个接入的连接，以及连接器登记表 `CONNECTORS`。 凭据或连接选项变更时替换对应连接，已替换的连接不再上报事件，尚未下载完成的图片会立即报告失败。能归属到单个接入的启动和调用错误在网关内处理，其余未捕获异常由 core 退避重启网关。
 - `channel-connector.ts`：连接器接口。
 - `channel-slack.ts`：Slack 连接器。
 - `channel-feishu.ts`：飞书连接器；`channel-feishu-frame.ts` 是长连接帧的编解码。
 - `channel-dingtalk.ts`：钉钉连接器。
+- `channel-wecom.ts`：企业微信连接器。
 
 ```ts
 CoreToChannelGateway =
@@ -128,6 +129,18 @@ ChannelGatewayToCore =
 - **钉钉也是直接说的**，照官方 Node SDK（`dingtalk-stream` 的 `DWClient`）的做法：`POST /v1.0/gateway/connections/open` 带 Client ID / Secret，只订阅机器人消息（`CALLBACK` `/v1.0/im/bot/messages/get`），拿到 `endpoint` 和 `ticket` 连 WebSocket。帧是 JSON：`SYSTEM` 的 `ping` 原样回，`disconnect` 就换一条连接；`CALLBACK` 是机器人消息，ACK 是回一条带它 `messageId` 的 `{code:200}`，同样等 core 回 `accepted` 才发（钉钉一分钟没收到会重推）。建连接被拒（4xx）报 `failed` 不再重试。
 - 钉钉的消息：`conversationType` 1 是 `direct`，2 且 `isInAtList` 的是 `mention`；没有 `senderStaffId` 的（外部联系人）连接器自己 ACK。`place` 是 `conversationId`，`messageId` 和去重键是 `msgId`，`thread` 永远是 null：机器人不能在话题里回答。`tenant` 是 `senderCorpId`；单聊不带时用机器人所在组织（企业内部机器人只和自己组织的人单聊），群里不带的是外部群，记成 `external`，于是对不上。机器人所在组织（`chatbotCorpId`）从第一条消息得知，连接器在交出这条消息之前先报一次 `state` 回填 `tenant`；钉钉不给组织名，界面只写「已连接」。
 - 钉钉的回答优先走消息里带的 `sessionWebhook`（主机必须是 `oapi.dingtalk.com` / `api.dingtalk.com`，离过期不到 10 秒就不用），Markdown 消息，群里第一段末尾 @ 提问人（`at.atUserIds`），后面几段不再 @。webhook 过期、不认或回了错，就用 `oauth2/accessToken` 换的 token 走机器人消息接口：群 `robot/groupMessages/send`，单聊 `robot/oToMessages/batchSend`，模板 `sampleMarkdown`；这两个接口不能 @ 人，也没有幂等键。webhook 回 `130101`（一分钟超过 20 条）等 3 秒再发。机器人不能给消息加表情，平台描述里 `reactions` 是 false，core 不发 👀。图片用消息里的 `downloadCode` 调 `robot/messageFiles/download` 换一个签名的下载地址再取，给 core 的 `ref` 是下载码的哈希（下载码有几百个字符）。
+
+所有平台共用发送队列。交给网关前记录发送中，平台确认后记为送达。限流等明确可重试的情况按退避重试。未收到确认、发送超时或网关退出时，记录结果未确认并让出发送位置，避免重复发送或阻塞同一聊天的后续消息。渠道请求记录和任务回传记录都能看到投递结果。
+
+## 企业微信
+
+在企业微信的「智能机器人」手动创建机器人，选「API 模式创建 → 使用长连接」。在 Antumi「智能体 → 聊天平台」选择「添加企业微信」，填 Bot ID 和 Secret，选项目，设置用户和群白名单。同事私聊或在群里 @ 一次，可从权限提示里取得机器人实际收到的用户 ID 和群 ID。用户 ID 按机器人隔离，同一个机器人同时只能保持一条长连接。更换机器人需重新添加接入，Secret 可以单独更新。
+
+群里每轮都需要 @。同一个人在同一个群里的提问共用会话，私聊单独保存。空闲四小时后开启新会话，之前排队的提问仍归原会话。企业微信接入只开放项目读取工具。支持文字和图片，文件与语音暂不处理。
+
+网关封装企业微信官方 SDK，通过出站 WebSocket 鉴权、接收消息和发送。普通消息按机器人作用域与用户及群白名单校验。每轮保存入站的回复地址，使用回调的 `req_id` 打开处理气泡并发回最终回答。断线重连时可继续已有的气泡。网关重启或气泡失效时，结果可作为同一聊天内的普通消息发送。发送回执不明确时不自动再发，避免同一条回答出现两次。请求记录显示最终回答的投递状态。
+
+图片仅在通过白名单和额度检查后下载。下载地址和解密密钥只存在网关内存，下载限制为 HTTPS 公网地址，实际连接绑定经过校验的地址。解密后仍经过 Antumi 附件校验。回复通过现有的输出脱敏，按 UTF-8 字节分段。连接、回执和恢复行为用本地模拟平台验证，真实企业微信租户联调单独记录。
 
 ## 入站处理（`core/src/channel-service.ts` 的 `ingest`）
 
@@ -203,6 +216,7 @@ ChannelGatewayToCore =
 claude -p --verbose --output-format stream-json --input-format stream-json --include-partial-messages
   --permission-prompt-tool stdio --permission-mode default
   --restricted --tools "" --strict-mcp-config --setting-sources "" --disable-slash-commands --no-chrome
+  --settings '{"autoMemoryEnabled":false,"env":{"CLAUDE_CODE_DISABLE_AUTO_MEMORY":"1"}}'
   --mcp-config '{"mcpServers":{"antumi":{…,"args":[…,"--tool-set","channel"]}}}'
   --allowedTools mcp__antumi__project_list,mcp__antumi__project_search,mcp__antumi__project_read
   --system-prompt <提示词>
@@ -220,11 +234,13 @@ claude -p --verbose --output-format stream-json --input-format stream-json --inc
 
 - 启动前核对 CLI 至少为 0.160.1；不认识的版本或配置直接拒绝启动（`--strict-config`）。普通 Codex 会话不受此版本检查影响。
 - `features.shell_tool=false`、`unified_exec=false`，同时关闭本地图片查看、浏览器、电脑操作、图片生成、子智能体、记忆、目标、code mode、插件、Apps 和 hooks；禁用 web search、宿主技能发现和 `AGENTS.md` 读取。命令行只配置 Antumi 的 channel MCP，`enabled_tools` 是登记表里的工具。
+- code mode 关闭，但保留它的宿主（`code_mode_host`）：0.172 起 gpt-6.2-astra 等模型标为 code-mode-only，只能写 JS 交给 `exec`、在宿主里调工具，关掉宿主就读不了项目。宿主里的 `tools` 只有上面开放的工具，没有 `exec_command`；`apply_patch` 因为 `environments: []` 没有执行环境，写不了文件；JS 跑在没有 Node、文件系统和网络的 V8 隔离环境里。普通模型拿到的工具列表不变。
+- Antumi 的 MCP 设 `default_tools_approval_mode="approve"`：`task_create` 不是只读工具，Codex 默认要人批准，而 `approval_policy="never"` 下批准请求会直接被拒。渠道里没人能批准，由 core 把关（只开放 `enabled_tools`、只读授权项目、建任务要看「允许创建任务」和项目名），和 Claude 的 `--allowedTools`、Pi 的 `--tools` 一样预先批准这份清单。
 - 每个 stage 的 `CODEX_HOME`、`HOME`（Windows 还有 `USERPROFILE`）都是私有启动目录。账号来源只共享 `auth.json`，硬链接让凭据刷新仍写回选中账号；跨卷时用文件链接，无法建立链接就拒绝启动。模型服务商仍走普通的服务商启动配置，不需要账号凭据。用户的配置、MCP、插件、技能和其他会话均不带入。
 - `sessions` 只链接到当前会话自己的持久目录，因此重启可继续原线程；启动目录随 stage 清理，历史随会话清理。Codex 自带的固定系统技能说明可能仍被注入，但没有读取技能或执行其指令的本机工具。
 - 线程新建和恢复都使用 channel 的完整 `baseInstructions`，清空额外 developer instructions，并强制 `approvalPolicy: never`、只读沙箱；新线程和每次 `turn/start` 都带 `environments: []`。图片由宿主传入 `localImage` 后直接转成模型图片内容，不开放本地图片读取工具。
 - 不请求 `skills/list`，不提供或执行斜杠命令。Codex 仍列出 `request_user_input`（普通模式下不可用，core 也会拒绝提问）和 MCP 资源读取入口（仅能访问此 channel MCP，它不提供资源）；它们不能读本机文件或增加服务器。
-- `codex-lockdown-live.test.ts` 用真实 CLI、本地模拟 Responses 服务和真实 channel MCP handler / 项目工具，验证工具清单、强行调用 shell / 本地图片工具被拒、项目读取、越界拒绝、图片输入及跨进程恢复。设 `ANTUMI_LIVE_CODEX_LOCKDOWN=1` 才运行，不使用真实账号或付费模型。
+- `codex-lockdown-live.test.ts` 用真实 CLI、本地模拟 Responses 服务和真实 channel MCP handler / 项目工具，验证工具清单、强行调用 shell / 本地图片工具被拒、项目读取、越界拒绝、图片输入及跨进程恢复；另对普通模型（gpt-6）和 code-mode-only 模型（gpt-6.2-astra）各跑一次读项目加建任务，确认无需批准、宿主可用，且宿主里没有 shell、写不了文件。设 `ANTUMI_LIVE_CODEX_LOCKDOWN=1` 才运行，不使用真实账号或付费模型。
 
 **Pi 的锁死运行**（`pi-command.ts`、`pi-extension.ts`、`pi-lockdown.ts`、`pi-rpc.ts`）：
 
@@ -303,12 +319,12 @@ claude -p --verbose --output-format stream-json --input-format stream-json --inc
 
 ## 扩展点
 
-三个方向各有一个接口，新增时只动自己那一块：
+三个方向各有一个接口。能用现有接口表达的行为，集中改对应的扩展点：
 
 | 要加的 | 改哪里 | 不用改的 |
 |---|---|---|
 | **新的外部智能体** | descriptor 设 `lockdown`；适配器实现 `launch.lockdown`；通过 `agents/lockdown.test.ts` | `ChannelService`、网关、桌面端、协议 |
-| **新的聊天平台** | `ChannelPlatform` 枚举加一项；`protocol/src/channel-platforms.ts` 加一条平台描述；网关加 `channel-<平台>.ts`；core 加一个输出格式器 | 入站流程、额度、队列、外部会话、工具 |
+| **新的聊天平台** | `ChannelPlatform` 枚举加一项；`protocol/src/channel-platforms.ts` 加一条平台描述；网关加 `channel-<平台>.ts`；core 加一个输出格式器 | 复用入站流程、额度、队列和受限会话；回复上下文的现有限制见下文 |
 | **新的工具**（三期的固定查询） | `core/src/channel-tools/` 下加一个文件并登记 | Agent 适配器（工具名经 `lockdown.tools` 传入） |
 
 - **平台描述**（`protocol/src/channel-platforms.ts`，纯数据，core 和桌面端共用，仿 `AgentDescriptor`）：
@@ -338,6 +354,12 @@ claude -p --verbose --output-format stream-json --input-format stream-json --inc
 - **输出格式器**（`core/src/channel-output.ts`）：打码、路径改写、分段是共用的；只有最后一步「Markdown → 平台格式」按平台登记（`FORMATTERS satisfies Record<ChannelPlatform, …>`）。
 - **工具登记表**（`core/src/channel-tools/index.ts` 的 `CHANNEL_TOOLS`）：每个工具用 `channelTool({ name, description, inputSchema, params, run(scope, args) })` 定义，`scope` 里只有接入的项目根和 core 按权限提供的任务收集回调。MCP 侧按登记表注册，`lockdown.tools` 也从它生成，所以加工具不用碰适配器。文件仍然只能读，创建任务由接入的开关单独授权。
 
+### 回复上下文的扩展限制
+
+企业微信用入站回调的 `req_id` 回复原消息。目前公共 IPC 和发送队列的载荷有 `wecom` 字段，请求表用 `channel_requests.wecom_reply` 保存它。各平台已共用发送超时和投递结果，回复上下文仍由这套企微专用字段传递。
+
+下次接入也需要回调标识或有时效的回复地址的平台时，将回复上下文改成可选的通用字段。由连接器生成、校验并解释平台专用内容，core 只按请求保存并转交。目标聊天、回复用途、授权与投递结果仍用公共字段处理。迁移需保留已有企微请求和待发消息的路由，并用模拟平台验证新增一种回复上下文不需要再给共享 IPC、队列或请求表增加平台专用字段。
+
 ## 从消息创建任务
 
 接入的 `allowTaskCreation` 是可选字段，默认关闭；保存旧客户端没带这个字段的配置时保留已有值。core 用 `channel-tasks` 功能标记告诉桌面端是否支持这个开关。它授权的是收集需求，不是启动任务或执行代码。
@@ -352,13 +374,18 @@ claude -p --verbose --output-format stream-json --input-format stream-json --inc
 
 > 收到明确的开发、修复或调查请求时，结合项目内容判断是否属于项目范围、目标是否清楚、是否具备推进条件。满足条件就创建任务，写明需求、已知背景和验收标准，并回复任务编号。普通咨询直接回答；关键信息缺失时先追问。
 
+## 主人在聊天平台上同意、结果回到原话题
+
+> 状态：结果回到原话题（接入的「任务的进展回到原话题」）和飞书、Lark 的卡片（「在卡片上开始和验收」）已实现，默认都关，没有在真实平台上联调。完整方案见 [CHANNEL-LOOP.md](CHANNEL-LOOP.md)。
+
+从消息建的任务，进展（开始、待验收的总结和 PR、完成、取消）回到提出需求的那条消息下；飞书和 Lark 上，主人可以在卡片上点「开始执行」，提问人可以在卡片上验收或退回，退回后由主人点「继续执行」返工。按钮只信平台推来的操作人，按钮里只放一次性令牌。
+
 ## 借鉴与避开
 
 | 来源 | 借鉴 | 避开 |
 |---|---|---|
 | lobehub | 只有主人能用本机工具（判断不了就拒绝）；Markdown 转换和分段；机器人挂在 agent 上（`agentBotProviders`） | 聊天里没有按人的限额 |
 | multica | 先去重后查身份；不存内容的丢弃记录；会话隔离键和回复目标分开 | 对聊天来源没有工具限制 |
-| codeg | — | 飞书不过滤发送人；群里谁都能批审批 |
 | OpenClaw | 默认要 @、群聊白名单；只把获准的人的话给模型 | 私聊默认共用一个会话；技能市场；CVE-2026-25253 |
 | Hermes | 默认拒绝；每人一个会话；去重落盘；投递记录 | `approvers: *`；靠路径黑名单当沙箱 |
 | Claude in Slack | 上下文只含提问人自己的消息 | — |
@@ -416,14 +443,19 @@ claude -p --verbose --output-format stream-json --input-format stream-json --inc
 | | 状态 |
 |---|---|
 | 锁死的 Claude Code | 用真的 CLI 验证过（`lockdown-live.test.ts`，2026-11-15） |
-| 锁死的 Codex | 用真的 CLI 0.160.1 和本地模拟模型验证过（`codex-lockdown-live.test.ts`，2026-11-15），尚未用 Codex 在真实平台提问联调 |
+| 锁死的 Codex | 用真的 CLI 0.160.1 和本地模拟模型验证过（`codex-lockdown-live.test.ts`，2026-11-15），0.160.1 和 0.172.0 上的读项目、建任务和 code-mode-only 模型于 2026-12-01 验证，尚未用 Codex 在真实平台提问联调 |
 | 锁死的 Pi | 用真的 CLI 1.3.0 和本地模拟模型验证过（`pi-lockdown-live.test.ts`，2026-11-15），尚未用 Pi 在真实平台提问联调 |
 | 网关子进程 | 从源码 fork 起来，用假 token 连真的 Slack API，得到 `invalid_auth` 并显示在界面上 |
 | 桌面端「聊天平台」区块 | 在一次性的测试实例里用界面添加、保存、看到失败状态 |
 | 从 Slack 提问到回答 | 只对本地的假 Slack 验证过。**真实的 Slack 工作区没有联调过**：需要建一个应用、拿到两个 token |
+| 从企业微信提问到回答 | 已通过本地 WebSocket 及渠道服务测试，真实企业微信租户尚未联调 |
 | 从钉钉提问到回答 | 只对本地的假钉钉验证过，帧格式照官方 Node SDK（`dingtalk-stream` 2.1.6-beta.1）写的。**真实的钉钉应用没有联调过** |
-| 从 Lark 提问到回答 | 只对本地的假飞书验证过，接口和帧与飞书相同，只换了域名。**真实的 Lark 应用没有联调过** |
+| 从 Lark 提问到回答 | 接口和帧与飞书相同，只换了域名。有用户用真实的 Lark 应用接入，提问和回答正常（2026-11-27 的用户反馈）；我们自己没有联调过 |
 | 从飞书提问到回答 | 用真实的飞书应用联调通过（2026-11-15）：应用建在飞书个人账号自己的组织里，从桌面端填凭据、连上长连接，到在飞书里提问收到回答。帧格式照官方 Node SDK 1.76.0 写的 |
 | 打包后的应用 | `channel-gateway.mjs` 能打出来，没有在安装包里跑过 |
+| 任务的进展回到原话题 | 对本地的假 Slack、假飞书、假钉钉验证过连接器的 @ 人和发送；没有在真实平台上联调 |
+| 卡片上开始和验收 | 卡片回调的帧和响应照飞书官方 Node SDK 1.74 写，对本地的假飞书验证过；没有在真实飞书上联调 |
+| 飞书工具 | 用真实的飞书应用调过托管 MCP 的 `tools/list` 和只读调用；新建、修改文档和开权限只对本地的假飞书验证过。Lark 用一个用户的真实应用调过 `tools/list` 和 `fetch-doc`（2026-11-27） |
+| 话题里免 @ | 只对本地的假飞书验证过；要开 `im:message.group_msg` 才能在真实飞书上试 |
 
-没做的：主人接手会话；串里只有一个人时免 @；进度更新；固定查询工具；除 Claude Code、Codex、Pi 外的 Agent。
+没做的：主人接手会话；进度更新；固定查询工具；除 Claude Code、Codex、Pi 外的 Agent；Slack 和钉钉的卡片、Slack 话题里免 @（设计见 [CHANNEL-LOOP.md](CHANNEL-LOOP.md)）。

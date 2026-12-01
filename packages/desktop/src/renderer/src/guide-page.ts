@@ -4,7 +4,7 @@ import en from '../../../../../docs/GETTING-STARTED.en.md?raw'
 import { t } from './i18n'
 
 // The guide's screenshots, bundled; the guide names them relative to docs/, as GitHub shows it.
-const IMAGES = import.meta.glob<string>('../../../../../docs/assets/guide/*.png', { eager: true, query: '?url', import: 'default' })
+const IMAGES = import.meta.glob<string>('../../../../../docs/assets/guide/*.{png,svg}', { eager: true, query: '?url', import: 'default' })
 
 export function guideImage(src: string): string | undefined {
   return IMAGES[`../../../../../docs/${src}`]

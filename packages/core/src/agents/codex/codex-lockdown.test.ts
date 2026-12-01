@@ -31,8 +31,10 @@ describe('Codex channel launch', () => {
       'features.multi_agent=false', 'features.multi_agent_v2=false', 'features.plugins=false', 'features.hooks=false',
       'features.apps=false', 'features.skip_host_skill_discovery=true', 'web_search="disabled"', 'project_doc_max_bytes=0',
       'approval_policy="never"', 'sandbox_mode="read-only"',
-      'mcp_servers.antumi={command="node",args=["mcp.mjs","--tool-set","channel"],enabled_tools=["project_read"],env={"ELECTRON_RUN_AS_NODE"="1"}}'
+      'mcp_servers.antumi={command="node",args=["mcp.mjs","--tool-set","channel"],enabled_tools=["project_read"],default_tools_approval_mode="approve",env={"ELECTRON_RUN_AS_NODE"="1"}}'
     ]))
+    expect(command.args).toContain('features.code_mode=false')
+    expect(command.args).not.toContain('features.code_mode_host=false')
   })
 
   it('shares only credentials with the selected account and only its own history between stages', async () => {

@@ -3,7 +3,8 @@ import { currentShortcutLabel } from './keyboard-shortcuts'
 
 type ComposerKeys = { send: string; steer: string; interrupt: string }
 
-export function workingPlaceholder({ awaiting, queueable, steerable }: { awaiting: boolean; queueable: boolean; steerable: boolean }, keys: ComposerKeys = {
+// interruptSendable: the steer key stops the turn and sends instead, for an agent that takes nothing into it.
+export function workingPlaceholder({ awaiting, queueable, steerable, interruptSendable = false }: { awaiting: boolean; queueable: boolean; steerable: boolean; interruptSendable?: boolean }, keys: ComposerKeys = {
   send: currentShortcutLabel('send-message'), steer: currentShortcutLabel('steer-message'), interrupt: currentShortcutLabel('interrupt-turn')
 }): string {
   if (!queueable && awaiting) return t('composerPlaceholder.answerTheRequestAboveFirst')
@@ -12,6 +13,6 @@ export function workingPlaceholder({ awaiting, queueable, steerable }: { awaitin
   return t('composerPlaceholder.queueWithKeys', {
     prefix: awaiting ? t('composerPlaceholder.answerTheRequestAboveFirst_2252') : '',
     send: keys.send ? t('composerPlaceholder.queueKey', { keys: keys.send }) : '',
-    steer: steerable && keys.steer ? t('composerPlaceholder.steerKey', { keys: keys.steer }) : '', interrupt
+    steer: !keys.steer ? '' : steerable ? t('composerPlaceholder.steerKey', { keys: keys.steer }) : interruptSendable ? t('composerPlaceholder.interruptSendKey', { keys: keys.steer }) : '', interrupt
   })
 }

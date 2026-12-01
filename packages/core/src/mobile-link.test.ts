@@ -32,6 +32,17 @@ function handlers(mobile: () => MobileService, calls: string[]): RpcHandlers {
       calls.push(`interrupt ${id}`)
       return { ok: true }
     },
+    'conversations.delete': ({ id }) => {
+      calls.push(`delete ${id}`)
+      return { ok: true }
+    },
+    'conversations.setArchived': ({ id, archived }) => {
+      calls.push(`archive ${id}`)
+      return {
+        id, title: '', titleLocked: false, agent: 'codex', workspacePath: '/project', projectPaths: [],
+        managedWorkspace: false, sessionId: null, createdAt: 0, updatedAt: 0, archivedAt: archived ? 1 : null
+      }
+    },
     'files.read': () => {
       calls.push('files.read')
       throw new Rejection('unexpected')
@@ -147,23 +158,44 @@ describe('the phone link', () => {
   })
 
   it('holds a phone to its access, before any handler runs, and sends it only its notifications', async () => {
-    const { connection } = await pair(generateKeyPair())
+    const phone = generateKeyPair()
+    const { connection, computerKey } = await pair(phone)
     expect(await connection.call('conversations.list', {})).toEqual([])
     await expect(connection.call('conversations.interrupt', { id: '00000000-0000-4000-8000-000000000000' })).rejects.toMatchObject({ reason: 'mobile-not-allowed' })
+    await expect(connection.call('conversations.delete', { id: '00000000-0000-4000-8000-000000000000' })).rejects.toMatchObject({ reason: 'mobile-not-allowed' })
+    await expect(connection.call('conversations.setArchived', { id: '00000000-0000-4000-8000-000000000000', archived: true })).rejects.toMatchObject({ reason: 'mobile-not-allowed' })
     await expect(connection.call('files.read', { roots: ['/'], path: '/etc/hosts' })).rejects.toBeInstanceOf(RpcError)
     expect(calls).toEqual([])
 
     const seen: string[] = []
     connection.on('conversations.deleted', ({ id }) => seen.push(`deleted ${id}`))
     connection.on('git.changed', () => seen.push('git'))
+    connection.on('tasks.reviewReady', ({ id, taskId }) => seen.push(`review ${id} ${taskId}`))
     server.broadcast('git.changed', {})
     server.broadcast('conversations.deleted', { id: '11111111-1111-4111-8111-111111111111' })
-    await until(() => (seen.length > 0 ? true : undefined))
-    expect(seen).toEqual(['deleted 11111111-1111-4111-8111-111111111111'])
+    const delivery = { id: '21d98f36-e912-44ca-b990-bbac0f48895b', taskId: '7504e048-33ca-4672-8c77-75ad298eec6c' }
+    server.broadcast('tasks.reviewReady', delivery)
+    await until(() => (seen.length >= 2 ? true : undefined))
+    expect(seen).toEqual(['deleted 11111111-1111-4111-8111-111111111111', `review ${delivery.id} ${delivery.taskId}`])
+    await expect(connection.call('tasks.move', { id: delivery.taskId, status: 'done' })).rejects.toMatchObject({ reason: 'mobile-not-allowed' })
 
     mobile.setAccess(connection.welcome.deviceId, 'operate')
-    expect(await connection.call('conversations.interrupt', { id: '00000000-0000-4000-8000-000000000000' })).toEqual({ ok: true })
+    expect(await connection.closed).toBe('replaced')
+    const operate = await connectMobile({ urls: url(), mode: 'connect', staticKey: phone, computerKey, hello: { name: 'Pixel', platform: 'android', app: 'test' } })
+    open.push(operate)
+    expect(operate.welcome.access).toBe('operate')
+    expect(await operate.call('conversations.interrupt', { id: '00000000-0000-4000-8000-000000000000' })).toEqual({ ok: true })
     expect(calls).toEqual(['interrupt 00000000-0000-4000-8000-000000000000'])
+    expect(await operate.call('conversations.setArchived', { id: '00000000-0000-4000-8000-000000000000', archived: true })).toMatchObject({ archivedAt: 1 })
+    expect(await operate.call('conversations.delete', { id: '00000000-0000-4000-8000-000000000000' })).toEqual({ ok: true })
+    expect(calls.slice(1)).toEqual(['archive 00000000-0000-4000-8000-000000000000', 'delete 00000000-0000-4000-8000-000000000000'])
+    mobile.setAccess(operate.welcome.deviceId, 'view')
+    expect(await operate.closed).toBe('replaced')
+    const view = await connectMobile({ urls: url(), mode: 'connect', staticKey: phone, computerKey, hello: { name: 'Pixel', platform: 'android', app: 'test' } })
+    open.push(view)
+    expect(view.welcome.access).toBe('view')
+    await expect(view.call('conversations.delete', { id: '00000000-0000-4000-8000-000000000000' })).rejects.toMatchObject({ reason: 'mobile-not-allowed' })
+    expect(calls).toHaveLength(3)
   })
 
   it('does not wait out an address that never answers before trying the next', async () => {

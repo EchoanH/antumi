@@ -1,15 +1,15 @@
 import { SupportActions } from './ContactAuthor'
 import { getLocale, t, tr } from '../i18n'
 import { useEffect, useId, useState, type ReactNode } from 'react'
-import { AGENT_KINDS, agentDescriptor, agentReadiness, type AgentCliInstallation, type AgentKind, type DetectedAgent, type EnvironmentCheck } from '@antumi/protocol'
-import { refreshAgentCli, upgradeAgentCli, cancelAgentCliUpgrade, selectConversation, installAgentCli, refreshEnvironment, showTerminal, useCore } from '../core-store'
+import { AGENT_KINDS, AUTO_BACKEND, agentDescriptor, agentReadiness, backendChoice, backendChoices, type AgentCliInstallation, type AgentKind, type DetectedAgent, type EnvironmentCheck } from '@antumi/protocol'
+import { refreshAgentCli, upgradeAgentCli, cancelAgentCliUpgrade, selectConversation, installAgentCli, refreshEnvironment, showTerminal, setChatSettings, useCore } from '../core-store'
 import { cliStatusText, cliErrorText, cliBackendOutdated, cliChannelText, cliCompatibilityText } from '../agent-cli-text'
 import { checkStatusText } from '../environment-text'
 import { agentLabel, reasonText } from '../labels'
 import { setPreference, usePreferences } from '../preferences'
 import { CopyButton } from './CopyButton'
 import { AgentIcon, RefreshIcon } from './icons'
-import { Toggle } from './SettingsControls'
+import { Segmented, Toggle } from './SettingsControls'
 import { agentReadinessText } from '../agent-readiness-text'
 import { useProviderProbes } from '../provider-probes'
 import { IntegrationHelp } from './IntegrationHelp'
@@ -29,6 +29,32 @@ function Fix({ label, command }: { label: string; command: string }) {
       <code>{command}</code>
       <CopyButton text={command} label={t('InstalledAgentsSettings.copyCommand')} />
     </p>
+  )
+}
+
+// For an agent with more than one backend: which new conversations run on (agent-backend.ts).
+function BackendControl({ kind, active }: { kind: AgentKind; active?: string | null }) {
+  const labelId = useId()
+  const settings = useCore((s) => s.chatSettings)
+  // An older core keeps no choice.
+  if (!settings?.agentBackends) return null
+  const { backendNames } = agentDescriptor(kind, getLocale())
+  const name = (backend: string) => backend === AUTO_BACKEND ? t('InstalledAgentsSettings.backendAuto') : backendNames?.[backend] ?? backend
+  return (
+    <div>
+      <div className="agent-install-actions">
+        <span id={labelId} className="settings-row-description">{t('InstalledAgentsSettings.backend')}</span>
+        <Segmented<string>
+          labelId={labelId}
+          value={backendChoice(settings, kind) ?? AUTO_BACKEND}
+          options={backendChoices(kind).map((value) => ({ value, label: name(value) }))}
+          onChange={(next) => void setChatSettings({ agentBackends: { [kind]: next } })}
+        />
+      </div>
+      <p className="settings-row-description">
+        {active ? t('InstalledAgentsSettings.backendActive', { active: name(active) }) : t('InstalledAgentsSettings.backendHint')}
+      </p>
+    </div>
   )
 }
 
@@ -223,6 +249,7 @@ function AgentRow({ kind, check, enabled, last }: { kind: AgentKind; check: Envi
             </span>
           </div>
         ) : (readiness.state === 'needs-account' || readiness.state === 'needs-provider' || readiness.state === 'unknown-auth' || readiness.state === 'authorize-on-use') && <Fix label={t('InstalledAgentsSettings.signIn')} command={agentDescriptor(kind, getLocale()).environment.signIn} />}
+        {backendChoices(kind).length > 0 && <BackendControl kind={kind} active={check.runtime?.active} />}
         <CliMaintenance kind={kind} check={check} />
       </div>
       <div className="settings-row-control">
@@ -262,6 +289,7 @@ function MissingAgentRow({ kind, installation }: { kind: AgentKind; installation
           <span className="agent-row-pill">{environment.missing?.status ?? (appFound ? t('InstalledAgentsSettings.cliNotFound') : t('AgentPicker.notInstalled'))}</span>
         </div>
         <p className="settings-row-description">{environment.missing?.hint ?? (appFound ? t('InstalledAgentsSettings.appDetectedInstallItsCliToUseIt', { value1: agentLabel(kind) }) : environment.role)}</p>
+        {backendChoices(kind).length > 0 && <BackendControl kind={kind} active={null} />}
         {!installation && <Fix label={t('InstalledAgentsSettings.install')} command={environment.install} />}
         {installation && (
           <div className="agent-install-actions">

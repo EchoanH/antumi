@@ -8,6 +8,7 @@ import { OPENCODE_MODES, OpenCodeAcp } from './opencode-acp'
 import { detectOpenCode, opencodeCatalog, opencodeInstallation, requireOpenCode } from './opencode-cli'
 import { PROVIDER_KEY_ENV, PROVIDER_MARK_ENV } from '../../provider-launch'
 import { opencodeConfig, opencodeProviderModels } from './opencode-config'
+import { opencodeRewind } from './opencode-rewind'
 
 const readyFile = (stage: AgentStage) => mcpReadyFile(stage, 'opencode')
 // It starts the server with its own, after loading its config and providers.
@@ -42,8 +43,9 @@ export const opencode: AgentAdapter = {
   // Antumi sets the mode over ACP, so a stage always starts in one OpenCode has.
   fallbackMode: 'ask',
   // A session belongs to its folder: loading it from another is refused. Its ACP forks a session
-  // whole (session/fork), with no point to stop at.
-  session: { preassignedId: false, folderBound: true, nativeFork: 'latest' },
+  // whole (session/fork), with no point to stop at; its own API takes one back to any message, the
+  // files too, while no process holds it.
+  session: { preassignedId: false, folderBound: true, nativeFork: 'latest', rewind: { messages: 'any', files: true, outside: opencodeRewind } },
   // It starts a server of its own and loads its providers' models before it answers.
   startTimeoutMs: 60_000,
   // Its agents allow every tool unless the user's config says otherwise, Antumi's terminal tools

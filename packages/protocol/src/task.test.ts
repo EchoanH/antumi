@@ -153,6 +153,7 @@ describe('a task in the chat view', () => {
     expect(checkStart(task({ ...ready, conversationId: 'c' }), done)).toBeNull()
     expect(checkStart(task({ ...ready, status: 'running' }), done)).toBe('not-pending')
     expect(checkStart(task({ agent: 'claude' }), done)).toBe('missing-repo')
+    expect(checkStart(task({ ...ready, sourceInvestigationOnly: true }), done)).toBe('missing-repo')
     expect(checkStart(task({ ...ready, agent: null }), done)).toBe('missing-agent')
   })
 

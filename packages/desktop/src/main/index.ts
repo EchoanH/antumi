@@ -6,7 +6,8 @@ import { spawn } from 'node:child_process'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, screen, session, shell, Tray, type OpenDialogOptions, type WebContents } from 'electron'
 import { z } from 'zod'
-import { PLUGIN_PAGE_SCHEME, PluginPageFiles, resolveUiLocale, UiLocale } from '@antumi/protocol'
+import { AgentPreviewRef, connectRpc, coreUrl, PLUGIN_PAGE_SCHEME, PluginPageFiles, resolveUiLocale, UiLocale } from '@antumi/protocol'
+import { AGENT_PREVIEW_SCHEME } from '../shared/agent-preview'
 import { CloseBehavior, CloseConfirmResponse, DEFAULT_CLOSE_BEHAVIOR, supportsSystemTray } from '../shared/close-behavior'
 import { readCloseBehavior, writeCloseBehavior } from './close-behavior-store'
 import { trayIconPath, trayMenuTemplate, WindowCloseController } from './system-tray'
@@ -30,7 +31,10 @@ import { AppUpdater, InstallBlocked } from './app-update'
 import { bundleOf, leftovers, stageFromDmg, swapBlocked, swapInto } from './app-bundle-swap'
 import { appImageBlocked, replaceAppImage } from './app-image-swap'
 import { VisualizationPages } from './visualization-pages'
+import { AgentPreviewPages } from './agent-preview-pages'
 import { PluginPageBundles } from './plugin-page-bundles'
+import { WallpaperStore } from './wallpaper-store'
+import { WALLPAPER_DIALOG_EXTENSIONS, WALLPAPER_SCHEME, MAX_WALLPAPER_BYTES } from '../shared/wallpaper'
 import { VISUALIZATION_SCHEME } from '../shared/visualization-policy'
 import { previewHtml } from './preview-html'
 
@@ -162,11 +166,15 @@ ipcMain.handle('antumi:close-confirm-response', async (event, response: unknown)
 const PREVIEW_SCHEME = 'antumi-preview'
 protocol.registerSchemesAsPrivileged([
   { scheme: PREVIEW_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+  { scheme: AGENT_PREVIEW_SCHEME, privileges: { standard: true, secure: true, stream: true } },
   { scheme: VISUALIZATION_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } },
-  { scheme: PLUGIN_PAGE_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } }
+  { scheme: PLUGIN_PAGE_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } },
+  { scheme: WALLPAPER_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } }
 ])
 const visualizationPages = new VisualizationPages()
+const agentPreviewPages = new AgentPreviewPages()
 const pluginPages = new PluginPageBundles()
+const wallpaperStore = new WallpaperStore(join(app.getPath('userData'), 'wallpaper'))
 
 const PREVIEW_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8', '.svg': 'image/svg+xml', '.css': 'text/css; charset=utf-8',
@@ -178,18 +186,18 @@ const PREVIEW_TYPES: Record<string, string> = {
 // The page may style itself and run its own scripts, but reach nothing else: no network, no other
 // frames, no forms, no parent. The renderer's sandbox on the frame keeps it off the app too. The
 // frame has no origin of its own (sandboxed), so its files are named by scheme rather than 'self'.
-const PREVIEW_POLICY = [
-  "default-src 'none'", `style-src ${PREVIEW_SCHEME}: 'unsafe-inline'`, `img-src ${PREVIEW_SCHEME}: data: blob:`, `font-src ${PREVIEW_SCHEME}: data:`,
-  `script-src ${PREVIEW_SCHEME}: 'unsafe-inline'`, `media-src ${PREVIEW_SCHEME}: data: blob:`, "connect-src 'none'", "frame-src 'none'",
+const previewPolicy = (source: string) => [
+  "default-src 'none'", `style-src ${source} 'unsafe-inline'`, `img-src ${source} data: blob:`, `font-src ${source} data:`,
+  `script-src ${source} 'unsafe-inline'`, `media-src ${source} data: blob:`, "connect-src 'none'", "frame-src 'none'",
   "base-uri 'none'", "form-action 'none'"
 ].join('; ')
 
 const PREVIEW_MAX_BYTES = 32 * 1024 * 1024
 
-function previewResponse(real: string, body: Buffer): Response {
+function previewResponse(real: string, body: Buffer, source = `${PREVIEW_SCHEME}:`): Response {
   const type = PREVIEW_TYPES[extname(real).toLowerCase()] ?? 'application/octet-stream'
   const content = type.startsWith('text/html') ? previewHtml(body.toString('utf8')) : body
-  return new Response(content, { headers: { 'content-type': type, 'content-security-policy': PREVIEW_POLICY, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } })
+  return new Response(content, { headers: { 'content-type': type, 'content-security-policy': previewPolicy(source), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } })
 }
 
 async function servePreview(request: Request): Promise<Response> {
@@ -290,12 +298,12 @@ function loadRenderer(win: BrowserWindow, hash?: string): void {
   const owner = win.webContents.id
   // A visualization or a plugin page may run scripts, but cannot replace its sandbox with a remote
   // page, nor with another of its kind: only the renderer points a frame at one.
-  const framed = [PREVIEW_SCHEME, VISUALIZATION_SCHEME, PLUGIN_PAGE_SCHEME].map((scheme) => `${scheme}:`)
+  const framed = [PREVIEW_SCHEME, AGENT_PREVIEW_SCHEME, VISUALIZATION_SCHEME, PLUGIN_PAGE_SCHEME].map((scheme) => `${scheme}:`)
   win.webContents.on('will-frame-navigate', (event) => {
     const from = event.frame?.url ?? ''
-    if (!event.isMainFrame && (from.startsWith(`${VISUALIZATION_SCHEME}:`) || from.startsWith(`${PLUGIN_PAGE_SCHEME}:`) || !framed.some((scheme) => event.url.startsWith(scheme)) && event.url !== 'about:blank')) event.preventDefault()
+    if (!event.isMainFrame && (from.startsWith(`${AGENT_PREVIEW_SCHEME}:`) || from.startsWith(`${VISUALIZATION_SCHEME}:`) || from.startsWith(`${PLUGIN_PAGE_SCHEME}:`) || !framed.some((scheme) => event.url.startsWith(scheme)) && event.url !== 'about:blank')) event.preventDefault()
   })
-  const release = () => { visualizationPages.remove(owner); pluginPages.removeOwner(owner) }
+  const release = () => { visualizationPages.remove(owner); agentPreviewPages.remove(owner); pluginPages.removeOwner(owner) }
   win.webContents.on('destroyed', release)
   win.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) release() })
   // A file dropped outside a drop target would otherwise replace the app with that file.
@@ -498,6 +506,13 @@ ipcMain.handle('antumi:visualization-create', (event, document: unknown) => {
 ipcMain.handle('antumi:visualization-remove', (event, url: unknown) => {
   if (event.senderFrame === event.sender.mainFrame && typeof url === 'string') visualizationPages.remove(event.sender.id, url)
 })
+ipcMain.handle('antumi:agent-preview-create', (event, reference: unknown) => {
+  if (event.senderFrame !== event.sender.mainFrame) throw new Error('Invalid preview owner')
+  return agentPreviewPages.create(event.sender.id, AgentPreviewRef.parse(reference))
+})
+ipcMain.handle('antumi:agent-preview-remove', (event, host: unknown) => {
+  if (event.senderFrame === event.sender.mainFrame && typeof host === 'string') agentPreviewPages.remove(event.sender.id, host)
+})
 ipcMain.handle('antumi:plugin-page-create', (event, files: unknown) => {
   if (event.senderFrame !== event.sender.mainFrame) throw new Error('Invalid plugin page owner')
   return pluginPages.create(event.sender.id, PluginPageFiles.parse(files))
@@ -505,6 +520,34 @@ ipcMain.handle('antumi:plugin-page-create', (event, files: unknown) => {
 ipcMain.handle('antumi:plugin-page-remove', (event, url: unknown) => {
   if (event.senderFrame !== event.sender.mainFrame) throw new Error('Invalid plugin page owner')
   if (typeof url === 'string') pluginPages.remove(event.sender.id, url)
+})
+
+const validWallpaperSender = (event: Electron.IpcMainInvokeEvent) => event.senderFrame === event.sender.mainFrame && !requestPopup.owns(event.sender)
+ipcMain.handle('antumi:wallpaper-get', (event) => validWallpaperSender(event) ? wallpaperStore.getState() : null)
+ipcMain.handle('antumi:wallpaper-pick', async (event) => {
+  if (!validWallpaperSender(event)) return { ok: false, reason: 'invalid-file' }
+  const options: OpenDialogOptions = {
+    title: uiText('Choose background image', '选择背景图片'),
+    properties: ['openFile'],
+    filters: [{ name: uiText('Images', '图片'), extensions: [...WALLPAPER_DIALOG_EXTENSIONS] }]
+  }
+  const window = BrowserWindow.fromWebContents(event.sender)
+  const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
+  if (result.canceled || !result.filePaths[0]) return { ok: false, reason: 'canceled' }
+  return wallpaperStore.setFromFile(result.filePaths[0])
+})
+ipcMain.handle('antumi:wallpaper-set-file', (event, localPath: unknown) => {
+  if (!validWallpaperSender(event) || typeof localPath !== 'string') return { ok: false, reason: 'invalid-file' }
+  return wallpaperStore.setFromFile(localPath)
+})
+ipcMain.handle('antumi:wallpaper-set-bytes', (event, bytes: unknown) => {
+  if (!validWallpaperSender(event) || !(bytes instanceof Uint8Array)) return { ok: false, reason: 'invalid-file' }
+  if (bytes.byteLength > MAX_WALLPAPER_BYTES) return { ok: false, reason: 'too-large' }
+  return wallpaperStore.setFromBytes(bytes)
+})
+ipcMain.handle('antumi:wallpaper-clear', async (event) => {
+  if (!validWallpaperSender(event)) return false
+  return wallpaperStore.clear().then(() => true, () => false)
 })
 
 ipcMain.handle('antumi:core-endpoint', () => backend.coreEndpoint())
@@ -885,7 +928,8 @@ ipcMain.handle('antumi:update-automatic', (event, automatic: unknown) => {
 })
 ipcMain.handle('antumi:update-prerelease', (_event, prerelease: unknown) => updater?.setPrerelease(prerelease === true))
 
-// How often a daemon an update left running, busy at launch, is asked again whether it can go.
+// How often a daemon an update left running, busy at launch, is asked again whether it can go,
+// and a daemon that is gone is started again.
 const OLD_DAEMON_CHECK_MS = 5 * 60_000
 
 // Packaged, a second launch would race the first for daemon and core; hand it to the open window.
@@ -900,8 +944,20 @@ app.on('second-instance', () => {
 void app.whenReady().then(async () => {
   if (!primary) return
   protocol.handle(PREVIEW_SCHEME, servePreview)
+  protocol.handle(AGENT_PREVIEW_SCHEME, (request) => agentPreviewPages.serve(request, async ({ conversationId, path }, resource, origin) => {
+    const endpoint = await backend.coreEndpoint()
+    if (!endpoint) return new Response('not found', { status: 404 })
+    const rpc = await connectRpc(coreUrl(endpoint))
+    try {
+      const file = await rpc.call('previews.read', { conversationId, path, resource })
+      return file ? previewResponse(resource, Buffer.from(file.data, 'base64'), origin) : new Response('not found', { status: 404 })
+    } finally {
+      rpc.close()
+    }
+  }))
   protocol.handle(VISUALIZATION_SCHEME, (request) => visualizationPages.serve(request))
   protocol.handle(PLUGIN_PAGE_SCHEME, (request) => pluginPages.serve(request))
+  protocol.handle(WALLPAPER_SCHEME, (request) => wallpaperStore.serve(request))
   // Windows names a notification's sender by this id, the installer's shortcut carries the same.
   if (process.platform === 'win32') app.setAppUserModelId('dev.antumi.desktop')
   uiLocale = resolveUiLocale('system', app.getPreferredSystemLanguages())

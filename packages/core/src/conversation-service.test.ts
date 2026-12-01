@@ -7,6 +7,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConversationService, type ConversationEvent } from './conversation-service'
 import { ConversationStore } from './conversation-store'
+import { AgentProfileService } from './agent-profile-service'
+import { AgentProfileStore } from './agent-profile-store'
+import { zcode } from './agents/zcode/zcode-adapter'
 import { dsh } from './agents/dsh/dsh-adapter'
 import { antigravity } from './agents/antigravity/antigravity-adapter'
 import { claudeEditDenials, claudeReadRules } from './agents/claude/claude-command'
@@ -16,11 +19,23 @@ import { AttachmentStore } from './attachment-store'
 import { fakeChatDaemon } from './fake-chat-agent'
 import { pngBytes } from './image-fixtures'
 import { ProjectRegistry } from './project-registry'
+import { GitService } from './git-service'
+import { GitFavoriteStore } from './git-favorite-store'
 import { TaskStore } from './task-store'
+import { TaskService } from './task-service'
+import { SourceService } from './source-service'
+import { WorktreeService } from './worktree-service'
+import { createRpcHandlers } from './rpc-handlers'
+import type { Connection } from './rpc-server'
+import { ScheduleService } from './schedule-service'
+import { UsageLimitResumes } from './usage-limit-resume'
 import { CredentialStore } from './credential-store'
 import { ModelProviderStore } from './model-providers'
 import type { ModelProviderInput } from '@antumi/protocol'
-import { AgentProfile, ALLOW_SITE_ALWAYS } from '@antumi/protocol'
+import { agentDescriptor, AgentProfile, ALLOW_SITE_ALWAYS } from '@antumi/protocol'
+import * as chatCatalog from './chat-catalog'
+import { codex } from './agents/codex/codex-adapter'
+import { launchDir } from './stage-launch'
 
 // The store an image a message names is looked up in; made on the way in.
 function attachmentsAt(root: string): AttachmentStore {
@@ -34,6 +49,7 @@ describe('ConversationService', () => {
   let tasks: TaskStore
   let store: ConversationStore
   let projects: ProjectRegistry
+  let favorites: GitFavoriteStore
   let daemon: ReturnType<typeof fakeChatDaemon>
   let service: ConversationService
 
@@ -47,6 +63,38 @@ describe('ConversationService', () => {
     return next
   }
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+  const connection: Connection = {
+    attached: new Set(), watching: new Set(), browsing: new Set(), wiring: new Set(), usageKinds: new Set(),
+    notify() {}, onClose: () => () => {}
+  }
+
+  function chatRpc(limits: UsageLimitResumes, profiles?: AgentProfileService) {
+    const worktreesRoot = path.join(root, 'worktrees')
+    const attachments = attachmentsAt(root)
+    const taskService = new TaskService(tasks, projects, worktreesRoot, () => {}, attachments)
+    const worktrees = new WorktreeService(worktreesRoot, taskService, () => {})
+    const sources = new SourceService([], undefined!, undefined!, undefined!, taskService, tasks, attachments, undefined!)
+    return createRpcHandlers(taskService, service, projects, favorites,
+      daemon, undefined!, sources, { store: attachments, uploads: undefined! }, undefined!, worktrees,
+      undefined!, undefined!, undefined!, limits, undefined!, undefined!, undefined!, undefined!, undefined!,
+      undefined!, undefined!, undefined!, undefined!,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, profiles)
+  }
+
+  async function withLimits(check: (limits: UsageLimitResumes, schedules: ScheduleService) => Promise<void>) {
+    const usage = { list: () => [], refresh: async () => [] }
+    const schedules = new ScheduleService(path.join(root, 'antumi.db'), {
+      tasks: { get: () => null, scheduleBlocker: () => null, start: async () => { throw Error('unexpected task') }, resumeChat: async () => { throw Error('unexpected task') } },
+      conversations: service, usage, mode: () => 'acceptEdits', emit() {}, limitChanged() {},
+      routines: { pass: async () => {}, get: () => null, pickAgent: () => 'codex', runChanged() {} }
+    })
+    try {
+      await check(new UsageLimitResumes(schedules, service, usage, () => {}), schedules)
+    } finally {
+      await schedules.stop()
+    }
+  }
   const sessionArg = (args: readonly string[]) => args[args.indexOf('--session-id') + 1]
 
   // Answers the next Codex start like app-server: the handshake, then the thread it asks for.
@@ -76,15 +124,78 @@ describe('ConversationService', () => {
     tasks = new TaskStore(database)
     store = new ConversationStore(database)
     projects = new ProjectRegistry(database)
+    favorites = new GitFavoriteStore(database)
     daemon = fakeChatDaemon()
     service = serve()
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     projects.close()
+    favorites.close()
     store.close()
     tasks.close()
     rmSync(root, { recursive: true, force: true })
+  })
+
+  it('discovers commands without a project, conversation, stage or daemon process', async () => {
+    const commands = [{ name: 'review', description: '', argumentHint: null, kind: 'skill' as const }]
+    const probe = vi.spyOn(chatCatalog, 'probeChatCommands').mockResolvedValue(commands)
+    expect(await service.chatCommands('codex', [])).toEqual(commands)
+    expect(probe.mock.calls[0]?.[2]).toBe(path.join(root, 'sessions'))
+    expect(service.list()).toEqual([])
+    expect(daemon.spawns).toEqual([])
+  })
+
+  it('discovers a profile’s skills and commands in its selected projects and account', async () => {
+    const extra = path.join(root, 'extra')
+    mkdirSync(extra)
+    const profile = AgentProfile.parse({ id: randomUUID(), name: 'Reviewer', agent: 'codex', capability: 'readOnly', skills: [], mcpServers: [], archivedAt: null, createdAt: 1, updatedAt: 1 })
+    const skills = vi.fn(async () => ({ dir: path.join(root, 'skills') }))
+    const mcp = vi.fn(() => [])
+    const account = vi.fn(async () => ({ id: 'default', env: { CODEX_HOME: path.join(root, 'account') } }))
+    service.setSkillsProvider(skills)
+    service.setUserMcpProvider(mcp)
+    service.setAccounts({ launch: account, activeOf: () => 'default', exists: () => true })
+    const command = vi.spyOn(codex, 'command')
+    const probe = vi.spyOn(chatCatalog, 'probeChatCommands').mockResolvedValue([])
+    expect(await service.chatCommands('codex', [root, extra], { profile, account: 'default' })).toEqual([])
+    expect(skills).toHaveBeenCalledWith('codex', [])
+    expect(mcp).toHaveBeenCalledWith('codex', true, [])
+    expect(account).toHaveBeenCalledWith('codex', 'default')
+    expect(command).toHaveBeenCalledWith(expect.objectContaining({ extraProjects: [realpathSync(extra)], skills: { dir: path.join(root, 'skills') }, account: { id: 'default', env: { CODEX_HOME: path.join(root, 'account') } }, nativeMemory: 'off' }))
+    expect(probe.mock.calls[0]?.[2]).toBe(realpathSync(root))
+    expect(service.list()).toEqual([])
+    expect(daemon.spawns).toEqual([])
+  })
+
+  it('reads an environment’s commands once for a while, and none from an agent that would open a session to list them', async () => {
+    const commands = [{ name: 'review', description: '', argumentHint: null, kind: 'skill' as const }]
+    const probe = vi.spyOn(chatCatalog, 'probeChatCommands').mockResolvedValue(commands)
+    expect(await service.chatCommands('codex', [root])).toEqual(commands)
+    expect(await service.chatCommands('codex', [root])).toEqual(commands)
+    expect(probe).toHaveBeenCalledTimes(1)
+    await service.chatCommands('codex', [root], { account: 'second' })
+    expect(probe).toHaveBeenCalledTimes(2)
+    expect(await service.chatCommands('opencode', [root])).toBeNull()
+    expect(probe).toHaveBeenCalledTimes(2)
+  })
+
+  it('cleans a probe’s launch files on failure and leaves a deferred worktree uncreated', async () => {
+    const cwd = path.join(root, 'not-created-worktree')
+    let files = ''
+    if (!codex.launch) throw new Error('expected Codex launch support')
+    vi.spyOn(codex.launch, 'prepare').mockImplementation(async (stage) => {
+      files = launchDir(stage)
+      mkdirSync(files, { recursive: true })
+      writeFileSync(path.join(files, 'temporary'), 'probe')
+      return { env: { COMMAND_PROBE: 'yes' } }
+    })
+    vi.spyOn(chatCatalog, 'probeChatCommands').mockRejectedValue(new Error('probe failed'))
+    await expect(service.chatCommands('codex', [root], { cwd })).rejects.toThrow('probe failed')
+    expect(existsSync(files)).toBe(false)
+    expect(existsSync(cwd)).toBe(false)
+    expect(service.list()).toEqual([])
   })
 
   it('publishes context changes to the list without waiting for activity to change', async () => {
@@ -163,6 +274,133 @@ describe('ConversationService', () => {
     expect(service.messages(source.id)).toEqual(messages)
     expect(service.list()).toHaveLength(1)
     expect(daemon.spawns).toHaveLength(spawns)
+  })
+
+  describe('reusable profiles and accounts', () => {
+    const profileFor = (agent: 'claude' | 'codex', capability: 'develop' | 'readOnly') => AgentProfile.parse({
+      id: randomUUID(), name: 'Reviewer', agent, capability, archivedAt: null, createdAt: 1, updatedAt: 1
+    })
+    const sourceFor = (profile?: AgentProfile) => {
+      const source = store.create(profile?.agent ?? 'claude', root, [root])
+      store.setChatOptions(source.id, { permissionMode: 'acceptEdits', [source.agent]: { model: 'selected-model', effort: 'high', account: 'work' } })
+      if (profile) store.setProfile(source.id, profile)
+      return source
+    }
+    const accounts = (exists = true) => service.setAccounts({ launch: async () => null, activeOf: () => 'default', exists: (agent, id) => exists && agent === 'claude' && id === 'work' })
+
+    it.each([
+      ['claude', 'develop'], ['claude', 'readOnly'], ['codex', 'develop'], ['codex', 'readOnly']
+    ] as const)('exports the current %s %s profile and its permission constraints', (agent, capability) => {
+      const profile = profileFor(agent, capability)
+      const source = sourceFor(profile)
+      const saved = vi.fn(() => profile)
+      service.setProfiles(saved)
+      expect(service.configuration(source.id)).toEqual({
+        agent, projectPaths: [root], modelProvider: null, profileId: profile.id,
+        permissionMode: capability === 'readOnly' ? agentDescriptor(agent).readOnlyMode : 'acceptEdits', model: 'selected-model', effort: 'high'
+      })
+      expect(saved).toHaveBeenCalledWith(profile.id)
+    })
+
+    it('uses the snapshot when no saved-profile resolver is installed', () => {
+      const profile = profileFor('claude', 'develop')
+      expect(service.configuration(sourceFor(profile).id).profileId).toBe(profile.id)
+    })
+
+    it('creates the reused read-only identity with its account and workspace restriction', async () => {
+      const profile = profileFor('claude', 'readOnly')
+      accounts()
+      service.setProfiles(() => profile)
+      const configuration = service.configuration(sourceFor(profile).id)
+      const created = await service.create(configuration.agent, configuration.projectPaths, true, {
+        profile, permissionMode: configuration.permissionMode ?? undefined, model: configuration.model ?? undefined,
+        effort: configuration.effort ?? undefined, account: configuration.account ?? undefined, deferStart: true, deferWorkspace: true
+      })
+      expect(store.get(created.id)).toMatchObject({ profile, workspaceReadOnly: true })
+      expect(service.get(created.id).chatOptions).toMatchObject({ account: 'work', permissionMode: agentDescriptor('claude').readOnlyMode, model: 'selected-model', effort: 'high' })
+      expect(daemon.spawns).toEqual([])
+    })
+
+    it.each([
+      { model: undefined, effort: undefined, expectedModel: 'saved-model', expectedEffort: 'high' },
+      { model: 'saved-model', effort: undefined, expectedModel: 'saved-model', expectedEffort: 'high' },
+      { model: 'other-model', effort: undefined, expectedModel: 'other-model', expectedEffort: null },
+      { model: 'other-model', effort: 'low', expectedModel: 'other-model', expectedEffort: 'low' }
+    ])('creates the reused profile through RPC without mixing model $model and effort $effort defaults', async ({ model, effort, expectedModel, expectedEffort }) => {
+      accounts()
+      const profiles = new AgentProfileService(new AgentProfileStore(path.join(root, 'antumi.db')), service, { profile() {}, call() {} })
+      try {
+        const profile = profiles.save({ name: 'Reviewer', agent: 'claude', capability: 'readOnly', model: 'saved-model', effort: 'high' })
+        await withLimits(async (limits) => {
+          const created = await chatRpc(limits, profiles)['conversations.create']({
+            agent: 'claude', projectPaths: [root], profileId: profile.id, account: 'work', permissionMode: 'bypass', model, effort, deferStart: true, deferWorkspace: true
+          }, connection)
+          expect(store.get(created.id)).toMatchObject({ profile, workspaceReadOnly: true })
+          expect(created.chatOptions).toMatchObject({ account: 'work', permissionMode: agentDescriptor('claude').readOnlyMode, model: expectedModel, effort: expectedEffort })
+        })
+      } finally { await profiles.close() }
+    })
+
+    it.each(['archived', 'deleted', 'channels', 'agent-changed'] as const)('drops a %s profile while retaining base settings', (change) => {
+      const profile = profileFor('claude', 'readOnly')
+      const source = sourceFor(profile)
+      const provider = randomUUID()
+      store.setModelProvider(source.id, provider)
+      service.setProfiles(() => change === 'deleted' ? null : {
+        ...profile, ...(change === 'archived' ? { archivedAt: 2 } : {}),
+        ...(change === 'channels' ? { audience: 'channels' as const } : {}),
+        ...(change === 'agent-changed' ? { agent: 'codex' as const } : {})
+      })
+      expect(service.configuration(source.id)).toEqual({
+        agent: 'claude', projectPaths: [root], modelProvider: provider, permissionMode: 'acceptEdits', model: 'selected-model', effort: 'high'
+      })
+    })
+
+    it('drops a legacy read-only profile on an agent without read-only support', () => {
+      const profile = AgentProfile.parse({ ...profileFor('claude', 'readOnly'), agent: 'gemini' })
+      service.setProfiles(() => profile)
+      expect(service.configuration(sourceFor(profile).id)).not.toHaveProperty('profileId')
+    })
+
+    it('enforces a live read-only profile even if the stage reports another mode', async () => {
+      const source = await service.create('claude', [], true, { permissionMode: 'acceptEdits' })
+      await settle()
+      await service.setOption(source.id, 'permissionMode', 'acceptEdits')
+      await settle()
+      expect(service.configuration(source.id).permissionMode).toBe('acceptEdits')
+      const profile = profileFor('claude', 'develop')
+      store.setProfile(source.id, profile)
+      service.setProfiles(() => ({ ...profile, capability: 'readOnly' }))
+      expect(service.configuration(source.id)).toMatchObject({ profileId: profile.id, permissionMode: agentDescriptor('claude').readOnlyMode })
+    })
+
+    it('keeps only a selected account that still exists for the conversation agent', () => {
+      const source = sourceFor()
+      accounts()
+      expect(service.configuration(source.id).account).toBe('work')
+      accounts(false)
+      expect(service.configuration(source.id)).not.toHaveProperty('account')
+      service.setAccounts({ launch: async () => null, activeOf: () => 'default', exists: (agent, id) => agent === 'codex' && id === 'work' })
+      expect(service.configuration(source.id)).not.toHaveProperty('account')
+    })
+
+    it('omits selected accounts on providers, including a provider added to the saved profile', () => {
+      accounts()
+      const profile = profileFor('claude', 'develop')
+      const source = sourceFor(profile)
+      const provider = randomUUID()
+      store.setModelProvider(source.id, provider)
+      service.setProfiles(() => null)
+      expect(service.configuration(source.id)).toMatchObject({ modelProvider: provider })
+      expect(service.configuration(source.id)).not.toHaveProperty('account')
+      store.setModelProvider(source.id, null)
+      service.setProfiles(() => ({ ...profile, modelProvider: provider }))
+      expect(service.configuration(source.id)).toMatchObject({ profileId: profile.id, modelProvider: provider })
+      expect(service.configuration(source.id)).not.toHaveProperty('account')
+      store.setModelProvider(source.id, provider)
+      service.setProfiles(() => profile)
+      expect(service.configuration(source.id)).toMatchObject({ modelProvider: null, account: 'work' })
+    })
   })
 
   it('lets the browser leave for a site once no agent is left to ask through', async () => {
@@ -423,6 +661,362 @@ describe('ConversationService', () => {
     expect(daemon.spawns).toHaveLength(0)
   })
 
+  it('retires a missing daemon session before resuming the same conversation', async () => {
+    const first = await service.create('claude', [])
+    daemon.reply = () => {}
+    await service.send(first.id, 'first')
+    await service.send(first.id, 'queued before daemon restart', [], true, false, 'surviving-queue')
+    daemon.sessions.delete(first.sessionId!)
+    await service.reconcile([], Date.now() + 1)
+    expect(service.get(first.id).sessionId).toBeNull()
+    expect(service.stageChatItems(first.id, service.stages(first.id)[0]!.id).filter((item) => item.kind === 'turn')).toMatchObject([{ state: 'interrupted' }])
+    const next = await service.continue(first.id)
+    await service.send(first.id, 'next', [], false, false, 'next-ref')
+    expect(daemon.written(next.sessionId!).at(-1)).toMatchObject({ type: 'user', message: { content: 'next' } })
+    expect(service.chatPage(first.id).items.filter((item) => item.id === 'u:next-ref')).toHaveLength(1)
+    expect(service.chatPage(first.id).items.findLast((item) => item.kind === 'state')).toMatchObject({ queue: [{ ref: 'surviving-queue', held: true }] })
+  })
+
+  it('reconciles a particular send attempt by ref across stages and paginated history', async () => {
+    await withLimits(async (limits) => {
+      const chat = await service.create('claude', [], false, { title: 'Delivery evidence' })
+      const rpc = chatRpc(limits)
+      daemon.reply = () => {}
+      const ref = randomUUID()
+      const first = randomUUID()
+      const second = randomUUID()
+      const outgoing = { id: chat.id, ref, text: 'one real write' }
+      const send = (attempt: string, queue = false, message = outgoing) =>
+        rpc['conversations.send']({ ...message, queue, ...{ deliveryAttempt: attempt } }, connection)
+      const watch = (attempt: string, limit?: number, message = outgoing) => {
+        const delivery = { ref: message.ref, attempt }
+        return rpc['conversations.watchChat']({ id: chat.id, limit, ...{ delivery } }, connection)
+      }
+
+      const request = daemon.request
+      const requests = vi.spyOn(daemon, 'request').mockRejectedValueOnce(new Rejection('session-not-found'))
+      await expect(send(first)).rejects.toMatchObject({ reason: 'session-not-found' })
+      expect(await watch(first)).toMatchObject({ deliveryStatus: 'undelivered' })
+      expect(await watch(second)).toMatchObject({ deliveryStatus: 'uncertain' })
+      await service.continue(chat.id)
+      requests.mockImplementation(async (method, params) => {
+        const result = await request(method, params)
+        if (method === 'write' && JSON.stringify(params).includes(outgoing.text)) throw new Error('daemon lost its write reply')
+        return result
+      })
+      await expect(send(second)).rejects.toMatchObject({ reason: 'delivery-uncertain' })
+      const page = await watch(second)
+      expect(page.items.filter((item) => item.id === `u:${ref}`)).toMatchObject([{ delivery: 'undelivered' }, { kind: 'user' }])
+      expect(await watch(second, 1)).toMatchObject({ deliveryStatus: 'uncertain' })
+      expect(page).toMatchObject({ deliveryStatus: 'uncertain' })
+      expect(await watch(first)).toMatchObject({ deliveryStatus: 'uncertain' })
+      await expect(send(second)).rejects.toMatchObject({ reason: 'delivery-uncertain' })
+      expect(daemon.writes.filter(({ frame }) => JSON.stringify(frame).includes(outgoing.text))).toHaveLength(1)
+
+      const queued = { ...outgoing, ref: randomUUID(), text: 'queued once' }
+      await send(first, true, queued)
+      expect(await watch(first, 1, queued)).toMatchObject({ deliveryStatus: 'queued' })
+      expect(await watch(second, 1, queued)).toMatchObject({ deliveryStatus: 'uncertain' })
+      await service.sendQueued(chat.id, queued.ref, true)
+      expect(await watch(first, 1, queued)).toMatchObject({ deliveryStatus: 'submitted' })
+      expect(daemon.writes.filter(({ frame }) => JSON.stringify(frame).includes(queued.text))).toHaveLength(1)
+
+      const stage = service.stages(chat.id).at(-1)!
+      ChatLog.of(path.join(root, 'sessions'), chat.id, stage.id).append([{ dir: 'receipt', at: Date.now(), ref }])
+      service = serve()
+      const reopened = chatRpc(limits)
+      const delivery = { ref, attempt: second }
+      expect(await reopened['conversations.watchChat']({ id: chat.id, limit: 1, ...{ delivery } }, connection)).toMatchObject({ deliveryStatus: 'submitted' })
+      expect(daemon.writes.filter(({ frame }) => JSON.stringify(frame).includes(outgoing.text))).toHaveLength(1)
+    })
+  })
+
+  it('synchronizes a turn retry without changing an unattended question or quota resume', async () => {
+    const chat = await codexOpens(service.create('codex', [], false, { title: 'Unattended retry' }))
+    await withLimits(async (limits, schedules) => {
+      const rpc = chatRpc(limits)
+      const sessionId = chat.sessionId!
+      const stage = service.stages(chat.id).at(-1)!
+      const ref = randomUUID()
+      await service.send(chat.id, 'original prompt', [], false, false, ref)
+      daemon.emit(sessionId, { method: 'turn/started', params: { threadId: 'thread-1', turn: { id: 'turn-1' } } })
+      const itemId = 'retry-confirmed'
+      ChatLog.of(path.join(root, 'sessions'), chat.id, stage.id).append([
+        { dir: 'retry', at: Date.now(), noticeId: itemId, ref }
+      ])
+      const limit = { stageId: stage.id, itemId: 'limit:before-sync' }
+      schedules.createResume(chat.id, limit, Date.now() + 60_000)
+      const plan = schedules.runForLimit(limit)
+      const writes = daemon.writes.length
+      service.questionWaitMs = 100
+      service.markUnattended(chat.id, 'acceptEdits', 'acceptEdits')
+      daemon.emit(sessionId, { id: 4, method: 'item/tool/requestUserInput', params: {
+        threadId: 'thread-1', turnId: 'turn-1', questions: [{ id: 'q1', header: 'Question', question: 'Continue?', options: [{ label: 'yes' }] }]
+      } })
+      expect(service.get(chat.id).chat?.request).toMatchObject({ kind: 'question' })
+      const params = { id: chat.id, stageId: stage.id, itemId }
+      await expect(rpc['conversations.retryTurn']({ ...params, syncOnly: true }, connection)).resolves.toEqual({ ok: true })
+      expect({ unattended: service.isUnattended(chat.id), resume: schedules.runForLimit(limit)?.status }).toEqual({ unattended: true, resume: 'waiting' })
+      expect(schedules.runForLimit(limit)).toEqual(plan)
+      expect(daemon.writes).toHaveLength(writes)
+      await vi.waitFor(() => expect(service.get(chat.id).chat?.request).toBeUndefined())
+      expect(daemon.writes.length).toBeGreaterThan(writes)
+      await expect(rpc['conversations.retryTurn'](params, connection)).resolves.toEqual({ ok: true })
+      expect(service.isUnattended(chat.id)).toBe(false)
+      expect(schedules.runForLimit(limit)?.status).toBe('cancelled')
+      await expect(rpc['conversations.retryTurn']({ ...params, itemId: 'missing', syncOnly: true }, connection)).rejects.toMatchObject({ reason: 'chat-item-not-found' })
+    })
+  })
+
+  it('does not treat a bare retry write as a receipt after the daemon loses its response', async () => {
+    const chat = await service.create('claude', [])
+    daemon.reply = () => {}
+    const request = daemon.request
+    vi.spyOn(daemon, 'request').mockRejectedValueOnce(new Rejection('session-not-found'))
+    await expect(service.send(chat.id, 'retry lost receipt', [], false, false, 'original')).rejects.toMatchObject({ reason: 'session-not-found' })
+    const stage = service.stages(chat.id).at(-1)!
+    vi.spyOn(daemon, 'request').mockImplementation(async (method, params) => {
+      const result = await request(method, params)
+      if (method === 'write' && JSON.stringify(params).includes('retry lost receipt')) throw new Error('daemon disconnected after writing')
+      return result
+    })
+    const retry = () => service.retryTurn(chat.id, stage.id, 'send-failed:original')
+    await expect(retry()).rejects.toMatchObject({ reason: 'delivery-uncertain' })
+    const originalSession = service.get(chat.id).sessionId
+    await expect(retry()).rejects.toMatchObject({ reason: 'delivery-uncertain' })
+    service = serve()
+    await service.reconcile((await daemon.request('list', {})).sessions)
+    await expect(retry()).rejects.toMatchObject({ reason: 'delivery-uncertain' })
+    expect(service.get(chat.id).sessionId).toBe(originalSession)
+    expect(daemon.writes.filter(({ frame }) => JSON.stringify(frame).includes('retry lost receipt'))).toHaveLength(1)
+  })
+
+  it('dispatches one retry of a submitted turn across a lost daemon response and restart', async () => {
+    if (!antigravity.launch) throw new Error('missing Antigravity launch')
+    const prepare = vi.spyOn(antigravity.launch, 'prepare').mockResolvedValue({})
+    const backend = vi.spyOn(antigravity, 'resolveBackend').mockResolvedValue('agy-cli')
+    const request = daemon.request
+    let repliesLost = false
+    const promptWrites = () => daemon.writes.filter(({ frame }) => JSON.stringify(frame).includes('"method":"session/prompt"'))
+    const spy = vi.spyOn(daemon, 'request').mockImplementation(async (method, params) => {
+      const result = await request(method, params)
+      if (method !== 'write') return result
+      const write = daemon.writes.at(-1)
+      if (!write?.frame || typeof write.frame !== 'object') return result
+      const frame = write.frame
+      const id = Reflect.get(frame, 'id')
+      if (id === 'antigravity-init') daemon.emit(write.sessionId, {
+        id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } }, authMethods: [{ id: 'oauth-personal' }] }
+      })
+      if (id === 'antigravity-auth') daemon.emit(write.sessionId, { id, result: {} })
+      if (id === 'antigravity-session') daemon.emit(write.sessionId, {
+        id, result: { sessionId: 'provider-thread', configOptions: [
+          { id: 'mode', name: 'Mode', category: 'mode', currentValue: 'default', options: [{ value: 'default', name: 'Default' }] }
+        ] }
+      })
+      if (Reflect.get(frame, 'method') === 'session/prompt') {
+        if (repliesLost) throw new Error('daemon lost its reply after forwarding this prompt')
+        daemon.emit(write.sessionId, { id, result: { stopReason: 'end_turn' } })
+      }
+      return result
+    })
+    try {
+      const chat = await service.create('antigravity', [], false, { permissionMode: 'ask' })
+      await service.send(chat.id, 'retry this submitted turn', [], false, false, 'submitted')
+      expect(service.delegationReceipt(chat.id, 'submitted')).toBe('submitted')
+      const origin = service.stages(chat.id).at(-1)!
+      await service.stop(chat.id)
+      const notice = (stageId: string, userItemId: string, id: string) =>
+        ChatLog.of(path.join(root, 'sessions'), chat.id, stageId).append([{
+          dir: 'note', at: Date.now(), id, level: 'error', text: 'execution failed', action: { kind: 'retryTurn', userItemId }
+        }])
+      notice(origin.id, 'u:submitted', 'retry-first')
+      service = serve()
+      repliesLost = true
+      const retry = (syncOnly = false) => service.retryTurn(chat.id, origin.id, 'retry-first', undefined, syncOnly)
+      await expect(retry()).rejects.toMatchObject({ reason: 'delivery-uncertain' })
+      const retryStage = service.stages(chat.id).at(-1)!
+      const user = service.stageChatItems(chat.id, retryStage.id).find((item) => item.kind === 'user')
+      if (!user) throw new Error('missing retry prompt')
+      await service.stop(chat.id)
+      const [repeated, synced] = await Promise.allSettled([retry(), retry(true)])
+      expect(promptWrites()).toHaveLength(2)
+      expect(repeated).toMatchObject({ status: 'rejected', reason: { reason: 'delivery-uncertain' } })
+      expect(synced).toMatchObject({ status: 'rejected', reason: { reason: 'delivery-uncertain' } })
+      service = serve()
+      await service.reconcile((await daemon.request('list', {})).sessions)
+      await expect(retry()).rejects.toMatchObject({ reason: 'delivery-uncertain' })
+      expect(promptWrites()).toHaveLength(2)
+
+      ChatLog.of(path.join(root, 'sessions'), chat.id, retryStage.id).append([
+        { dir: 'receipt', at: Date.now(), ref: user.id.slice(2) }
+      ])
+      notice(retryStage.id, user.id, 'retry-later-failure')
+      service = serve()
+      await retry(true)
+      expect(promptWrites()).toHaveLength(2)
+      repliesLost = false
+      await service.retryTurn(chat.id, retryStage.id, 'retry-later-failure')
+      expect(promptWrites()).toHaveLength(3)
+    } finally {
+      spy.mockRestore()
+      prepare.mockRestore()
+      backend.mockRestore()
+    }
+  })
+
+  it('keeps the queue of an agent that crashed mid-turn, held, for the next stage', async () => {
+    const first = await service.create('claude', [])
+    daemon.reply = () => {}
+    await service.send(first.id, 'first')
+    await service.send(first.id, 'queued before the crash', [], true, false, 'crash-queue')
+    daemon.exit(first.sessionId!, 137)
+    await settle()
+    expect(service.get(first.id).sessionId).toBeNull()
+    await service.continue(first.id)
+    expect(service.chatPage(first.id).items.findLast((item) => item.kind === 'state')).toMatchObject({ queue: [{ ref: 'crash-queue', held: true }] })
+  })
+
+  it('leaves nothing to restore after a clean exit', async () => {
+    const first = await service.create('claude', [])
+    daemon.exit(first.sessionId!, 0)
+    await settle()
+    await service.continue(first.id)
+    expect(service.chatPage(first.id).items.findLast((item) => item.kind === 'state')).toMatchObject({ queue: [] })
+  })
+
+  it('persists a rejected send as undelivered and lets the same ref be sent after reconnecting', async () => {
+    const first = await service.create('claude', [])
+    const image = await attachmentsAt(root).put(pngBytes(2, 2))
+    vi.spyOn(daemon, 'request').mockRejectedValueOnce(new Rejection('session-not-found'))
+    await expect(service.send(first.id, 'retry', [image.id], false, false, 'retry')).rejects.toMatchObject({ reason: 'session-not-found' })
+    expect(service.get(first.id).sessionId).toBeNull()
+    expect(service.sentRef(first.id, 'retry', 0)).toBe(false)
+    expect(service.sourceDeliveryReceipt(first.id, 'retry', 'uncertain')).toEqual({ state: 'failed' })
+    service = serve()
+    expect(service.sentRef(first.id, 'retry', 0)).toBe(false)
+    const next = await service.continue(first.id)
+    await service.send(first.id, 'retry', [image.id], false, false, 'retry')
+    expect(daemon.written(next.sessionId!).at(-1)).toMatchObject({ type: 'user', message: { content: [{ type: 'image' }, { type: 'text', text: 'retry' }] } })
+    expect(service.sentRef(first.id, 'retry', 0)).toBe(true)
+    expect(service.sourceDeliveryReceipt(first.id, 'retry', 'uncertain')).toEqual({ state: 'submitted' })
+  })
+
+  it('keeps later queued messages held when a queued send is rejected and retried', async () => {
+    const first = await service.create('claude', [])
+    daemon.reply = () => {}
+    await service.send(first.id, 'first')
+    await service.send(first.id, 'second', [], true, false, 'second')
+    await service.send(first.id, 'third', [], true, false, 'third')
+    vi.spyOn(daemon, 'request').mockRejectedValueOnce(new Rejection('session-not-found'))
+    daemon.emit(first.sessionId!, { type: 'result', subtype: 'success', terminal_reason: 'completed' })
+    await settle()
+    expect(service.get(first.id).sessionId).toBeNull()
+    const stage = service.stages(first.id).at(-1)!
+    expect(service.stageChatItems(first.id, stage.id).find((item) => item.id === 'send-failed:second')).toMatchObject({ kind: 'notice', action: { kind: 'retryTurn', userItemId: 'u:second' } })
+    await service.retryTurn(first.id, stage.id, 'send-failed:second')
+    const next = service.get(first.id).sessionId!
+    expect(daemon.written(next).filter((frame) => JSON.stringify(frame).includes('"type":"user"'))).toMatchObject([{ message: { content: 'second' } }])
+    expect(service.chatPage(first.id).items.findLast((item) => item.kind === 'state')).toMatchObject({ queue: [{ ref: 'third', text: 'third', held: true }] })
+  })
+
+  it('stops only the unacknowledged Codex process when no turn id is available', async () => {
+    const other = await service.create('claude', [])
+    const created = await codexOpens(service.create('codex', []))
+    await service.send(created.id, 'no response')
+    await service.interrupt(created.id)
+    expect(service.get(created.id).sessionId).toBeNull()
+    expect(daemon.killed).toEqual([{ sessionId: created.sessionId, force: false }])
+    expect(service.get(other.id).sessionId).toBe(other.sessionId)
+    expect(service.stages(created.id).at(-1)?.endedAt).not.toBeNull()
+  })
+
+  it('starts a fresh Codex thread when a rejected first prompt left no saved rollout', async () => {
+    const first = await codexOpens(service.create('codex', []), 'unsaved')
+    vi.spyOn(daemon, 'request').mockRejectedValueOnce(new Rejection('session-not-found'))
+    await expect(service.send(first.id, 'retry', [], false, false, 'retry')).rejects.toMatchObject({ reason: 'session-not-found' })
+    const starting = service.continue(first.id)
+    const resuming = `pipe-${daemon.spawns.length + 1}`
+    const asked = (method: string) => daemon.written(resuming).some((frame) => JSON.stringify(frame).includes(`"method":"${method}"`))
+    while (!asked('initialize')) await settle()
+    daemon.emit(resuming, { id: 'antumi-init', result: {} })
+    while (!asked('thread/resume')) await settle()
+    daemon.emit(resuming, { id: 'antumi-thread', error: { code: -32600, message: 'no rollout found for thread id unsaved' } })
+    const next = await codexOpens(starting, 'saved')
+    expect(daemon.written(next.sessionId!).some((frame) => JSON.stringify(frame).includes('"method":"thread/start"'))).toBe(true)
+    await service.send(first.id, 'retry', [], false, false, 'retry')
+    expect(daemon.written(next.sessionId!).filter((frame) => JSON.stringify(frame).includes('"method":"turn/start"'))).toHaveLength(1)
+  })
+
+  it('keeps the old queue when a handoff fails before the new stage commits', async () => {
+    const first = await service.create('claude', [])
+    const request = daemon.request
+    daemon.reply = () => {}
+    await service.send(first.id, 'first')
+    await service.send(first.id, 'second', [], true, false, 'second')
+    await service.send(first.id, 'third', [], true, false, 'third')
+    vi.spyOn(daemon, 'request').mockRejectedValueOnce(new Rejection('session-not-found'))
+    daemon.emit(first.sessionId!, { type: 'result', subtype: 'success', terminal_reason: 'completed' })
+    await settle()
+    const previous = service.stages(first.id).at(-1)!
+    vi.spyOn(daemon, 'request').mockImplementation(async (method, params) => {
+      if (method === 'write' && 'data' in params && params.data.includes('移交')) throw new Rejection('daemon-unavailable')
+      return request(method, params)
+    })
+    const handoff = codexOpens(service.handoff(first.id, 'codex', 'continue', false))
+    await expect(handoff).rejects.toMatchObject({ reason: 'delivery-uncertain' })
+    expect(service.stages(first.id)).toHaveLength(1)
+    expect(service.stageChatItems(first.id, previous.id).find((item) => item.kind === 'state')).toMatchObject({ queue: [{ ref: 'second' }, { ref: 'third' }] })
+  })
+
+  it('deduplicates a submitted steer whose agent acknowledgement is still pending', async () => {
+    const first = await codexOpens(service.create('codex', []))
+    await service.send(first.id, 'first')
+    daemon.emit(first.sessionId!, { id: 'antumi-turn-1', result: { turn: { id: 'turn-1' } } })
+    await service.send(first.id, 'steer', [], false, true, 'steer')
+    expect(service.chatPage(first.id).items.find((item) => item.id === 'u:steer')).toBeUndefined()
+    expect(service.sentRef(first.id, 'steer', 0)).toBe(true)
+    const writes = daemon.written(first.sessionId!).length
+    await service.send(first.id, 'steer', [], false, true, 'steer')
+    expect(daemon.written(first.sessionId!)).toHaveLength(writes)
+    service = serve()
+    expect(service.sentRef(first.id, 'steer', 0)).toBe(true)
+  })
+
+  it('settles an interrupted turn only once the agent says it ended, and at once when idle', async () => {
+    const first = await service.create('claude', [])
+    await service.settled(first.id)
+    daemon.reply = () => {}
+    await service.send(first.id, 'long work')
+    await service.interrupt(first.id)
+    let settled = false
+    const waiting = service.settled(first.id).then(() => { settled = true })
+    await settle()
+    expect(settled).toBe(false)
+    daemon.emit(first.sessionId!, { type: 'result', subtype: 'success', terminal_reason: 'completed' })
+    await waiting
+    expect(service.get(first.id).chat?.turn).toBe('idle')
+  })
+
+  it('does not stop a replacement session when an earlier cancel fails late', async () => {
+    const first = await codexOpens(service.create('codex', []))
+    await service.send(first.id, 'first')
+    daemon.emit(first.sessionId!, { id: 'antumi-turn-1', result: { turn: { id: 'turn-1' } } })
+    const request = daemon.request
+    vi.spyOn(daemon, 'request').mockImplementation(async (method, params) => {
+      if (method === 'write' && 'data' in params && params.data.includes('turn/interrupt')) {
+        daemon.exit(first.sessionId!, 143)
+        await codexOpens(service.continue(first.id), 'replacement')
+        throw new Rejection('daemon-unavailable')
+      }
+      return request(method, params)
+    })
+    await service.interrupt(first.id)
+    expect(service.get(first.id).sessionId).not.toBe(first.sessionId)
+    expect(service.get(first.id).sessionId).not.toBeNull()
+    expect(daemon.killed).toHaveLength(0)
+  })
+
   it('commits and pushes only a conversation project, while its agent is idle', async () => {
     const repo = path.join(root, 'app')
     const remote = path.join(root, 'origin.git')
@@ -601,6 +1195,112 @@ describe('ConversationService', () => {
     expect(daemon.spawns.at(-1)?.args).not.toContain('--append-system-prompt')
   })
 
+  it('opens a normal conversation before model discovery and directory preparation', async () => {
+    let finish = () => {}
+    const waiting = new Promise<void>((resolve) => { finish = resolve })
+    const validate = vi.spyOn(service, 'validateStartOptions').mockImplementation(() => waiting)
+    const created = await service.create('claude', [], undefined, { model: 'chosen', deferStart: true, deferWorkspace: true })
+    expect(validate).not.toHaveBeenCalled()
+    expect(existsSync(created.workspacePath)).toBe(false)
+    expect(daemon.spawns).toHaveLength(0)
+    expect(store.workspacePreparation(created.id)).toMatchObject({ worktree: false, projects: [] })
+    const starting = service.continue(created.id)
+    expect(validate).toHaveBeenCalledWith('claude', expect.objectContaining({ model: 'chosen' }), undefined)
+    expect(service.get(created.id).starting).toBe(true)
+    expect(daemon.spawns).toHaveLength(0)
+    finish()
+    const opened = await starting
+    expect(existsSync(opened.workspacePath)).toBe(true)
+    expect(daemon.spawns[0]?.cwd).toBe(opened.workspacePath)
+    expect(store.workspacePreparation(created.id)).toBeNull()
+  })
+
+  it('defers a normal conversation branch switch and records its resulting Git start', async () => {
+    const app = path.join(root, 'app')
+    execFileSync('git', ['init', '-q', '-b', 'main', app])
+    const git = (...args: string[]) => execFileSync('git', ['-C', app, ...args], { encoding: 'utf8' }).trim()
+    git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init')
+    git('checkout', '-q', '-b', 'feature')
+    git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'feature')
+    const target = git('rev-parse', 'HEAD')
+    git('checkout', '-q', 'main')
+    const requireTrusted = vi.fn(async () => [])
+    const setUp = vi.fn(async () => [])
+    service.setWorktreeSetup({ requireTrusted, setUp })
+    const created = await service.create('claude', [app], undefined, { branch: 'refs/heads/feature', deferStart: true, deferWorkspace: true })
+    expect(git('branch', '--show-current')).toBe('main')
+    expect(store.projectStarts(created.id)).toEqual({})
+    service = serve()
+    service.setWorktreeSetup({ requireTrusted, setUp })
+    const opened = await service.continue(created.id)
+    expect(git('branch', '--show-current')).toBe('feature')
+    expect(opened.projectPaths).toEqual([realpathSync(app)])
+    expect(store.projectStarts(created.id)[opened.workspacePath]).toBe(target)
+    expect(requireTrusted).not.toHaveBeenCalled()
+    expect(setUp).not.toHaveBeenCalled()
+    expect(store.workspacePreparation(created.id)).toBeNull()
+  })
+
+  it('keeps a failed normal workspace preparation retryable in the same conversation', async () => {
+    const app = path.join(root, 'not-yet-created')
+    const created = await service.create('claude', [app], undefined, { deferStart: true, deferWorkspace: true })
+    await expect(service.continue(created.id)).rejects.toMatchObject({ reason: 'invalid-workspace' })
+    expect(daemon.spawns).toHaveLength(0)
+    expect(service.get(created.id).starting).toBe(false)
+    expect(store.workspacePreparation(created.id)).not.toBeNull()
+    mkdirSync(app)
+    const opened = await service.continue(created.id)
+    expect(opened.id).toBe(created.id)
+    expect(daemon.spawns[0]?.cwd).toBe(realpathSync(app))
+    expect(store.workspacePreparation(created.id)).toBeNull()
+  })
+
+  it('opens before worktree preparation, persists the plan and can skip untrusted setup once', async () => {
+    const app = path.join(root, 'app')
+    execFileSync('git', ['init', '-q', '-b', 'main', app])
+    execFileSync('git', ['-C', app, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'])
+    const requireTrusted = vi.fn(async () => { throw new Rejection('project-config-untrusted', app) })
+    const setUp = vi.fn(async () => [])
+    service.setWorktreeSetup({ requireTrusted, setUp })
+    const created = await service.create('claude', [app], undefined, { worktree: true, deferStart: true, deferWorkspace: true })
+    expect(daemon.spawns).toHaveLength(0)
+    expect(requireTrusted).not.toHaveBeenCalled()
+    const dir = path.join(root, 'worktrees', created.id.slice(0, 8), 'app')
+    expect(existsSync(dir)).toBe(false)
+    expect(store.workspacePreparation(created.id)).toMatchObject({ projects: [app] })
+    // A restarted core must prepare the same worktree, never launch in the source checkout.
+    service = serve()
+    service.setWorktreeSetup({ requireTrusted, setUp })
+    await expect(service.continue(created.id)).rejects.toMatchObject({ reason: 'project-config-untrusted' })
+    expect(daemon.spawns).toHaveLength(0)
+    const opened = await service.continue(created.id, undefined, undefined, true)
+    expect(opened.workspacePath).toBe(realpathSync(dir))
+    expect(daemon.spawns[0]?.cwd).toBe(realpathSync(dir))
+    expect(setUp).not.toHaveBeenCalled()
+    expect(store.workspacePreparation(created.id)).toBeNull()
+    expect(execFileSync('git', ['-C', app, 'branch', '--show-current'], { encoding: 'utf8' }).trim()).toBe('main')
+  })
+
+  it('waits for setup inside the opened conversation before starting its agent', async () => {
+    const app = path.join(root, 'app')
+    execFileSync('git', ['init', '-q', '-b', 'main', app])
+    execFileSync('git', ['-C', app, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'])
+    let finish = () => {}
+    const waiting = new Promise<string[]>((resolve) => { finish = () => resolve([]) })
+    const setUp = vi.fn(() => waiting)
+    service.setWorktreeSetup({ requireTrusted: async () => [{ topLevel: app, repoPath: app, hash: 'h', config: { setup: 'install' } }], setUp })
+    const created = await service.create('claude', [app], undefined, { worktree: true, deferStart: true, deferWorkspace: true })
+    const starting = service.continue(created.id)
+    while (!setUp.mock.calls.length) await settle()
+    expect(service.get(created.id).starting).toBe(true)
+    expect(daemon.spawns).toHaveLength(0)
+    await expect(service.continue(created.id)).rejects.toMatchObject({ reason: 'conversation-running' })
+    finish()
+    await starting
+    expect(daemon.spawns).toHaveLength(1)
+    expect(store.workspacePreparation(created.id)).toBeNull()
+  })
+
   it('works in a worktree of each project on a branch of its own, leaving the projects as they were', async () => {
     const repo = (name: string) => {
       const dir = path.join(root, name)
@@ -626,6 +1326,54 @@ describe('ConversationService', () => {
     expect(fresh.projectPaths).toEqual(laidOut)
     expect((await service.branches(fresh.id)).map((head) => head.branch)).toEqual([`antumi/${shortId}`, `antumi/${shortId}`])
     expect(readdirSync(path.join(root, 'worktrees'))).toEqual([shortId])
+  })
+
+  it('creates isolated worktrees while the source agent works, but still guards branch switches and concurrent Git operations', async () => {
+    const app = path.join(root, 'app')
+    execFileSync('git', ['init', '-q', '-b', 'main', app])
+    const git = (...args: string[]) => execFileSync('git', ['-C', app, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' }).trim()
+    git('commit', '-q', '--allow-empty', '-m', 'init')
+    git('branch', 'feature')
+    const favorites = new GitFavoriteStore(path.join(root, 'antumi.db'))
+    const management = new GitService({ get: () => { throw new Error('no tasks') }, list: () => [], isLaunching: () => false }, service, favorites)
+    service.setGitPreparation((dirs, run, options) => options.requireIdle ? management.withRepositories(dirs, run, options) : management.withRepositoryLock(dirs, run))
+    try {
+      const source = await service.create('claude', [app], undefined, { title: 'Review deployment plan' })
+      daemon.reply = () => {}
+      await service.send(source.id, 'working')
+      expect(service.get(source.id).chat?.turn).toBe('running')
+      writeFileSync(path.join(app, 'draft.md'), 'unfinished\n')
+      for (const branch of [undefined, 'refs/heads/feature']) {
+        const isolated = await service.create('claude', [app], undefined, { worktree: true, branch })
+        expect(isolated.workspacePath).not.toBe(realpathSync(app))
+        expect(existsSync(path.join(isolated.workspacePath, 'draft.md'))).toBe(false)
+      }
+      expect(git('branch', '--show-current')).toBe('main')
+      expect(readFileSync(path.join(app, 'draft.md'), 'utf8')).toBe('unfinished\n')
+      await expect(service.create('claude', [app], undefined, { branch: 'refs/heads/feature' })).rejects.toMatchObject({
+        reason: 'branch-switch-busy',
+        message: expect.stringContaining('会话「Review deployment plan」正在使用「app」的工作目录')
+      })
+      daemon.emit(source.sessionId!, exitPlanMode('branch-plan'))
+      expect(service.get(source.id).chat?.turn).toBe('awaiting')
+      const pending = await service.create('claude', [app], undefined, { branch: 'refs/heads/feature', deferStart: true, deferWorkspace: true })
+      const spawnCount = daemon.spawns.length
+      await expect(service.continue(pending.id)).rejects.toMatchObject({
+        reason: 'branch-switch-busy',
+        message: '目标分支「feature」。会话「Review deployment plan」正在使用项目「app」，等待计划审批。请回到该会话处理，等它空闲后重试。'
+      })
+      expect(daemon.spawns).toHaveLength(spawnCount)
+      expect(git('branch', '--show-current')).toBe('main')
+      await management.withRepositoryLock([app], async () => {
+        await expect(service.create('claude', [app], undefined, { worktree: true })).rejects.toMatchObject({ reason: 'git-busy' })
+      })
+      await service.stop(source.id)
+      const opened = await service.continue(pending.id)
+      expect(git('branch', '--show-current')).toBe('feature')
+      expect(store.workspacePreparation(pending.id)).toBeNull()
+      await service.send(opened.id, 'first message')
+      expect(daemon.written(opened.sessionId!).at(-1)).toMatchObject({ type: 'user', message: { content: 'first message' } })
+    } finally { favorites.close() }
   })
 
   it('lays an archived conversation\'s cleaned worktrees out again when taken out: on their branch, else at their commit', async () => {
@@ -1017,6 +1765,47 @@ describe('ConversationService', () => {
     expect(daemon.spawns[0]?.args).not.toContain('--allow-dangerously-skip-permissions')
   })
 
+  it('starts in the selected bypass mode when retrying an unstarted legacy investigation', async () => {
+    const id = randomUUID()
+    const source = { provider: 'demo', instance: 'default', name: 'Demo', key: 'D-1', url: 'https://demo.test/D-1' }
+    const issue = { source, title: 'Crash', automaticId: id }
+    await service.openInvestigation('claude', [], false, { permissionMode: 'plan', readOnly: true }, issue)
+    const retried = await service.openInvestigation('claude', [], true, { permissionMode: 'bypass', readOnly: false }, issue)
+    expect(retried.id).toBe(id)
+    expect(retried.workspaceReadOnly).toBeFalsy()
+    await service.beginInvestigation(id, { title: 'Crash', brief: '# Issue', readable: [] }, 'Find the cause')
+    expect(daemon.spawns[0]?.args).toContain('--allow-dangerously-skip-permissions')
+    expect(daemon.spawns[0]?.args).toContain('bypassPermissions')
+  })
+
+  it('answers what an automatic coordinator asks while it owns the run, reads only, and asks the user once handed over', async () => {
+    const id = randomUUID()
+    const source = { provider: 'demo', instance: 'default', name: 'Demo', key: 'D-1', url: 'https://demo.test/D-1' }
+    let owned = true
+    service.setAutomaticInvestigation({ owns: () => owned, takeover: () => {}, unattended: (candidate) => owned && candidate === id ? { mode: 'acceptEdits', permission: 'ask', reads: 'only' } : null })
+    await service.openInvestigation('claude', [], false, { permissionMode: 'ask', readOnly: true }, { source, title: 'Crash', automaticId: id })
+    const { sessionId } = await service.beginInvestigation(id, { title: 'Crash', brief: '# Issue', readable: [] }, 'Find the cause', undefined, [], `auto-investigate:${id}`)
+    // The command reaches Antumi first in the assistant's tool call, then in the request about it.
+    const ask = (requestId: string, command: string) => {
+      daemon.emit(sessionId!, { type: 'assistant', message: { id: `m-${requestId}`, model: 'claude-sonnet-5', content: [{ type: 'tool_use', id: `toolu_${requestId}`, name: 'Bash', input: { command } }] } })
+      daemon.emit(sessionId!, { type: 'control_request', request_id: requestId, request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command }, tool_use_id: `toolu_${requestId}` } })
+    }
+    const approval = (requestId: string) => service.chatPage(id).items.find((item) => item.kind === 'approval' && item.requestId === requestId)
+    ask('ask-1', 'gh issue view 26')
+    ask('ask-2', 'ls\nrm -rf build')
+    await settle()
+    expect(approval('ask-1')).toMatchObject({ resolution: 'allowed' })
+    expect(approval('ask-2')).toMatchObject({ resolution: 'denied' })
+    const refusals = () => daemon.written(sessionId!).filter((frame) => JSON.stringify(frame).includes('已自动拒绝'))
+    expect(refusals()).toHaveLength(1)
+    expect(service.isUnattended(id)).toBe(true)
+    owned = false
+    expect(service.isUnattended(id)).toBe(false)
+    ask('ask-3', 'gh issue view 26')
+    await settle()
+    expect(approval('ask-3')).toMatchObject({ resolution: null })
+  })
+
   it('uses a reconciled empty Agent process for an automatic opening that never left core', async () => {
     const id = randomUUID()
     const source = { provider: 'demo', instance: 'default', name: 'Demo', key: 'D-1', url: 'https://demo.test/D-1' }
@@ -1061,6 +1850,27 @@ describe('ConversationService', () => {
     const restarted = serve()
     expect(restarted.get(opened.id).preparing).toMatchObject({ step: 'issue', reason: 'investigation-interrupted' })
     expect(restarted.get(other.id).preparing).toBeUndefined()
+  })
+
+  it('gives whoever watches issue comments the issue conversations alone, as the list has them', async () => {
+    const source = { provider: 'demo', instance: 'default', name: 'Demo', key: 'D-2', url: 'https://demo.test/issues/D-2' }
+    const preparing = await service.openInvestigation('claude', [], undefined, {}, { source, title: 'Crash' })
+    const other = await service.openInvestigation('claude', [], undefined, {}, { source: { ...source, key: 'D-3' }, title: 'Other' })
+    const started = await service.beginInvestigation(other.id, { title: 'Other', brief: 'brief', readable: [] }, 'note')
+    await service.stop(started.id)
+    await service.setArchived(started.id, true)
+    await service.create('claude', [])
+    // One whose issue no longer reads is no issue's conversation.
+    const unreadable = await service.create('claude', [])
+    const database = new DatabaseSync(path.join(root, 'antumi.db'))
+    database.prepare('UPDATE conversations SET source=? WHERE id=?').run('{"provider":1}', unreadable.id)
+    database.close()
+
+    const issues = service.issueConversations()
+    expect(issues).toEqual(service.list().filter((each) => each.source).map((each) => ({ id: each.id, source: each.source, archivedAt: each.archivedAt, ...(each.preparing ? { preparing: each.preparing } : {}) })))
+    expect(issues.find((each) => each.id === preparing.id)).toEqual({ id: preparing.id, source: { ...source, title: 'Crash' }, archivedAt: null, preparing: { step: 'issue', error: null } })
+    expect(issues.find((each) => each.id === other.id)).toMatchObject({ source: { key: 'D-3' }, archivedAt: expect.any(Number) })
+    expect(issues).toHaveLength(2)
   })
 
   it('keeps nothing as said for a handoff without a note', async () => {
@@ -1184,7 +1994,7 @@ describe('ConversationService', () => {
 
   it('marks what its agent starts as the conversation\'s, to find a server the agent outlives', async () => {
     const created = await service.create('claude', [])
-    expect(daemon.spawns.at(-1)?.env).toEqual({ ANTUMI_OWNER: `conversation:${created.id}` })
+    expect(daemon.spawns.at(-1)?.env).toMatchObject({ ANTUMI_OWNER: `conversation:${created.id}` })
   })
 
   it('offers a new chat the models the agent listed last, after a restart too, and starts with one picked', async () => {
@@ -1255,6 +2065,286 @@ describe('ConversationService', () => {
       expect(service.messages(created.id)).toEqual([])
       await service.stop(created.id)
     } finally { probe.mockRestore(); prepare.mockRestore() }
+  })
+
+  it('rejects an isolated launch on an old daemon without leaving a stage behind', async () => {
+    const created = await service.create('antigravity', [], false, { deferStart: true })
+    if (!antigravity.launch) throw new Error('missing Antigravity launch')
+    const prepare = vi.spyOn(antigravity.launch, 'prepare').mockResolvedValue({ unsetEnv: ['GOOGLE_API_KEY'] })
+    daemon.features = []
+    try {
+      await expect(service.continue(created.id)).rejects.toMatchObject({ reason: 'daemon-outdated' })
+      expect(daemon.spawns).toHaveLength(0)
+      expect(daemon.ptySpawns).toHaveLength(0)
+      expect(service.stages(created.id)).toHaveLength(0)
+      expect(service.get(created.id)).toMatchObject({ sessionId: null, starting: false })
+    } finally { prepare.mockRestore() }
+  })
+
+  it('keeps the session attached when a strict stop cannot confirm exit', async () => {
+    const created = await service.create('claude', [])
+    daemon.exitOnKill = false
+    try {
+      vi.useFakeTimers()
+      const stopped = expect(service.stop(created.id, true)).rejects.toMatchObject({ reason: 'chat-stop-timeout' })
+      await vi.advanceTimersByTimeAsync(60_000)
+      await stopped
+      expect(service.get(created.id).sessionId).toBe(created.sessionId)
+      expect(daemon.killed).toEqual([{ sessionId: created.sessionId, force: false }, { sessionId: created.sessionId, force: true }])
+    } finally {
+      vi.useRealTimers()
+      daemon.exit(created.sessionId!, 143)
+    }
+  })
+
+  it('does not leave agy-cli bypass or spawn a replacement without confirmed exit', async () => {
+    const resolveBackend = vi.spyOn(antigravity, 'resolveBackend').mockResolvedValue('agy-cli')
+    if (!antigravity.launch) throw new Error('missing Antigravity launch')
+    const prepare = vi.spyOn(antigravity.launch, 'prepare').mockResolvedValue({})
+    const sessionId = 'pipe-1'
+    try {
+      const creating = service.create('antigravity', [], true, { permissionMode: 'bypass' })
+      const answer = async (id: string, result: unknown) => {
+        await vi.waitFor(() => expect(daemon.written(sessionId)).toContainEqual(expect.objectContaining({ id })))
+        daemon.emit(sessionId, { id, result })
+      }
+      await answer('antigravity-init', { protocolVersion: 1, authMethods: [{ id: 'oauth-personal' }] })
+      await answer('antigravity-auth', {})
+      await answer('antigravity-session', { sessionId: 'live-agy', configOptions: [
+        { id: 'mode', name: 'Mode', category: 'mode', currentValue: 'default', options: [{ value: 'default', name: 'Default' }] }
+      ] })
+      const created = await creating
+      expect(daemon.spawns[0]?.args).toContain('--dangerously-skip-permissions')
+      expect(store.chatOptions(created.id).permissionMode).toBe('bypass')
+      daemon.exitOnKill = false
+      vi.useFakeTimers()
+      const switched = expect(service.setOption(created.id, 'permissionMode', 'ask')).rejects.toMatchObject({ reason: 'chat-stop-timeout' })
+      await vi.advanceTimersByTimeAsync(60_000)
+      await switched
+      expect(daemon.spawns).toHaveLength(1)
+      expect(service.get(created.id).sessionId).toBe(sessionId)
+      expect(store.chatOptions(created.id).permissionMode).toBe('bypass')
+    } finally {
+      vi.useRealTimers()
+      daemon.exit(sessionId, 143)
+      prepare.mockRestore()
+      resolveBackend.mockRestore()
+    }
+  })
+
+  it('restarts agy-cli with and without --dangerously-skip-permissions when entering or leaving bypass while preserving backend, account, model and effort', async () => {
+    const agyOptions = [
+      { value: 'default', name: 'Default' },
+      { value: 'accept-edits', name: 'Accept edits' },
+      { value: 'auto', name: 'Auto' },
+      { value: 'plan', name: 'Plan' }
+    ]
+    const opened = (model = 'gemini-4-neon', effort = 'high') => ({
+      sessionId: 'live-agy',
+      configOptions: [
+        { id: 'mode', name: 'Mode', category: 'mode', currentValue: 'default', options: agyOptions },
+        { id: 'model', name: 'Model', category: 'model', currentValue: model, options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }, { value: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' }] },
+        { id: 'thinking_level', name: 'Thinking Level', category: 'thought_level', currentValue: effort, options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] }
+      ]
+    })
+    const init = { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } }, authMethods: [{ id: 'oauth-personal' }] }
+    let globalBackend: 'agy-cli' | 'managed-acp' = 'agy-cli'
+    let activeAccountId = 'acct-a'
+    const launchedAccounts: Array<string | undefined> = []
+    const resolveBackend = vi.spyOn(antigravity, 'resolveBackend').mockImplementation(async () => globalBackend)
+    if (!antigravity.launch) throw new Error('missing Antigravity launch')
+    const prepare = vi.spyOn(antigravity.launch, 'prepare').mockResolvedValue({})
+    service.setAccounts({
+      activeOf: () => activeAccountId,
+      exists: (_agent, id) => id === 'acct-a' || id === 'acct-b' || id === 'default',
+      launch: async (_agent, picked) => {
+        const id = picked ?? activeAccountId
+        launchedAccounts.push(id)
+        return { id, env: { GEMINI_HOME: path.join(root, id) } }
+      }
+    })
+    const handshake = async (pipeId: string, expectMethod: 'session/new' | 'session/resume', model = 'gemini-4-neon', effort = 'high') => {
+      const answer = async (id: string, result: unknown) => {
+        await vi.waitFor(() => expect(daemon.written(pipeId)).toEqual(expect.arrayContaining([expect.objectContaining({ id })])))
+        daemon.emit(pipeId, { id, result })
+      }
+      await answer('antigravity-init', init)
+      await answer('antigravity-auth', {})
+      await vi.waitFor(() => expect(daemon.written(pipeId)).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'antigravity-session', method: expectMethod })])))
+      daemon.emit(pipeId, { id: 'antigravity-session', result: opened(model, effort) })
+    }
+    try {
+      const p1 = `pipe-${daemon.spawns.length + 1}`
+      const creating = service.create('antigravity', [], true, { permissionMode: 'ask' })
+      await handshake(p1, 'session/new')
+      const created = await creating
+      expect(daemon.spawns.at(-1)?.args).not.toContain('--dangerously-skip-permissions')
+      expect(service.stages(created.id).at(-1)).toMatchObject({ backend: 'agy-cli', account: 'acct-a' })
+      expect(service.stageChatItems(created.id, service.stages(created.id).at(-1)!.id).findLast((item) => item.kind === 'state')).toMatchObject({
+        permissionMode: 'ask',
+        permissionModes: ['ask', 'acceptEdits', 'auto', 'plan', 'bypass'],
+        model: 'gemini-4-neon',
+        effort: 'high'
+      })
+
+      // Even if global runtime AND global active account change while running, entering bypass
+      // stays on agy-cli + acct-a + gemini-4-neon/high and resumes via session/resume with no handoff.
+      globalBackend = 'managed-acp'
+      activeAccountId = 'acct-b'
+      const p2 = `pipe-${daemon.spawns.length + 1}`
+      const entering = service.setOption(created.id, 'permissionMode', 'bypass')
+      await handshake(p2, 'session/resume')
+      await entering
+      expect(daemon.spawns.at(-1)?.args).toContain('--dangerously-skip-permissions')
+      expect(service.stages(created.id).at(-1)).toMatchObject({ backend: 'agy-cli', account: 'acct-a', providerSessionId: 'live-agy' })
+      expect(launchedAccounts.at(-1)).toBe('acct-a')
+      expect(service.stageChatItems(created.id, service.stages(created.id).at(-1)!.id).findLast((item) => item.kind === 'state')).toMatchObject({
+        permissionMode: 'bypass',
+        model: 'gemini-4-neon',
+        effort: 'high'
+      })
+
+      // Leave bypass back to ask: stops bypass process, restarts WITHOUT flag on same backend/account/model/effort.
+      const p3 = `pipe-${daemon.spawns.length + 1}`
+      const leaving = service.setOption(created.id, 'permissionMode', 'ask')
+      await handshake(p3, 'session/resume')
+      await leaving
+      expect(daemon.spawns.at(-1)?.args).not.toContain('--dangerously-skip-permissions')
+      expect(service.stages(created.id).at(-1)).toMatchObject({ backend: 'agy-cli', account: 'acct-a', providerSessionId: 'live-agy' })
+      expect(launchedAccounts.at(-1)).toBe('acct-a')
+      expect(service.stageChatItems(created.id, service.stages(created.id).at(-1)!.id).findLast((item) => item.kind === 'state')?.permissionMode).toBe('ask')
+
+      // Reopening a stopped existing agy-cli conversation on the same account after global runtime
+      // switched to managed-acp still resumes agy-cli via session/resume (no cross-backend handoff).
+      activeAccountId = 'acct-a'
+      await service.stop(created.id)
+      const p4 = `pipe-${daemon.spawns.length + 1}`
+      const resuming = service.continue(created.id, true)
+      await handshake(p4, 'session/resume')
+      await resuming
+      expect(service.stages(created.id).at(-1)).toMatchObject({ backend: 'agy-cli', account: 'acct-a', providerSessionId: 'live-agy' })
+      await service.stop(created.id)
+
+      // When the original backend is unavailable, reopening fails with a clear error rather than
+      // silently falling back to managed-acp or triggering a handoff.
+      prepare.mockRejectedValueOnce(new Rejection('antigravity-agy-missing', '未检测到支持 ACP 的 agy CLI'))
+      await expect(service.continue(created.id, true)).rejects.toMatchObject({ reason: 'antigravity-agy-missing' })
+
+      // A brand-new conversation follows the new global runtime setting (managed-acp).
+      const p5 = `pipe-${daemon.spawns.length + 1}`
+      const freshManaged = service.create('antigravity', [], true, { permissionMode: 'ask' })
+      await handshake(p5, 'session/new', 'gemini-3.8-flash', 'low')
+      const managedConv = await freshManaged
+      expect(service.stages(managedConv.id).at(-1)?.backend).toBe('managed-acp')
+      await service.stop(managedConv.id)
+
+      // Switching model via optionsFromState and chooseForNextStart preserves account binding.
+      globalBackend = 'agy-cli'
+      const p6 = `pipe-${daemon.spawns.length + 1}`
+      const creatingWithAcct = service.create('antigravity', [], false, { permissionMode: 'ask', account: 'acct-a' })
+      await handshake(p6, 'session/new')
+      const withAcct = await creatingWithAcct
+      expect(service.stageChatItems(withAcct.id, service.stages(withAcct.id).at(-1)!.id).findLast((item) => item.kind === 'state')?.permissionModes).toEqual(['ask', 'acceptEdits', 'auto', 'plan'])
+      await expect(service.setOption(withAcct.id, 'permissionMode', 'bypass')).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+      const switchingModel = service.setOption(withAcct.id, 'model', 'gemini-3.8-flash')
+      await vi.waitFor(() => expect(daemon.written(p6)).toEqual(expect.arrayContaining([expect.objectContaining({ method: 'session/set_config_option', params: expect.objectContaining({ configId: 'model', value: 'gemini-3.8-flash' }) })])))
+      const reqId = daemon.written(p6).flatMap((frame) => {
+        if (typeof frame !== 'object' || frame === null || !('method' in frame) || frame.method !== 'session/set_config_option' || !('id' in frame)) return []
+        return [frame.id]
+      }).at(-1)
+      daemon.emit(p6, { id: reqId, result: opened('gemini-3.8-flash', 'low') })
+      await switchingModel
+      expect(store.chatOptions(withAcct.id).antigravity).toEqual({ account: 'acct-a', model: 'gemini-3.8-flash', effort: 'low' })
+      await service.stop(withAcct.id)
+      await service.setOption(withAcct.id, 'model', 'gemini-4-neon')
+      expect(store.chatOptions(withAcct.id).antigravity).toEqual({ account: 'acct-a', model: 'gemini-4-neon', effort: 'low' })
+    } finally { resolveBackend.mockRestore(); prepare.mockRestore() }
+  })
+
+  it('guards agy-cli cross-agent handoff return by account isolation and falls back to session/load when valid session resume asks for it', async () => {
+    const agyOptions = [
+      { value: 'default', name: 'Default' },
+      { value: 'accept-edits', name: 'Accept edits' },
+      { value: 'auto', name: 'Auto' },
+      { value: 'plan', name: 'Plan' }
+    ]
+    const opened = (sessionId: string) => ({
+      sessionId,
+      configOptions: [
+        { id: 'mode', name: 'Mode', category: 'mode', currentValue: 'default', options: agyOptions },
+        { id: 'model', name: 'Model', category: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }, { value: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' }] }
+      ]
+    })
+    const init = { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } }, authMethods: [{ id: 'oauth-personal' }] }
+    const resolveBackend = vi.spyOn(antigravity, 'resolveBackend').mockResolvedValue('agy-cli')
+    const catalog = vi.spyOn(antigravity, 'catalog').mockResolvedValue({
+      models: [
+        { id: 'gemini-4-neon', label: 'Gemini 4 Neon', description: null, efforts: ['low', 'high'], isDefault: true },
+        { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', description: null, efforts: ['low', 'high'], isDefault: false }
+      ]
+    })
+    if (!antigravity.launch) throw new Error('missing Antigravity launch')
+    const prepare = vi.spyOn(antigravity.launch, 'prepare').mockResolvedValue({})
+    let activeAccountId = 'acct-a'
+    service.setAccounts({
+      activeOf: () => activeAccountId,
+      exists: (_agent, id) => id === 'acct-a' || id === 'default',
+      launch: async (_agent, picked) => {
+        const id = picked ?? activeAccountId
+        return { id, env: id === 'default' ? null : { GEMINI_HOME: path.join(root, id) } }
+      }
+    })
+    const answerFrame = async (pipeId: string, id: string, frame: Record<string, unknown>) => {
+      await vi.waitFor(() => expect(daemon.written(pipeId)).toEqual(expect.arrayContaining([expect.objectContaining({ id })])))
+      daemon.emit(pipeId, { id, ...frame })
+    }
+    try {
+      // 1. Start Antigravity on agy-cli with acct-a -> session 'agy-sess-a'.
+      const p1 = `pipe-${daemon.spawns.length + 1}`
+      const creating = service.create('antigravity', [], true, { permissionMode: 'ask', account: 'acct-a' })
+      await answerFrame(p1, 'antigravity-init', { result: init })
+      await answerFrame(p1, 'antigravity-auth', { result: {} })
+      await answerFrame(p1, 'antigravity-session', { result: opened('agy-sess-a') })
+      const conv = await creating
+      await service.stop(conv.id)
+      // Simulate an intervening Codex stage recorded on the conversation.
+      const codexStage = store.startStage(conv.id, 'codex', 'codex-thread-1', 0)
+      store.addMessage({ conversationId: conv.id, stageId: codexStage.id, role: 'user', agent: 'codex', text: 'hi codex', eventKey: 'chat:1:user', complete: true })
+      store.addMessage({ conversationId: conv.id, stageId: codexStage.id, role: 'assistant', agent: 'codex', text: 'hi back', eventKey: 'chat:1:assistant', complete: true })
+      store.endStage(codexStage.id, 0)
+      store.update(conv.id, { agent: 'codex', sessionId: null })
+
+      // 2. Hand off back to Antigravity on the SAME account (acct-a) with a model choice:
+      //    pickModel must keep account='acct-a', and session/resume error falls back to session/load on 'agy-sess-a'.
+      const p2 = `pipe-${daemon.spawns.length + 1}`
+      const returningSame = service.handoff(conv.id, 'antigravity', 'back to agy', false, true, { model: 'gemini-4-neon' })
+      await answerFrame(p2, 'antigravity-init', { result: init })
+      await answerFrame(p2, 'antigravity-auth', { result: {} })
+      await vi.waitFor(() => expect(daemon.written(p2)).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'antigravity-session', method: 'session/resume', params: expect.objectContaining({ sessionId: 'agy-sess-a' }) })])))
+      daemon.emit(p2, { id: 'antigravity-session', error: { code: -32603, message: 'Failed to read session; retry, or load it with session/load' } })
+      await vi.waitFor(() => expect(daemon.written(p2)).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'antigravity-session-load', method: 'session/load', params: expect.objectContaining({ sessionId: 'agy-sess-a' }) })])))
+      daemon.emit(p2, { id: 'antigravity-session-load', result: opened('agy-sess-a') })
+      await vi.waitFor(() => expect(daemon.written(p2)).toEqual(expect.arrayContaining([expect.objectContaining({ method: 'session/prompt' })])))
+      await returningSame
+      expect(store.chatOptions(conv.id).antigravity?.account).toBe('acct-a')
+      expect(service.stages(conv.id).at(-1)).toMatchObject({ agent: 'antigravity', backend: 'agy-cli', account: 'acct-a', providerSessionId: 'agy-sess-a' })
+      await service.stop(conv.id)
+
+      // 3. Switch account to 'default' (isolated agy-cli directory without 'agy-sess-a'), then hand off back from Codex:
+      //    must NOT try to session/resume 'agy-sess-a' in default's folder; opens clean session/new instead.
+      store.setChatOptions(conv.id, { antigravity: { account: 'default' } })
+      store.update(conv.id, { agent: 'codex', sessionId: null })
+      const p3 = `pipe-${daemon.spawns.length + 1}`
+      const returningOther = service.handoff(conv.id, 'antigravity', 'switch account return', false, true)
+      await answerFrame(p3, 'antigravity-init', { result: init })
+      await answerFrame(p3, 'antigravity-auth', { result: {} })
+      await vi.waitFor(() => expect(daemon.written(p3)).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'antigravity-session', method: 'session/new' })])))
+      daemon.emit(p3, { id: 'antigravity-session', result: opened('agy-sess-default') })
+      await vi.waitFor(() => expect(daemon.written(p3)).toEqual(expect.arrayContaining([expect.objectContaining({ method: 'session/prompt' })])))
+      await returningOther
+      expect(service.stages(conv.id).at(-1)).toMatchObject({ agent: 'antigravity', backend: 'agy-cli', account: 'default', providerSessionId: 'agy-sess-default' })
+      await service.stop(conv.id)
+    } finally { resolveBackend.mockRestore(); catalog.mockRestore(); prepare.mockRestore() }
   })
 
   it.each([
@@ -1402,6 +2492,30 @@ describe('ConversationService', () => {
     expect(daemon.spawns.at(-1)?.args).toEqual(expect.arrayContaining(['--permission-mode', 'plan', '--model', 'sonnet', '--effort', 'low']))
   })
 
+  it('takes models for an imported ZCode session before its first resume and keeps the choice across restarts', async () => {
+    const catalog = vi.spyOn(zcode, 'catalog').mockResolvedValue({ models: [
+      { id: 'zai/glm', label: 'GLM', description: null, efforts: ['disabled', 'enabled'], isDefault: true },
+      { id: 'zai/flash', label: 'Flash', description: null, efforts: [], isDefault: false }
+    ] })
+    try {
+      const created = await service.create('zcode', [], undefined, { deferStart: true })
+      service.importStage(created.id, 'zcode', 'sess_imported', {
+        entries: [{ at: 1, item: { id: 'u:old', kind: 'user', text: 'earlier message', images: [] } }], messages: []
+      })
+      expect(service.chatPage(created.id).items.find((item) => item.kind === 'state')).toMatchObject({ models: [] })
+      await expect(service.setOption(created.id, 'model', 'unknown')).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+      await service.setOption(created.id, 'model', 'zai/glm')
+      await service.setOption(created.id, 'effort', 'enabled')
+      expect(service.get(created.id).chatOptions).toMatchObject({ model: 'zai/glm', effort: 'enabled' })
+      await service.setOption(created.id, 'model', 'zai/flash')
+      await expect(service.setOption(created.id, 'effort', 'enabled')).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+      service = serve()
+      expect(service.get(created.id).chatOptions).toMatchObject({ model: 'zai/flash', effort: null })
+      expect(service.stages(created.id).at(-1)?.providerSessionId).toBe('sess_imported')
+      expect(daemon.spawns).toEqual([])
+    } finally { catalog.mockRestore() }
+  })
+
   it('lets an idle chat agent go after 30 minutes, and never one with work in hand', async () => {
     const idle = await service.create('claude', [])
     await service.send(idle.id, 'first')
@@ -1472,11 +2586,12 @@ describe('ConversationService', () => {
     daemon.reply = () => {}
     await service.send(started.id, 'plan this')
     daemon.emit(started.sessionId!, exitPlanMode('attention-plan'))
-    expect(service.list(true)).toEqual([expect.objectContaining({ id: started.id, taskId: task.id, chat: { turn: 'awaiting', request: planRequest } })])
+    const chat = { turn: 'awaiting', request: planRequest, turnStartedAt: expect.any(Number) }
+    expect(service.list(true)).toEqual([expect.objectContaining({ id: started.id, taskId: task.id, chat })])
     expect(service.list()).toEqual([])
     service = serve()
     await service.reconcile((await daemon.request('list', {})).sessions)
-    expect(service.list(true)).toEqual([expect.objectContaining({ id: started.id, chat: { turn: 'awaiting', request: planRequest } })])
+    expect(service.list(true)).toEqual([expect.objectContaining({ id: started.id, chat })])
     daemon.exit(started.sessionId!, 1)
     expect(service.list(true)).toEqual([expect.objectContaining({ id: started.id, sessionId: null, lastExit: { code: 1, at: expect.any(Number) } })])
     service = serve()
@@ -1622,6 +2737,105 @@ describe('ConversationService', () => {
     await expect(service.setAdditionalProjects(started.id, [root])).rejects.toMatchObject({ reason: 'task-conversation' })
   })
 
+  it('adds a primary project without moving scratch files and continues the same chat from its history', async () => {
+    const project = realpathSync(mkdtempSync(path.join(root, 'project-')))
+    const scratch = await service.create('claude', [])
+    const originalStage = service.stages(scratch.id)[0]!
+    const originalFile = path.join(scratch.workspacePath, 'draft.txt')
+    writeFileSync(originalFile, 'keep me')
+    await service.send(scratch.id, 'Build the API')
+    await settle()
+    const history = service.messages(scratch.id)
+
+    await expect(service.addProject(scratch.id, path.join(project, 'missing'))).rejects.toMatchObject({ reason: 'invalid-workspace' })
+    expect(daemon.killed).toHaveLength(0)
+    const added = await service.addProject(scratch.id, project)
+    expect(added).toMatchObject({ id: scratch.id, projectPaths: [project], workspacePath: project, managedWorkspace: false, sessionId: null })
+    expect(service.messages(scratch.id)).toEqual(history)
+    expect(service.stages(scratch.id)[0]).toMatchObject({ id: originalStage.id, workspacePath: scratch.workspacePath })
+    expect(daemon.spawns).toHaveLength(1)
+    expect(readFileSync(originalFile, 'utf8')).toBe('keep me')
+    expect(existsSync(path.join(project, 'draft.txt'))).toBe(false)
+    await expect(service.addProject(scratch.id, root)).rejects.toMatchObject({ reason: 'conversation-project-fixed' })
+
+    service = serve()
+    const continued = await service.continue(scratch.id)
+    expect(daemon.spawns.at(-1)?.cwd).toBe(project)
+    expect(daemon.spawns.at(-1)?.args).not.toContain('--resume')
+    expect(handoffFile(continued.sessionId!)).toContain('Build the API')
+    expect(handoffFile(continued.sessionId!)).toContain(`当前目录：${project}`)
+    await service.send(scratch.id, 'Keep going', [], true)
+    await settle()
+    expect(service.messages(scratch.id).some((message) => message.text === 'Keep going')).toBe(true)
+    await service.stop(scratch.id)
+    await service.continue(scratch.id)
+    expect(daemon.spawns.at(-1)?.args).toContain('--resume')
+  })
+
+  it('waits for an idle chat and rejects a second project selection while stopping it', async () => {
+    const project = realpathSync(mkdtempSync(path.join(root, 'project-')))
+    const scratch = await service.create('claude', [])
+    daemon.reply = () => {}
+    await service.send(scratch.id, 'Still working')
+    await expect(service.addProject(scratch.id, project)).rejects.toMatchObject({ reason: 'chat-busy' })
+    expect(daemon.killed).toEqual([])
+
+    daemon.emit(scratch.sessionId!, { type: 'result', subtype: 'success', terminal_reason: 'completed' })
+    await settle()
+    const request = daemon.request
+    let release = () => {}
+    const stopping = new Promise<void>((resolve) => { release = resolve })
+    vi.spyOn(daemon, 'request').mockImplementation(async (method, params) => {
+      if (method === 'kill') await stopping
+      return request(method, params)
+    })
+    const add = service.addProject(scratch.id, project)
+    try {
+      await vi.waitFor(() => expect(service.get(scratch.id).starting).toBe(true))
+      await expect(service.addProject(scratch.id, root)).rejects.toMatchObject({ reason: 'chat-busy' })
+      await expect(service.send(scratch.id, 'New turn')).rejects.toMatchObject({ reason: 'chat-busy' })
+    } finally {
+      release()
+      await add
+    }
+    expect(service.get(scratch.id).projectPaths).toEqual([project])
+  })
+
+  // #44: a client readies the agent, then sends; nothing should let it go as idle in between.
+  it('holds an agent readied for a message as awaiting it until one goes, and refuses one while it stops', async () => {
+    const chat = await service.create('claude', [root], false, { deferStart: true })
+    daemon.reply = () => {}
+    const continued = await service.continue(chat.id, undefined, undefined, false, true)
+    expect(service.awaitingMessage(chat.id)).toBe(true)
+    await service.send(chat.id, 'First')
+    expect(service.awaitingMessage(chat.id)).toBe(false)
+    daemon.emit(continued.sessionId!, { type: 'result', subtype: 'success', terminal_reason: 'completed' })
+    await settle()
+    expect(service.agentIdle(chat.id)).toBe(true)
+    expect(service.awaitingMessage(chat.id)).toBe(false)
+    await service.continue(chat.id)
+    expect(service.awaitingMessage(chat.id)).toBe(true)
+
+    const request = daemon.request
+    let release = () => {}
+    const killing = new Promise<void>((resolve) => { release = resolve })
+    let killed = false
+    vi.spyOn(daemon, 'request').mockImplementation(async (method, params) => {
+      if (method === 'kill') { killed = true; await killing }
+      return request(method, params)
+    })
+    const stop = service.stop(chat.id)
+    try {
+      await vi.waitFor(() => expect(killed).toBe(true))
+      await expect(service.send(chat.id, 'Too late')).rejects.toMatchObject({ reason: 'chat-busy' })
+    } finally {
+      release()
+      await stop
+    }
+    expect(service.get(chat.id).sessionId).toBeNull()
+    expect(service.messages(chat.id).some((message) => message.text === 'Too late')).toBe(false)
+  })
+
   it('deletes a task\'s chat with its task, logs and all', async () => {
     const started = await service.startForTask(task, { cwd: root, extraDirs: [], planOnly: false, session: 'new' })
     await service.deleteForTask(task.id)
@@ -1673,6 +2887,104 @@ describe('ConversationService', () => {
     })
     const lastSpawn = () => daemon.spawns.at(-1)!
 
+    it.each(['model-b', null])('reuses a changed profile provider with model %s and starts without stale options', async (model) => {
+      const providerA = await providers.save(gateway({
+        name: 'Provider A', models: [{ id: 'model-a', label: null, contextWindow: null, maxOutput: null, efforts: ['high'] }],
+        defaultModel: 'model-a', smallModel: 'model-a'
+      }))
+      const providerB = await providers.save(gateway({
+        name: 'Provider B', models: [{ id: 'model-b', label: null, contextWindow: null, maxOutput: null, efforts: [] }],
+        defaultModel: 'model-b', smallModel: 'model-b'
+      }))
+      const profiles = new AgentProfileService(new AgentProfileStore(path.join(root, 'antumi.db')), service, { profile() {}, call() {} })
+      service.setProfiles((id) => profiles.saved(id))
+      try {
+        const profile = profiles.save({ name: 'Reviewer', agent: 'claude', capability: 'develop', modelProvider: providerA.id, model: 'model-a', effort: 'high' })
+        const source = await service.create('claude', [root], true, { profile, modelProvider: providerA.id, model: 'model-a', effort: 'high' })
+        await service.stop(source.id)
+        expect(service.configuration(source.id)).toMatchObject({ modelProvider: providerA.id, model: 'model-a', effort: 'high' })
+        const live = profiles.save({ ...profile, modelProvider: providerB.id, model, effort: null }, profile.id)
+        const configuration = service.configuration(source.id)
+        expect(configuration).toMatchObject({ modelProvider: providerB.id, model, effort: null, profileId: profile.id })
+        const created = await service.create(configuration.agent, configuration.projectPaths, true, {
+          profile: live, modelProvider: configuration.modelProvider ?? undefined, model: configuration.model ?? undefined,
+          effort: configuration.effort ?? undefined, permissionMode: configuration.permissionMode ?? undefined, deferStart: false
+        })
+        expect(created).toMatchObject({ modelProvider: providerB.id, profile: live, sessionId: expect.any(String) })
+        expect(lastSpawn().args).toEqual(expect.arrayContaining(['--model', 'model-b']))
+        expect(lastSpawn().args).not.toContain('model-a')
+      } finally { await profiles.close() }
+    })
+
+    it('switches an idle native chat to a provider and back, handing history across routes', async () => {
+      const saved = await providers.save(gateway())
+      const created = await service.create('claude', [root])
+      store.setChatOptions(created.id, { claude: { model: 'old-native-model', effort: 'high' } })
+      await service.send(created.id, 'Remember the acceptance criteria')
+      await settle()
+      const switched = await service.setModelProvider(created.id, saved.id)
+      expect(switched.modelProvider).toBe(saved.id)
+      expect(lastSpawn().env).toMatchObject({ ANTHROPIC_AUTH_TOKEN: KEY })
+      expect(lastSpawn().args).toContain('gw-big')
+      expect(handoffFile(switched.sessionId!)).toContain('Remember the acceptance criteria')
+      expect(store.chatOptions(created.id).claude?.effort).toBeUndefined()
+      await settle()
+      const native = await service.setModelProvider(created.id, null)
+      expect(native.modelProvider).toBeNull()
+      expect(service.stages(created.id).at(-1)?.route).toBeNull()
+      expect(lastSpawn().env?.ANTHROPIC_AUTH_TOKEN).not.toBe(KEY)
+    })
+
+    it('refuses unavailable providers and busy chats without changing their current route', async () => {
+      const saved = await providers.save(gateway())
+      const created = await service.create('claude', [root])
+      await providers.remove(saved.id)
+      await expect(service.setModelProvider(created.id, saved.id)).rejects.toMatchObject({ reason: 'model-provider-unavailable' })
+      expect(service.get(created.id).modelProvider ?? null).toBeNull()
+      const ready = await providers.save(gateway())
+      daemon.reply = () => {}
+      await service.send(created.id, 'still working')
+      await expect(service.setModelProvider(created.id, ready.id)).rejects.toMatchObject({ reason: 'chat-busy' })
+      expect(service.get(created.id).modelProvider ?? null).toBeNull()
+      expect(daemon.spawns).toHaveLength(1)
+    })
+
+    it('serializes competing provider switches and preserves managed profiles', async () => {
+      const first = await providers.save(gateway())
+      const second = await providers.save(gateway({ name: 'Second gateway' }))
+      const created = await service.create('claude', [root])
+      const results = await Promise.allSettled([
+        service.setModelProvider(created.id, first.id),
+        service.setModelProvider(created.id, second.id)
+      ])
+      expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+      expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1)
+      expect(daemon.spawns).toHaveLength(2)
+      const selected = service.get(created.id).modelProvider
+      store.setProfile(created.id, AgentProfile.parse({ id: randomUUID(), name: 'Fixed profile', agent: 'claude', modelProvider: selected, createdAt: 0, updatedAt: 0, archivedAt: null }))
+      await expect(service.setModelProvider(created.id, null)).rejects.toMatchObject({ reason: 'profile-managed' })
+      expect(service.get(created.id).modelProvider).toBe(selected)
+    })
+
+    it('retains the explicitly chosen provider after a failed restart and never falls back on retry', async () => {
+      const saved = await providers.save(gateway())
+      const created = await service.create('claude', [root])
+      await service.stop(created.id)
+      const launch = vi.spyOn(daemon, 'request')
+      launch.mockRejectedValueOnce(new Error('spawn failed'))
+      await expect(service.setModelProvider(created.id, saved.id)).rejects.toThrow('spawn failed')
+      launch.mockRestore()
+      service = serve()
+      service.setModelProviders(providers)
+      expect(service.get(created.id)).toMatchObject({ modelProvider: saved.id, providerChangePending: true })
+      const resumed = await service.continue(created.id)
+      expect(resumed.route?.reason).toBe('served')
+      expect(lastSpawn().env).toMatchObject({ ANTHROPIC_AUTH_TOKEN: KEY })
+      await service.stop(created.id)
+      await providers.remove(saved.id)
+      await expect(service.continue(created.id)).rejects.toMatchObject({ reason: 'model-provider-unavailable' })
+    })
+
     it('starts the agent on the provider, keeps the route with the stage, and resumes on the same route', async () => {
       const { id: providerId } = await providers.save(gateway())
       const created = await service.create('claude', [root], undefined, { modelProvider: providerId })
@@ -1705,6 +3017,26 @@ describe('ConversationService', () => {
       expect(back.route).toMatchObject({ reason: 'served' })
       expect(lastSpawn().env).toMatchObject({ ANTHROPIC_AUTH_TOKEN: KEY })
       expect(lastSpawn().args).toEqual(expect.arrayContaining(['--resume', first!.providerSessionId]))
+    })
+
+    it('hands off onto the provider picked for the agent, over the account it last ran on here, and back to its own account', async () => {
+      const { id: providerId } = await providers.save(gateway())
+      const created = await service.create('claude', [root])
+      const [first] = service.stages(created.id)
+      await service.send(created.id, 'Build an API')
+      await settle()
+      await codexOpens(service.handoff(created.id, 'codex', '', true))
+      await expect(service.handoff(created.id, 'claude', '', true, undefined, { modelProvider: 'nobody' })).rejects.toMatchObject({ reason: 'model-provider-unavailable' })
+      const claude = await service.handoff(created.id, 'claude', '', true, undefined, { modelProvider: providerId })
+      expect(claude).toMatchObject({ modelProvider: providerId, route: { providerId, reason: 'served' } })
+      expect(lastSpawn().env).toMatchObject({ ANTHROPIC_AUTH_TOKEN: KEY })
+      // Its session on its own account would reach another account: it starts afresh from the handoff.
+      expect(lastSpawn().args).not.toContain(first!.providerSessionId)
+      await expect(service.handoff(created.id, 'codex', '', true, undefined, { modelProvider: providerId })).rejects.toMatchObject({ reason: 'model-provider-agent-unsupported' })
+      const codex = await codexOpens(service.handoff(created.id, 'codex', '', true, undefined, { modelProvider: null }))
+      expect(codex.modelProvider).toBeNull()
+      expect(service.stages(created.id).at(-1)?.route).toBeNull()
+      expect(Object.values(lastSpawn().env ?? {})).not.toContain(KEY)
     })
 
     it('sends small jobs where the provider says: its small model with its headers, the agent\'s own account, or nowhere', async () => {
@@ -1747,6 +3079,21 @@ describe('ConversationService', () => {
       expect(notices).toContain('服务商不再提供上次用的模型 gw-small，这次改用它的默认模型 GW Big')
     })
 
+    it('validates and resumes a legacy 1M provider selection with its effort', async () => {
+      const model = 'claude-opus-5-5[1M]'
+      const saved = await providers.save(gateway({ models: [
+        { id: 'gw-big', label: 'GW Big', contextWindow: null, maxOutput: null, efforts: [] },
+        { id: 'claude-opus-5-5', label: null, contextWindow: 1_000_000, maxOutput: null, efforts: ['high'] }
+      ], smallModel: 'gw-big' }))
+      await expect(service.validateStartOptions('claude', { model, effort: 'high' }, saved.id)).resolves.toBeUndefined()
+      const created = await service.create('claude', [root], undefined, { modelProvider: saved.id })
+      await service.stop(created.id)
+      store.setChatOptions(created.id, { claude: { model, effort: 'high' } })
+      await service.continue(created.id)
+      expect(lastSpawn().args).toEqual(expect.arrayContaining(['--model', 'claude-opus-5-5[1m]', '--effort', 'high']))
+      expect(service.chatPage(created.id).items.some((item) => item.kind === 'notice' && item.text.includes('服务商不再提供上次用的模型'))).toBe(false)
+    })
+
     it('refuses a provider that does not serve the agent, and offers each agent the provider\'s models', async () => {
       const { id: providerId } = await providers.save(gateway())
       await expect(service.create('codex', [root], undefined, { modelProvider: providerId })).rejects.toMatchObject({ reason: 'model-provider-agent-unsupported' })
@@ -1768,6 +3115,23 @@ describe('ConversationService', () => {
       expect(lastSpawn().args).toEqual(expect.arrayContaining(['--resume', stage.providerSessionId, '--fork-session']))
       expect(lastSpawn().env).toMatchObject({ ANTHROPIC_AUTH_TOKEN: KEY })
       expect(service.stages(fork.id).every((each) => each.route?.providerId === providerId)).toBe(true)
+    })
+
+    it('says an edit that forks starts from a handoff once the session ran on another route', async () => {
+      const saved = await providers.save(gateway())
+      const source = await service.create('claude', [root], undefined, { modelProvider: saved.id })
+      await service.send(source.id, 'first')
+      await settle()
+      await service.send(source.id, 'second')
+      await settle()
+      await service.stop(source.id)
+      await providers.save(gateway({ id: saved.id, apiKey: 'sk-gateway-moved', anthropic: { baseUrl: 'http://127.0.0.1:4001', auth: 'auth_token', env: {} } }))
+      await service.continue(source.id)
+      const second = service.chatPage(source.id).items.find((item) => item.kind === 'user' && item.text === 'second')!
+      expect(await service.rewindCheck(source.id, second.stageId, second.id)).toMatchObject({ inPlace: false, forkHandoff: true })
+      const fork = await service.fork(source.id, second.stageId, second.id)
+      expect(lastSpawn().args).not.toContain('--resume')
+      expect(handoffFile(service.get(fork.id).sessionId!)).toContain('first')
     })
   })
 
@@ -1832,6 +3196,101 @@ describe('ConversationService', () => {
       expect(JSON.stringify(daemon.written(service.get(fork.id).sessionId ?? ''))).not.toContain('移交文件')
     })
 
+    it('edits a message where it is: the chat from it taken back, the session from the turn before, the files put back', async () => {
+      const source = await twoTurns()
+      const stage = stageOf(source.id)
+      const second = service.chatPage(source.id).items.find((item) => item.kind === 'user' && item.text === 'second')!
+      expect(await service.rewindCheck(source.id, stage.id, second.id)).toEqual({ inPlace: true, reason: null, files: true, preview: { canRewind: true, files: ['/work/a.txt'], insertions: 1, deletions: 1, error: null } })
+      const checkpoint = daemon.written(stage.sessionId!).map((frame) => Reflect.get(Object(frame), 'uuid')).filter(Boolean)[1]
+      const result = await service.rewind(source.id, stage.id, second.id, 'second, better', [], undefined, true)
+      await settle()
+      expect(result.files).toMatchObject({ canRewind: true, files: ['/work/a.txt'] })
+      expect(daemon.spawns.at(-1)!.args).toEqual(expect.arrayContaining(['--resume', stage.providerSessionId, '--resume-session-at', 'uuid-first', '--fork-session']))
+      const resumed = service.get(source.id).sessionId!
+      expect(daemon.written(resumed)).toEqual(expect.arrayContaining([expect.objectContaining({ request: { subtype: 'rewind_files', user_message_id: checkpoint } })]))
+      // The same conversation: what followed the message is gone from it, the edit in its place.
+      expect(userTexts(source.id)).toEqual(['first', 'second, better'])
+      expect(service.chatPage(source.id).items.filter((item) => item.kind === 'assistant').map((item) => item.text)).toEqual(['echo: first', 'echo: second, better'])
+      expect(service.stages(source.id)[0]).toMatchObject({ id: stage.id, rewoundAt: second.at })
+      expect(store.messages(source.id).map((message) => message.text)).toEqual(['first', 'echo: first', 'second, better', 'echo: second, better'])
+      expect(service.chatPage(source.id).items.some((item) => item.kind === 'notice' && item.text === '已撤回 1 个文件的改动')).toBe(true)
+      // A fork of it later leaves the taken-back turn behind too.
+      const reply = service.chatPage(source.id).items.find((item) => item.kind === 'assistant' && item.text === 'echo: second, better')!
+      const fork = await service.fork(source.id, stageOf(source.id).id, reply.id)
+      expect(userTexts(fork.id)).toEqual(['first', 'second, better'])
+    })
+
+    it('edits the first message afresh, and only forks where the message is not in the latest stage or the agent cannot', async () => {
+      const source = await twoTurns()
+      const stage = stageOf(source.id)
+      const first = service.chatPage(source.id).items.find((item) => item.kind === 'user' && item.text === 'first')!
+      await service.rewind(source.id, stage.id, first.id, 'first, better')
+      await settle()
+      expect(daemon.spawns.at(-1)!.args).toContain('--session-id')
+      expect(userTexts(source.id)).toEqual(['first, better'])
+      const edited = service.chatPage(source.id).items.find((item) => item.kind === 'user' && item.text === 'first, better')!
+      expect(await service.rewindCheck(source.id, stage.id, first.id).catch((error: unknown) => error)).toMatchObject({ reason: 'chat-item-not-found' })
+      expect(await service.rewindCheck(source.id, stageOf(source.id).id, edited.id)).toMatchObject({ inPlace: true })
+      await service.stop(source.id)
+      await service.continue(source.id)
+      expect(await service.rewindCheck(source.id, edited.stageId, edited.id)).toMatchObject({ inPlace: false, reason: '只能在原处编辑最近这段对话里的消息' })
+      await expect(service.rewind(source.id, edited.stageId, edited.id, 'again')).rejects.toMatchObject({ reason: 'rewind-unsupported' })
+      const reply = service.chatPage(source.id).items.find((item) => item.kind === 'assistant')!
+      await expect(service.rewindCheck(source.id, reply.stageId, reply.id)).rejects.toMatchObject({ reason: 'invalid-params' })
+    })
+
+    it('says an edit that forks goes on from the session where the agent can, and not before the first message', async () => {
+      const source = await twoTurns()
+      await service.stop(source.id)
+      await service.continue(source.id)
+      const items = service.chatPage(source.id).items
+      const first = items.find((item) => item.kind === 'user' && item.text === 'first')!
+      const second = items.find((item) => item.kind === 'user' && item.text === 'second')!
+      expect(await service.rewindCheck(source.id, second.stageId, second.id)).toMatchObject({ inPlace: false, reason: '只能在原处编辑最近这段对话里的消息', forkHandoff: false })
+      expect(await service.rewindCheck(source.id, first.stageId, first.id)).toMatchObject({ inPlace: false, forkHandoff: false })
+      const fork = await service.fork(source.id, second.stageId, second.id)
+      expect(daemon.spawns.at(-1)!.args).toEqual(expect.arrayContaining(['--resume-session-at', 'uuid-first', '--fork-session']))
+      expect(JSON.stringify(daemon.written(service.get(fork.id).sessionId ?? ''))).not.toContain('移交文件')
+    })
+
+    it("keeps a saved agent's whole profile, read-only workspace and reference folders on every fork", async () => {
+      const profile = AgentProfile.parse({
+        id: randomUUID(), name: 'Reviewer', agent: 'claude', capability: 'readOnly', instructions: 'Review only, never edit.',
+        callableProfiles: [randomUUID()], callableSquads: [randomUUID()], archivedAt: null, createdAt: 1, updatedAt: 1
+      })
+      const referencePaths = [path.join(root, 'docs')]
+      const source = await service.create('claude', [], undefined, { profile, readOnly: true, referencePaths })
+      await service.send(source.id, 'first')
+      await settle()
+      await service.send(source.id, 'second')
+      await settle()
+      const kept = (id: string) => expect(service.get(id)).toMatchObject({ profile, workspaceReadOnly: true, referencePaths, parentConversationId: null })
+      const replyIn = (id: string) => service.chatPage(id).items.find((item) => item.kind === 'assistant' && item.text === 'echo: first')!
+      // Forked at a reply, and that fork forked again.
+      const fork = await service.fork(source.id, stageOf(source.id).id, replyIn(source.id).id)
+      kept(fork.id)
+      const again = await service.fork(fork.id, replyIn(fork.id).stageId, replyIn(fork.id).id)
+      kept(again.id)
+      // An edit that cannot be made in place forks before the message instead.
+      await service.stop(source.id)
+      await service.continue(source.id)
+      const second = service.chatPage(source.id).items.find((item) => item.kind === 'user' && item.text === 'second')!
+      expect(await service.rewindCheck(source.id, second.stageId, second.id)).toMatchObject({ inPlace: false })
+      const edited = await service.fork(source.id, second.stageId, second.id)
+      kept(edited.id)
+    })
+
+    it('says which conversation a fork was made from before the fork\'s agent starts', async () => {
+      const told: { id: string; sourceId: string; spawns: number }[] = []
+      service = serve((event) => { if (event.type === 'forked') told.push({ id: event.id, sourceId: event.sourceId, spawns: daemon.spawns.length }) })
+      const source = await twoTurns()
+      const spawns = daemon.spawns.length
+      const reply = service.chatPage(source.id).items.find((item) => item.kind === 'assistant' && item.text === 'echo: first')!
+      const fork = await service.fork(source.id, stageOf(source.id).id, reply.id)
+      expect(told).toEqual([{ id: fork.id, sourceId: source.id, spawns }])
+      expect(daemon.spawns.length).toBe(spawns + 1)
+    })
+
     it('refuses a turn still going, a message it cannot find, and a task\'s conversation', async () => {
       const source = await service.create('claude', [])
       const stage = stageOf(source.id)
@@ -1847,6 +3306,54 @@ describe('ConversationService', () => {
       const task = store.create('claude', root, [root], randomUUID(), {}, { id: 'task-1', title: 'Dark mode' })
       await expect(service.fork(task.id, stage.id, slow.id)).rejects.toMatchObject({ reason: 'task-conversation' })
     })
+  })
+
+  it('rejects read-only conversations on agents without read-only support before persisting or spawning', async () => {
+    const legacy = AgentProfile.parse({ id: randomUUID(), name: 'Legacy reader', agent: 'gemini', capability: 'readOnly', archivedAt: null, createdAt: 0, updatedAt: 0 })
+    await expect(service.create('gemini', [], false, { profile: legacy })).rejects.toMatchObject({ reason: 'agent-read-only-unsupported' })
+    await expect(service.create('kimi', [], false, { readOnly: true })).rejects.toMatchObject({ reason: 'agent-read-only-unsupported' })
+    expect(service.list()).toEqual([])
+    expect(daemon.spawns).toEqual([])
+  })
+
+  it('starts whoever runs as an agent without the CLI\'s own memory, and leaves it to the user\'s own conversations', async () => {
+    const memoryOff = (index: number) => {
+      const { args } = daemon.spawns[index]!
+      return args.includes('--settings') ? JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}') : null
+    }
+    const off = { autoMemoryEnabled: false, env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } }
+    const profile = AgentProfile.parse({ id: randomUUID(), name: 'Reviewer', agent: 'claude', archivedAt: null, createdAt: 1, updatedAt: 1 })
+    // The user's own: a plain conversation and a task's chat.
+    const plain = await service.create('claude', [root])
+    await service.startForTask(task, { cwd: root, extraDirs: [], planOnly: false, session: 'new' })
+    expect(memoryOff(0)).toBeNull()
+    expect(memoryOff(1)).toBeNull()
+    // A conversation with a saved agent, and one delegated to it.
+    await service.create('claude', [root], false, { profile })
+    await service.create('claude', [root], false, { profile, parentId: plain.id, callId: randomUUID(), readOnly: true })
+    // A squad member with no profile of its own.
+    await service.create('claude', [root], false, {}, null, randomUUID(), null, { runId: randomUUID(), readOnly: false })
+    // Someone asking from a chat platform.
+    service.setChannelTools({ mcp: () => ({ command: 'node', args: ['mcp.mjs'] }), tools: () => ['project_read'] })
+    await service.create('claude', [], undefined, { profile, channel: { channelId: randomUUID(), platform: 'slack', asker: 'U1', place: 'C1' } })
+    expect(daemon.spawns).toHaveLength(6)
+    expect(daemon.clean.has(5)).toBe(true)
+    for (const index of [2, 3, 4, 5]) expect(memoryOff(index), String(index)).toEqual(off)
+    // Codex takes it as config overrides.
+    await codexOpens(service.create('codex', []))
+    expect(daemon.spawns[6]!.args.join(' ')).not.toContain('memories')
+    await codexOpens(service.create('codex', [], false, { profile: { ...profile, agent: 'codex' } }), 'thread-2')
+    expect(daemon.spawns[7]!.args).toEqual(expect.arrayContaining(['features.memories=false', 'memories.generate_memories=false', 'memories.use_memories=false']))
+    // A task's chat once the task is a squad's: its leader, planning and then leading, with no
+    // agent of its own and no run named on the conversation.
+    service.setSquadLeader((conversation) => conversation.taskId === task.id)
+    const planning = await service.startForTask(task, { cwd: root, extraDirs: [], planOnly: true, session: 'new' })
+    expect(planning).toMatchObject({ planOnly: true, profile: null })
+    expect(memoryOff(8)).toEqual(off)
+    const leading = await service.startForTask(task, { cwd: root, extraDirs: [], planOnly: false, session: 'new', workspaceReadOnly: true })
+    expect(leading.squadRunId ?? null).toBeNull()
+    expect(memoryOff(9)).toEqual(off)
+    expect(daemon.spawns).toHaveLength(10)
   })
 
 })

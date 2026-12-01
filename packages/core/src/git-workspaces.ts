@@ -22,6 +22,41 @@ export function worktreeFieldPath(field: string): string | null {
   return field.startsWith('worktree ') && field.length > 9 ? path.normalize(field.slice(9)) : null
 }
 
+// Git fails the same way whatever stops it, so only its own words say that it looked and found no
+// repository: asked in the C locale, where they are these. A .git that names a repository it cannot
+// reach is worded otherwise, and is not this.
+const NO_REPOSITORY = /not a git repository \(or any/i
+
+// No git on the machine. Nothing to run is the plain case; on macOS /usr/bin/git is always there,
+// and without the developer tools it is a stand-in that says so and asks to install them.
+const NO_DEVELOPER_TOOLS = /xcode-select: .*no developer tools were found/i
+function gitMissing(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  if ('code' in error && error.code === 'ENOENT') return true
+  return process.platform === 'darwin' && 'stderr' in error && NO_DEVELOPER_TOOLS.test(String(error.stderr))
+}
+
+// The repository's main checkout, which git lists first: the one place every worktree of it leads
+// back to, so what is kept per project is found from any of them. null outside a repository, for a
+// folder that is gone, and on a machine without git, where no folder is a worktree of anything.
+// Anything else that stops git (a repository owned by someone else, one it cannot read, a lock) is
+// thrown: the folder may well be in a repository then, and answering null would name it a project
+// of its own.
+export async function mainCheckout(directory: string): Promise<string | null> {
+  if (!await access(directory).then(() => true, () => false)) return null
+  try {
+    await execFileAsync('git', ['--no-optional-locks', '-C', directory, 'rev-parse', '--git-dir'], { env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C' } })
+  } catch (error) {
+    if (gitMissing(error) || (error instanceof Error && 'stderr' in error && NO_REPOSITORY.test(String(error.stderr)))) return null
+    throw error
+  }
+  for (const field of await gitWorktreeFields(directory)) {
+    const worktree = worktreeFieldPath(field)
+    if (worktree !== null) return worktree
+  }
+  return null
+}
+
 export async function removeGitWorktree(checkout: string): Promise<void> {
   const output = await git(checkout, ['rev-parse', '--git-common-dir'])
   const common = path.resolve(checkout, output.replace(/\r?\n$/, ''))

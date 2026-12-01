@@ -1,7 +1,9 @@
 import { SupportActions } from './ContactAuthor'
+import { ProviderPicker } from './ProviderPicker'
+import { usePreferences } from '../preferences'
 import { t, tr } from '../i18n'
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import { AgentKind, IMAGE_MIME_TYPES, type TaskImage } from '@antumi/protocol'
+import { AgentKind, IMAGE_MIME_TYPES, type RpcParams, type TaskImage } from '@antumi/protocol'
 import { dismissError, perform, selectTask, setNewTaskOpen, useCore } from '../core-store'
 import { defaultAgent } from '../default-agent'
 import { useInstalledAgents } from '../installed-agents'
@@ -17,6 +19,7 @@ import { Popover } from './Popover'
 import { ChatPicker } from './ChatPicker'
 import { executorOptions } from './TaskExecutorPicker'
 import { MarkdownEditor } from './MarkdownEditor'
+import { SourceLink } from './SourceLink'
 import { useOccludesBrowser } from '../browser-occlusion'
 
 function PaperclipIcon() {
@@ -39,15 +42,24 @@ export function NewTaskDialog() {
   const ids = useId()
   // Opened on a task already begun (the board's quick add), it goes on from there.
   const [draft] = useState(() => useCore.getState().newTaskDraft)
+  const sourceDraft = draft?.sourceDraft
+  const proposal = sourceDraft?.draft.task
   const [title, setTitle] = useState(draft?.title ?? '')
   const [repos, setRepos] = useState<string[]>(() => [...(draft?.repos ?? [])])
   const [agent, setAgent] = useState<AgentKind | null>(() => (draft ? draft.agent : defaultAgent(tasks, useCore.getState().conversations)))
+  const providersSupported = useCore((state) => state.rpc?.features.includes('provider-selection-v2') ?? false)
+  const defaults = usePreferences((state) => state.defaultProviders)
+  const [providerOverrides, setProviderOverrides] = useState<Partial<Record<AgentKind, string | null>>>({})
+  const defaultProvider = agent ? defaults[agent] ?? null : null
+  const draftProvider = proposal && agent === proposal.agent ? proposal.modelProvider ?? null : defaultProvider
+  const providerOverride = agent ? providerOverrides[agent] : undefined
+  const providerId = providerOverride === undefined ? draftProvider : providerOverride
   const installed = useInstalledAgents()
   const recommended = useRecommendation(installed)?.agent ?? null
   const squads = useCore((state) => state.squads)
-  const [squadId, setSquadId] = useState<string | null>(null)
-  const [dependsOn, setDependsOn] = useState<string[]>([])
-  const [details, setDetails] = useState('')
+  const [squadId, setSquadId] = useState<string | null>(draft?.squadId ?? null)
+  const [dependsOn, setDependsOn] = useState<string[]>(() => proposal?.dependsOn?.filter((id) => tasks[id]) ?? [])
+  const [details, setDetails] = useState(proposal?.details ?? '')
   // The details editor holds its own text; a new key starts it empty for the next task.
   const [detailsKey, setDetailsKey] = useState(0)
   const [images, setImages] = useState<TaskImage[]>([])
@@ -91,16 +103,21 @@ export function NewTaskDialog() {
     submitting.current = true
     setBusy(true)
     dismissError()
-    const task = await perform((rpc) =>
-      rpc.call('tasks.create', {
-        title: title.trim(),
-        details: details.trim() ? details : undefined,
-        repos,
-        dependsOn,
-        agent,
-        ...(squadId ? { squadId } : {}),
-        images: images.map(({ id, name }) => ({ id, name }))
-      })
+    const proposedModel = proposal && proposal.agent === agent && (proposal.modelProvider ?? null) === providerId
+      ? { model: proposal.model, effort: proposal.effort }
+      : {}
+    const fields: RpcParams<'tasks.create'> = {
+      title: title.trim(),
+      details: details.trim() ? details : undefined,
+      repos,
+      dependsOn,
+      agent,
+      ...(squadId ? { squadId } : providersSupported ? { launch: { ...proposedModel, modelProvider: providerId } } : {}),
+      images: images.map(({ id, name }) => ({ id, name }))
+    }
+    const task = await perform((rpc) => sourceDraft
+      ? rpc.call('sources.createTaskFromDraft', { id: sourceDraft.conversationId, draftId: sourceDraft.draft.id, task: fields })
+      : rpc.call('tasks.create', fields)
     )
     submitting.current = false
     setBusy(false)
@@ -170,6 +187,7 @@ export function NewTaskDialog() {
             <span>Antumi</span>
             <span className="new-task-breadcrumb-separator" aria-hidden="true">›</span>
             <h2 id={`${ids}-heading`}>{t('NewTaskDialog.createdManually')}</h2>
+            {sourceDraft && <SourceLink source={sourceDraft.source} />}
           </div>
           <div className="new-task-window-actions">
             <button type="button" className="icon-button" aria-label={expanded ? t('NewTaskDialog.restoreWindow') : t('NewTaskDialog.expandWindow')} onClick={() => setExpanded((value) => !value)}>
@@ -201,7 +219,7 @@ export function NewTaskDialog() {
           <MarkdownEditor
             key={detailsKey}
             className="new-task-details"
-            value=""
+            value={proposal?.details ?? ''}
             onChange={setDetails}
             onSubmit={() => void submit()}
             label={t('NewTaskDialog.taskDetails')}
@@ -242,6 +260,9 @@ export function NewTaskDialog() {
               }}
             />
           </span>
+          {providersSupported && agent && !squadId && <ProviderPicker agent={agent} value={providerId} remember={!sourceDraft} onChange={(provider) => {
+            if (sourceDraft) setProviderOverrides((known) => ({ ...known, [agent]: provider }))
+          }} size="large" placement="below" />}
           <span className="menu-anchor">
             <button type="button" className="new-task-property-chip" aria-label={t('NewTaskDialog.moreOptions')} aria-haspopup="dialog" aria-expanded={moreOpen} onClick={() => setMoreOpen((open) => !open)}>
               <MoreIcon />
@@ -292,7 +313,7 @@ export function NewTaskDialog() {
             }}
           />
           <span className="new-task-footer-spacer" />
-          <label className="switch">{tr('NewTaskDialog.createMore', { value1: <input type="checkbox" role="switch" checked={createMore} onChange={(e) => setCreateMore(e.target.checked)} />, value2: <span className="switch-track" aria-hidden="true" /> })}</label>
+          {!sourceDraft && <label className="switch">{tr('NewTaskDialog.createMore', { value1: <input type="checkbox" role="switch" checked={createMore} onChange={(e) => setCreateMore(e.target.checked)} />, value2: <span className="switch-track" aria-hidden="true" /> })}</label>}
           {createMore && lastCreated && <span className="muted modal-created">{tr('NewTaskDialog.created', { lastCreated: lastCreated })}</span>}
           <button type="button" className="button primary modal-submit" disabled={!canSubmit} onClick={() => void submit()}>{tr('NewTaskDialog.createTask', { value1: submitKey && <kbd>{submitKey}</kbd> })}</button>
         </footer>

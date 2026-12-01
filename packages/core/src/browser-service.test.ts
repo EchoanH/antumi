@@ -164,6 +164,45 @@ describe('BrowserService', () => {
     expect(service.tabOf(opened.tab.id)?.userDriving).toBe(false)
   })
 
+  it('says when a conversation\'s agent is given something of a page, and not before', async () => {
+    const served: string[] = []
+    service.onPageServed((conversationId) => served.push(conversationId))
+    const given = async (act: () => Promise<unknown>) => {
+      served.length = 0
+      await act()
+      return [...served]
+    }
+    // A tab with nothing in it, its size, and a site the user has not let it open show it nothing.
+    const opened = await service.open(CONV_A)
+    expect(served).toEqual([])
+    expect(await given(() => service.setViewport(CONV_A, opened.tab.id, { width: 390, height: 844 }))).toEqual([])
+    expect(await given(async () => {
+      const waiting = service.navigate(CONV_A, opened.tab.id, { url: 'https://example.com/' })
+      ;(await until(() => asks[0])).answer('deny')
+      expect((await waiting).outcome).toBe('denied')
+    })).toEqual([])
+    // Going to a page, reading it, acting on it, a picture of it and what it logged all do.
+    expect(await given(() => service.navigate(CONV_A, opened.tab.id, { url: 'http://localhost:5173/' }))).toEqual([CONV_A])
+    expect(await given(() => service.snapshot(CONV_A, opened.tab.id))).toEqual([CONV_A])
+    expect(await given(() => service.click(CONV_A, opened.tab.id, { ref: 'e1' }))).toEqual([CONV_A])
+    expect(await given(() => service.screenshot(CONV_A, opened.tab.id, {}))).toEqual([CONV_A])
+    expect(await given(() => service.console(CONV_A, opened.tab.id, false))).toEqual([CONV_A])
+    expect(await given(async () => service.agentTabs(CONV_A))).toEqual([CONV_A])
+    // Nothing of it reaches another conversation, nor is it said of what the app or the user asks.
+    expect(await given(async () => service.agentTabs(CONV_B))).toEqual([])
+    expect(await given(async () => service.tabsOf(CONV_A))).toEqual([])
+    expect(await given(() => service.snapshot(CONV_B, opened.tab.id).catch(() => null))).toEqual([])
+    const user = fakeConnection()
+    service.watchAll(user)
+    expect(await given(() => service.userNavigate(user, opened.tab.id, { history: 'reload' }))).toEqual([])
+    expect(await given(() => service.close(CONV_A, opened.tab.id).catch(() => null))).toEqual([])
+    // A page the user opened and shared is its agent's to read from then on: only once it does.
+    const own = await service.newTab(user, null, 'https://example.com/')
+    service.handBack(user, own.id)
+    expect(await given(() => service.shareTab(user, own.id, CONV_B))).toEqual([])
+    expect(await given(() => service.snapshot(CONV_B, own.id))).toEqual([CONV_B])
+  })
+
   it('stores a screenshot as an attachment and names it for the chat', async () => {
     const opened = await service.open(CONV_A, 'http://localhost:5173/')
     const shot = await service.screenshot(CONV_A, opened.tab.id, {})
@@ -235,13 +274,18 @@ describe('BrowserService', () => {
     const b = await service.open(CONV_B, 'http://localhost:5173/')
     host.downloads.push(download(CONV_A, a.tab.id), download(CONV_B, b.tab.id), download(null, a.tab.id))
     const agent = fakeConnection()
+    const served: string[] = []
+    service.onPageServed((conversationId) => served.push(conversationId))
     expect((await service.downloads(agent, CONV_A)).map((each) => each.conversationId)).toEqual([CONV_A])
     expect(await service.downloads(agent, CONV_A, b.tab.id)).toEqual([])
+    // What a site named its file is the site's to choose: an agent given one has read of it.
+    expect(served).toEqual([CONV_A])
     await expect(service.downloads(agent)).rejects.toMatchObject({ reason: 'browser-not-watching' })
     await expect(service.downloadAction(agent, host.downloads[0]!.id, 'reveal')).rejects.toMatchObject({ reason: 'browser-not-watching' })
     const panel = fakeConnection()
     service.watchAll(panel)
     expect(await service.downloads(panel)).toHaveLength(3)
+    expect(served).toEqual([CONV_A])
     await expect(service.downloadAction(panel, host.downloads[0]!.id, 'cancel')).resolves.toBeUndefined()
   })
 

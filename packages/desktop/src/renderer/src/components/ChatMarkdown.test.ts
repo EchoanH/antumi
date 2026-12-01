@@ -1,11 +1,12 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Task } from '@antumi/protocol'
+import { createRpcClient, Task, type RpcConnection } from '@antumi/protocol'
 import { ChatMarkdown } from './ChatMarkdown'
 import { TaskPlanCard } from './TaskPlanCard'
 import { FileMarkdown } from './FileMarkdown'
 import { usePreferences } from '../preferences'
+import { useCore } from '../core-store'
 import { MARKDOWN_THEMES } from '../markdown-themes'
 import { MarkdownThemePack } from '../markdown-theme-packs'
 
@@ -19,6 +20,11 @@ vi.mock('../preferences', async (load) => {
   const actual = await load<typeof import('../preferences')>()
   const useLivePreferences = <T>(select: (state: ReturnType<typeof actual.usePreferences.getState>) => T) => select(actual.usePreferences.getState())
   return { ...actual, usePreferences: Object.assign(useLivePreferences, actual.usePreferences) }
+})
+vi.mock('../core-store', async (load) => {
+  const actual = await load<typeof import('../core-store')>()
+  const useLiveCore = <T>(select: (state: ReturnType<typeof actual.useCore.getState>) => T) => select(actual.useCore.getState())
+  return { ...actual, useCore: Object.assign(useLiveCore, actual.useCore) }
 })
 
 const originalPreferences = usePreferences.getState()
@@ -85,6 +91,26 @@ describe('Markdown themes in conversations and plans', () => {
 })
 
 describe('chat link presentation', () => {
+  it.each([true, false])('resolves drive links using the connected backend platform (Windows: %s)', (windows) => {
+    const rpc: RpcConnection = {
+      ...createRpcClient(() => {}), home: { path: windows ? 'D:/Users/me' : '/home/me', windows },
+      features: ['file-preview'], closed: Promise.resolve(), close: () => {}
+    }
+    useCore.setState({ rpc })
+    const desktop = window.antumi
+    Object.assign(window, { antumi: { platform: windows ? 'darwin' : 'win32', revealFile: vi.fn() } })
+    try {
+      const path = 'D:/MyCode/github/antumi/dist/android/Antumi-0.1.6-arm64-v8a.apk'
+      const html = render(`[APK](/${path}) · [源文件](/D:/My%20Code/文件.ts#L12)`)
+      const prefix = windows ? '' : '/'
+      expect(html).toContain(`data-file-path="${prefix}${path}"`)
+      expect(html).toContain(`data-file-path="${prefix}D:/My Code/文件.ts" data-file-line="12"`)
+    } finally {
+      Object.assign(window, { antumi: desktop })
+      useCore.setState({ rpc: null })
+    }
+  })
+
   it('spaces links beside Chinese through emphasis without inserting text or inline icons', () => {
     const html = render(`参见**[设计方案](${url})**写好了。`)
     expect(html).toContain('chat-link-space-before chat-link-space-after')

@@ -1,6 +1,7 @@
 import { z } from 'zod'
+import { AgentAccountId } from './agent-account'
 import { AgentProfile } from './agent-profile'
-import { ChatContextUse, ChatDecision, ChatTurnActivity } from './chat'
+import { ChatContextUse, ChatDecision, ChatTurnActivity, ChatTurnState } from './chat'
 import { ConversationRoute, ModelProviderId, ProviderRoute } from './model-provider'
 import { ConversationChannel } from './channel'
 import { TaskSource } from './source'
@@ -40,13 +41,24 @@ export const Conversation = z.object({
   sessionId: z.string().nullable(),
   // Includes CLI checks and handshake, before the agent can take a message.
   starting: z.boolean().optional(),
+  // The saved provider differs from the last stage after an explicit route change.
+  providerChangePending: z.boolean().optional(),
   createdAt: z.number(),
   updatedAt: z.number(),
   // The newest stage's last reported context, kept after its process exits. Older cores omit it.
   context: ChatContextUse.nullable().optional(),
   // How the agent last stopped: code is null when it was stopped rather than exiting on its own.
   // null before any run has ended. Older cores leave it out.
+  // A live exit announcement may mark that the last turn already supplied a failure notice.
   lastExit: z.object({ code: z.number().int().nullable(), at: z.number() }).nullable().optional(),
+  // Null until this core observes a live turn settle. Older cores omit it.
+  lastTurn: z.object({ stageId: z.string(), id: z.string(), state: ChatTurnState }).nullable().optional(),
+  delegationDelivery: z.object({
+    batchId: z.string().uuid(),
+    callIds: z.array(z.string()),
+    state: z.enum(['paused', 'uncertain']),
+    reason: z.string().nullable()
+  }).nullable().optional(),
   // Set while a chat-mode agent is running, to tell whether it works or waits on the user.
   // suggestion: what the agent predicts the user will type next, once a turn has ended, until the
   // next message; only when the user has them on. Older cores leave it out.
@@ -60,6 +72,7 @@ export const Conversation = z.object({
     request: ConversationRequest.nullable().optional(),
     // While the turn runs. Older cores leave it out.
     doing: ConversationDoing.nullable().optional(),
+    turnStartedAt: z.number().nullable().optional(),
     // Running only on what the agent left in the background, its turn over: the model and effort
     // change and a message starts a turn, as when idle. Older cores leave it out.
     betweenTurns: z.boolean().optional()
@@ -106,7 +119,7 @@ export const Conversation = z.object({
   // which the agent waits a moment for. error: why the fetch stopped, reason its code; it can be retried
   // (sources.retryInvestigation). Older cores leave it out, fetching before they answer.
   preparing: z.object({ step: z.enum(['issue', 'images']).catch('issue'), error: z.string().nullable(), reason: z.string().optional() }).nullable().optional(),
-  // The model provider it was started on, fixed for good; null on the agents' own accounts. route:
+  // The selected model provider; null on the agents' own accounts. route:
   // what its agent's next stage runs on. Older cores leave both out.
   modelProvider: ModelProviderId.nullable().optional(),
   route: ConversationRoute.nullable().optional(),
@@ -118,6 +131,8 @@ export type Conversation= z.infer<typeof Conversation>
 
 // A fresh conversation's settings, without any session, history or task ownership.
 export const ConversationConfiguration = Conversation.pick({ agent: true, projectPaths: true, modelProvider: true }).extend({
+  profileId: z.string().uuid().nullable().optional(),
+  account: AgentAccountId.nullable().optional(),
   permissionMode: z.string().nullable(),
   model: z.string().nullable(),
   effort: z.string().nullable()
@@ -128,10 +143,19 @@ export function canReuseConversation(conversation: Conversation): boolean {
   return !conversation.taskId && !conversation.discussionId && !conversation.squadRunId && !conversation.routineId && !conversation.parentConversationId && !conversation.channel && !isHelper(conversation)
 }
 
+export function canAddConversationProject(conversation: Conversation): boolean {
+  return canReuseConversation(conversation) && conversation.archivedAt == null &&
+    conversation.managedWorkspace && conversation.projectPaths.length === 0 && !conversation.preparing
+}
+
 export const ConversationStage = z.object({
   id: z.string().uuid(),
   conversationId: z.string().uuid(),
   agent: AgentKind,
+  // The runtime backend the stage ran on. Older cores leave it out.
+  backend: z.string().nullable().optional(),
+  // Former working directory when the conversation moved out of its scratch folder.
+  workspacePath: z.string().nullable().optional(),
   providerSessionId: z.string().nullable(),
   sessionId: z.string().nullable(),
   receivedSequence: z.number().int().nonnegative(),
@@ -143,9 +167,17 @@ export const ConversationStage = z.object({
   // The model provider it ran on; null on the agent's own account. Older cores leave it out.
   route: ProviderRoute.nullable().optional(),
   // The agent account it ran on (AgentAccount.id); null on a provider. Older cores leave it out.
-  account: z.string().nullable().optional()
+  account: z.string().nullable().optional(),
+  // What it showed from then on (items first seen at or after) was taken back when the user edited
+  // the message there and sent it again (conversations.rewind).
+  rewoundAt: z.number().nullable().optional()
 })
 export type ConversationStage = z.infer<typeof ConversationStage>
+
+// The files an agent changed since a message, which it can put back as they were before it (from
+// its own checkpoints): what it would change, or why it cannot.
+export const FileRewind = z.object({ canRewind: z.boolean(), files: z.array(z.string()), insertions: z.number(), deletions: z.number(), error: z.string().nullable() })
+export type FileRewind = z.infer<typeof FileRewind>
 
 export const ConversationMessage = z.object({
   sequence: z.number().int().positive(),

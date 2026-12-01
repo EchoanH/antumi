@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'rea
 import type { FileRead, ResolvedFile } from '@antumi/protocol'
 import { useCore } from '../core-store'
 import { canOpenWith } from '../desktop-bridge'
-import { isImagePath } from '../file-links'
+import { isImagePath, isMarkdownPath } from '../file-links'
 import { fileQuoteText, quoteFileInChat, useFileQuoteTarget } from '../file-quotes'
 import { closedFile, dropFileDraft, EMPTY_FILE_TABS, expandedFolders, fileScopeKey, fileScopeParams, openedFile, revealedFile, revealedFolder, toggledFolder, updateFileTabs, useFileTabs, type FileScope, type FileTab } from '../file-tabs'
 import { MAX_FILE_TREE_WIDTH, MIN_FILE_TREE_WIDTH, setPreference, usePreferences } from '../preferences'
@@ -113,7 +113,7 @@ export function FileEditor({ scope, updatedAt, editor }: { scope: FileScope; upd
   const [refreshCount, setRefreshCount] = useState(0)
   const refresh = `${focus}:${updatedAt}:${refreshCount}`
   const active = state.tabs.find((tab) => tab.file.path === state.active)
-  const markdown = active && /\.(?:md|markdown|mdown|mkd)$/i.test(active.file.path)
+  const markdown = active && isMarkdownPath(active.file.path)
   const svg = active && /\.svg$/i.test(active.file.path)
   const image = active && isImagePath(active.file.path)
   const text = active && (!image || svg)

@@ -1,4 +1,3 @@
-import { SupportActions } from './ContactAuthor'
 import { useEffect, useRef, useState } from 'react'
 import { squadCallOpen, type SquadCall } from '@antumi/protocol'
 import { perform, selectTask, useCore } from '../core-store'
@@ -6,6 +5,7 @@ import { useTeamCalls } from '../team-calls'
 import { t } from '../i18n'
 import { SquadIcon } from './icons'
 import { Spinner } from './Spinner'
+import { DelegationDelivery } from './DelegationDelivery'
 import './agent-calls.css'
 import './chat-delegation.css'
 
@@ -33,15 +33,17 @@ export function TeamCallCard({ call, detail = false }: { call: SquadCall; detail
     <header className="chat-delegation-header"><span>{t('TeamCalls.title')}</span><span className="chat-delegation-state" role="status">{(call.state === 'running' || call.state === 'starting') && <Spinner label={t(STATE[call.state])} />}{t(STATE[call.state])}</span></header>
     <div className="chat-delegation-recipient"><span className="chat-delegation-avatar"><SquadIcon /></span><strong>{call.squad.name}</strong></div>
     <p className="chat-delegation-goal" title={call.instruction}>{call.instruction}</p>
-    {call.error && <p className="chat-delegation-error">{call.error}<SupportActions error={call.error} /></p>}
+    {call.error && <p className="chat-delegation-error">{call.error}</p>}
     {call.result && <div className="chat-delegation-preview"><SquadIcon /><p>{call.result}</p></div>}
+    <DelegationDelivery id={call.parentId} callId={call.id} />
     <footer className="chat-delegation-footer"><div className="chat-delegation-actions">{actions}</div></footer>
   </article>
   return <article ref={record} className="delegation-record" data-focused={focused || undefined} data-team-call-id={call.id}>
     <div className="delegation-record-head"><SquadIcon /><strong>{call.squad.name}</strong><span className="delegation-status" data-state={call.state}>{t(STATE[call.state])}</span></div>
     <details className="delegation-instruction"><summary>{call.instruction}</summary><p>{call.instruction}</p></details>
     {detail && call.result && <details className="delegation-result" open={focused || undefined}><summary>{t('AgentProfiles.result')}</summary><p>{call.result}</p></details>}
-    {call.error && <p className="modal-error" role="status">{call.error}<SupportActions error={call.error} /></p>}
+    {call.error && <p className="modal-error" role="status">{call.error}</p>}
+    <DelegationDelivery id={call.parentId} callId={call.id} />
     <footer className="delegation-record-actions">{actions}</footer>
   </article>
 }
@@ -49,8 +51,8 @@ export function TeamCallCard({ call, detail = false }: { call: SquadCall; detail
 export function TeamCalls({ conversationId }: { conversationId: string }) {
   const { calls, error } = useTeamCalls(conversationId)
   if (!calls?.length && !error) return null
-  return <section className="delegation-history"><h3>{t('TeamCalls.title')}</h3>
-    {error && <p className="modal-error">{error}<SupportActions error={error} /></p>}
+  return <section className="delegation-team"><header className="delegation-panel-header"><h3>{t('TeamCalls.title')}</h3></header>
+    {error && <p className="modal-error">{error}</p>}
     <ol className="delegation-list">{[...(calls ?? [])].sort((a, b) => b.createdAt - a.createdAt).map((call) => <li className="delegation-item" key={call.id}><TeamCallCard call={call} detail /></li>)}</ol>
   </section>
 }

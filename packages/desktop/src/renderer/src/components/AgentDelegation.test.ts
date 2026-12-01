@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StateCreator } from 'zustand'
-import { AgentCall, createRpcClient, Task, type Conversation, type RpcConnection } from '@antumi/protocol'
+import { AgentCall, AgentMemory, createRpcClient, Task, type Conversation, type RpcConnection } from '@antumi/protocol'
 import { isAgentCallResult, showAgentCalls, useAgentCalls } from '../agent-calls'
 import { useCore } from '../core-store'
 import { useChat } from '../chat-state'
@@ -164,5 +164,65 @@ describe('delegation surfaces', () => {
     expect(render(message([call.id], null, '智能体委派结果'))).toContain('审查员 <span class="delegation-delivery-state" data-state="completed">已完成</span>')
     vi.mocked(useAgentCalls).mockReturnValue({ calls: null, error: null })
     expect(render(message([call.id], null, '智能体委派结果'))).toContain('委派记录')
+  })
+})
+
+describe('a delegation and its agent\'s memory', () => {
+  const memory = (id: string, fields: Partial<AgentMemory> = {}): AgentMemory =>
+    AgentMemory.parse({ id, profileId: call.profile.id, project: null, text: id, origin: 'agent', status: 'active', source: { conversationId: call.conversationId, callId: call.id }, createdAt: 1, updatedAt: 1, ...fields })
+  const done = { state: 'completed', result: 'Everything passed', delivered: true } as const
+  // The agent is one the user saved, and core has listed what it remembers.
+  const remember = (memories: AgentMemory[], enabled = true) => useCore.setState({ agentProfiles: { [call.profile.id]: call.profile }, agentMemories: { [call.profile.id]: { memories, enabled } } })
+  beforeEach(() => connect(['agent-profiles', 'agent-memory']))
+
+  it('says on the card what the call left in its agent\'s memory, and offers to leave it an entry once it has ended', () => {
+    remember([memory('a'), memory('b'), memory('other', { source: { conversationId: call.conversationId, callId: '99999999-9999-4999-8999-999999999999' } }), memory('typed', { origin: 'user', source: null })])
+    const finished = renderCard(done)
+    expect(finished).toContain('记住了 2 条')
+    expect(finished).toContain('给它留一条记忆')
+    // The card stays as it was: its goal, result and time, and nothing that opens inside it.
+    for (const text of ['检查变更', 'Everything passed', '详情']) expect(finished).toContain(text)
+    expect(finished).not.toContain('<textarea')
+    const running = renderCard({ state: 'running' })
+    expect(running).toContain('记住了 2 条')
+    expect(running).not.toContain('给它留一条记忆')
+    expect(renderCard({ state: 'failed', error: 'Agent exited unexpectedly' })).toContain('给它留一条记忆')
+  })
+
+  it('tells entries in use from those still waiting for the user', () => {
+    remember([memory('a'), memory('held', { status: 'pending' })])
+    expect(renderCard(done)).toContain('记住了 1 条，1 条待确认')
+    remember([memory('held', { status: 'pending' })])
+    expect(renderCard(done)).toContain('1 条记忆待确认')
+    remember([])
+    expect(renderCard(done)).not.toContain('记住了')
+  })
+
+  it('shows neither for a direct call of an external agent, on a core that keeps no memory, or before core has listed it', () => {
+    remember([memory('a')])
+    useCore.setState({ agentProfiles: {} })
+    for (const text of ['记住了', '给它留一条记忆']) expect(renderCard(done)).not.toContain(text)
+    remember([memory('a')])
+    connect()
+    for (const text of ['记住了', '给它留一条记忆']) expect(renderCard(done)).not.toContain(text)
+    connect(['agent-profiles', 'agent-memory'])
+    useCore.setState({ agentMemories: {} })
+    for (const text of ['记住了', '给它留一条记忆']) expect(renderCard(done)).not.toContain(text)
+  })
+
+  it('offers no entry to an agent whose memory is off, and still says what it kept', () => {
+    remember([memory('a')], false)
+    const html = renderCard(done)
+    expect(html).toContain('记住了 1 条')
+    expect(html).not.toContain('给它留一条记忆')
+  })
+
+  it('says the same in the inspector\'s record of the call', () => {
+    remember([memory('a')])
+    vi.mocked(useAgentCalls).mockReturnValue({ calls: [{ ...call, ...done }], error: null })
+    useCore.setState({ conversationInspectorTab: 'delegation' })
+    const html = renderToStaticMarkup(createElement(ConversationInspector, { conversation: parent, widthRatio: 0.35, onWidthRatioChange() {} }))
+    expect(html).toContain('记住了 1 条')
+    expect(html).toContain('给它留一条记忆')
   })
 })

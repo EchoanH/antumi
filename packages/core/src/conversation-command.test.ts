@@ -63,6 +63,8 @@ describe('chatCommand', () => {
     const allowed = args[args.indexOf('--allowedTools') + 1]?.split(',') ?? []
     expect(allowed).toEqual(expect.arrayContaining(['mcp__antumi__show_preview', 'mcp__antumi__terminal_read', 'mcp__antumi__history_list', 'mcp__antumi__history_read']))
     expect(allowed).not.toContain('mcp__antumi__terminal_run')
+    // Nor is it asked before it writes to its agent's memory, or leaves a note in another's.
+    expect(allowed).toEqual(expect.arrayContaining(['mcp__antumi__memory_save', 'mcp__antumi__memory_forget', 'mcp__antumi__antumi_agent_remember']))
   })
 
   it('gives Cursor each extra project as a workspace root before its ACP server', () => {
@@ -133,6 +135,38 @@ describe('chatCommand', () => {
     expect(chatCommand('cursor', null, false, null, ['/code/web'], { skills }).args).toEqual(['--add-dir', '/code/web', '--add-dir', '/antumi/skills/bundles/abc', 'acp'])
     expect(chatCommand('codex', null, false, null, [], { skills }).args).toEqual(['app-server'])
     expect(chatCommand('claude', 's', false, null, []).args).not.toContain('--plugin-dir')
+  })
+
+  it('starts Claude and Codex without their own memory when the launch says so, and only then', () => {
+    const settings = (args: string[]) => JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}')
+    const off = { autoMemoryEnabled: false, env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } }
+    const claude = chatCommand('claude', 's', false, null, [], { nativeMemory: 'off' })
+    // One --settings: a second would replace it. Both keys, as a settings.json env block undoes either alone.
+    expect(claude.args.filter((arg) => arg === '--settings')).toHaveLength(1)
+    expect(settings(claude.args)).toEqual(off)
+    // Nothing through the process environment but the file checkpoints, so an account's or a provider's is as it was.
+    const checkpoints = { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: 'true' }
+    expect(claude.env).toEqual(checkpoints)
+    const account = { id: 'work', env: { CLAUDE_CONFIG_DIR: '/accounts/work' } }
+    expect(chatCommand('claude', 's', false, null, [], { nativeMemory: 'off', account }).env).toEqual({ ...account.env, ...checkpoints })
+    // Locked down too, beside what already keeps the user's settings out.
+    const lockdown = { tools: ['project_read'] }
+    const locked = chatCommand('claude', 's', false, null, [], { nativeMemory: 'off', lockdown }).args
+    expect(locked).toEqual(expect.arrayContaining(['--restricted', '--setting-sources']))
+    expect(settings(locked)).toEqual(off)
+    expect(chatCommand('claude', 's', false, null, []).args).not.toContain('--settings')
+    expect(chatCommand('claude', 's', false, null, [], { lockdown }).args).not.toContain('--settings')
+
+    expect(chatCommand('codex', null, false, null, [], { nativeMemory: 'off' }).args).toEqual([
+      'app-server', '-c', 'features.memories=false', '-c', 'memories.generate_memories=false', '-c', 'memories.use_memories=false'
+    ])
+    expect(chatCommand('codex', null, false, null, []).args).toEqual(['app-server'])
+    // Locked down, Codex has the feature off already: the same command either way.
+    const lockedCodex = chatCommand('codex', null, false, null, [], { lockdown }).args
+    expect(lockedCodex).toContain('features.memories=false')
+    expect(chatCommand('codex', null, false, null, [], { nativeMemory: 'off', lockdown }).args).toEqual(lockedCodex)
+    // An agent whose CLI has no switch for it starts as before.
+    expect(chatCommand('cursor', null, false, null, [], { nativeMemory: 'off' }).args).toEqual(['acp'])
   })
 
   it.each(['markdown', 'obsidian'] as const)('passes %s instructions to Claude and Codex without changing folder access', (kind) => {

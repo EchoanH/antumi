@@ -1,14 +1,17 @@
 import { useMemo, useState } from 'react'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
-import { ListTodo, MessageSquare, Plus, Settings } from 'lucide-react-native'
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native'
+import { Archive, Trash2, ListTodo, MessageSquare, Plus, Settings } from 'lucide-react-native'
 import { conversationAsking, conversationCrashed, conversationWaiting, conversationWorking, isHelper, type Conversation } from '@antumi/protocol'
+import { canArchiveConversation, canManageConversation } from '../conversation-actions'
+import { ConversationSwipe } from '../components/conversation-swipe'
+import { Sheet } from '../components/sheet'
 import { QuotaStrip } from '../components/quota'
 import { UpdateBanner } from '../components/update-banner'
 import { AgentAvatar, Button, EmptyState, FloatingButton, IconButton, ListGroup, ListRow, SectionLabel, Screen, StatusPill, confirmTap, tap } from '../components/ui'
 import { ago, t } from '../i18n'
 import { folderName, isCommandRequest, relativePath, where } from '../labels'
 import { pop, push } from '../navigation'
-import { canOperate, computerOf, refresh, respond, useSession } from '../session'
+import { archiveConversation, deleteConversation, canOperate, computerOf, refresh, respond, useSession } from '../session'
 import { mono, radius, space, type, useTheme } from '../theme'
 
 // Recent conversations shown at a time; scrolling to the bottom shows as many more.
@@ -16,7 +19,7 @@ const RECENT = 50
 
 // A conversation waiting on the user, as a card: what it asks, and for a plain approval the
 // answer right here.
-function WaitingCard({ conversation }: { conversation: Conversation }) {
+function WaitingCard({ conversation, onActions }: { conversation: Conversation; onActions?: () => void }) {
   const theme = useTheme()
   const [busy, setBusy] = useState<'allow' | 'deny' | null>(null)
   const request = conversation.chat?.request ?? null
@@ -32,7 +35,7 @@ function WaitingCard({ conversation }: { conversation: Conversation }) {
   const caller = useSession((s) => conversation.parentConversationId ? s.conversations[conversation.parentConversationId] : undefined)
   const context = caller ? t('delegatedBy', { name: caller.title || where(caller) }) : project ? folderName(project) : where(conversation)
   return (
-    <Pressable onPress={() => { tap(); push({ name: 'chat', id: conversation.id }) }} style={({ pressed }) => [styles.waiting, { backgroundColor: theme.surface, borderColor: theme.border, opacity: pressed ? 0.85 : 1 }]}>
+    <Pressable onLongPress={onActions} onPress={() => { tap(); push({ name: 'chat', id: conversation.id }) }} style={({ pressed }) => [styles.waiting, { backgroundColor: theme.surface, borderColor: theme.border, opacity: pressed ? 0.85 : 1 }]}>
       <View style={styles.waitingHead}>
         <AgentAvatar agent={conversation.agent} size={34} status="waiting" />
         <View style={styles.flex}>
@@ -61,6 +64,32 @@ export function ConversationsScreen() {
   const status = useSession((s) => s.status)
   const access = useSession((s) => s.welcome?.access)
   const online = status === 'online'
+  const supported = useSession((s) => s.welcome?.features.includes('mobile-conversation-actions') ?? false)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const selected = selectedId ? conversations[selectedId] : undefined
+  const manageable = online && access === 'operate' && supported
+  const actionsFor = (conversation: Conversation) => manageable && canManageConversation(conversation)
+    ? () => { tap(); setSelectedId(conversation.id) } : undefined
+  const archive = async () => {
+    if (!selected || busy || !canArchiveConversation(selected)) return
+    setBusy(true)
+    const archived = await archiveConversation(selected.id)
+    setBusy(false)
+    if (archived) setSelectedId(null)
+  }
+  const remove = () => {
+    if (!selected || busy) return
+    const id = selected.id
+    const computerKey = computer?.key
+    setSelectedId(null)
+    Alert.alert(t('deleteConversation'), t('deleteConversationConfirm', { title: selected.title || t('untitled') }), [
+      { text: t('close'), style: 'cancel' },
+      { text: t('deleteConversation'), style: 'destructive', onPress: () => {
+        if (useSession.getState().current === computerKey) void deleteConversation(id)
+      } }
+    ])
+  }
   const [recentShown, setRecentShown] = useState(RECENT)
   const groups = useMemo(() => {
     // A delegated member is reached from its caller's chat, but listed while it waits on the user.
@@ -89,27 +118,42 @@ export function ConversationsScreen() {
       </>}
       floating={online && access === 'operate' ? <FloatingButton icon={Plus} label={t('newConversation')} onPress={() => push({ name: 'new' })} /> : undefined}
     >
+      {manageable && selected && canManageConversation(selected) ? (
+        <Sheet title={selected.title || t('untitled')} onClose={() => { if (!busy) setSelectedId(null) }}>
+          <Button icon={Archive} label={t('archiveConversation')} disabled={!canArchiveConversation(selected)} busy={busy} onPress={() => void archive()} />
+          {!canArchiveConversation(selected) ? <Text style={[type.caption, { color: theme.textMuted }]}>{t('archiveWhenIdle')}</Text> : null}
+          <Button icon={Trash2} label={t('deleteConversation')} kind="danger" disabled={busy} onPress={remove} />
+        </Sheet>
+      ) : null}
       <UpdateBanner />
       {groups.waiting.length > 0 ? (
         <View style={styles.section}>
           <SectionLabel title={t('waiting')} count={groups.waiting.length} />
-          {groups.waiting.map((conversation) => <WaitingCard key={conversation.id} conversation={conversation} />)}
+          {groups.waiting.map((conversation) => (
+            <ConversationSwipe key={conversation.id} onActions={actionsFor(conversation)}>
+              <WaitingCard conversation={conversation} onActions={actionsFor(conversation)} />
+            </ConversationSwipe>
+          ))}
         </View>
       ) : null}
       {groups.running.length > 0 ? (
         <ListGroup title={t('running')}>
           {groups.running.map((conversation) => (
-            <ListRow key={conversation.id} leading={<AgentAvatar agent={conversation.agent} status="running" />} title={conversation.title || t('untitled')}
-              subtitle={conversation.chat?.doing?.title ?? where(conversation)} subtitleTone="running" chevron={false} onPress={() => open(conversation)} />
+            <ConversationSwipe key={conversation.id} onActions={actionsFor(conversation)}>
+              <ListRow onLongPress={actionsFor(conversation)} leading={<AgentAvatar agent={conversation.agent} status="running" />} title={conversation.title || t('untitled')}
+                subtitle={conversation.chat?.doing?.title ?? where(conversation)} subtitleTone="running" chevron={false} onPress={() => open(conversation)} />
+            </ConversationSwipe>
           ))}
         </ListGroup>
       ) : null}
       {groups.recent.length > 0 ? (
         <ListGroup title={t('recent')}>
           {groups.recent.slice(0, recentShown).map((conversation) => (
-            <ListRow key={conversation.id} leading={<AgentAvatar agent={conversation.agent} status={conversationCrashed(conversation) ? 'failed' : null} />} title={conversation.title || t('untitled')}
-              subtitle={where(conversation)} chevron={false} onPress={() => open(conversation)}
-              trailing={<Text style={[type.caption, { color: theme.text3 }]}>{ago(conversation.updatedAt)}</Text>} />
+            <ConversationSwipe key={conversation.id} onActions={actionsFor(conversation)}>
+              <ListRow onLongPress={actionsFor(conversation)} leading={<AgentAvatar agent={conversation.agent} status={conversationCrashed(conversation) ? 'failed' : null} />} title={conversation.title || t('untitled')}
+                subtitle={where(conversation)} chevron={false} onPress={() => open(conversation)}
+                trailing={<Text style={[type.caption, { color: theme.text3 }]}>{ago(conversation.updatedAt)}</Text>} />
+            </ConversationSwipe>
           ))}
         </ListGroup>
       ) : null}

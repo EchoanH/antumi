@@ -12,6 +12,11 @@ import { lockedCodexCommand } from './codex-lockdown'
 // whole one is harmless where the plugin is not installed.
 const HIDDEN_CODEX_BROWSERS: readonly string[] = ['-c', 'mcp_servers.cua_repl={command="/usr/bin/true",enabled=false}']
 
+// Codex's memories off (AgentLaunch.nativeMemory): neither read into the thread nor written from
+// it, whatever the user's config.toml turned on. The locked command already has the feature off,
+// in a home of its own.
+const NO_CODEX_MEMORIES: readonly string[] = ['-c', 'features.memories=false', '-c', 'memories.generate_memories=false', '-c', 'memories.use_memories=false']
+
 const tomlTable = (values: Record<string, string>) => `{${Object.entries(values).map(([key, value]) => `${JSON.stringify(key)}=${JSON.stringify(value)}`).join(',')}}`
 
 // A whole entry, as an inline table: it replaces one of the same name in the user's config.toml
@@ -39,6 +44,7 @@ export function codexCommand(launch: AgentLaunch): AgentCommand {
     ...(mcp ? ['-c', `mcp_servers.${RESERVED_MCP_SERVER_NAME}.command=${JSON.stringify(mcp.command)}`, '-c', `mcp_servers.${RESERVED_MCP_SERVER_NAME}.args=${JSON.stringify(mcp.args)}`, ...(mcp.env ? ['-c', `mcp_servers.${RESERVED_MCP_SERVER_NAME}.env=${tomlTable(mcp.env)}`] : []), ...HIDDEN_CODEX_BROWSERS] : []),
     ...userMcp.flatMap((server) => ['-c', `mcp_servers.${server.name}=${codexServer(server)}`]),
     ...(note ? ['-c', `developer_instructions=${JSON.stringify(note)}`] : []),
+    ...(launch.nativeMemory === 'off' ? NO_CODEX_MEMORIES : []),
     ...(onProvider?.args ?? [])
   ] }
 }

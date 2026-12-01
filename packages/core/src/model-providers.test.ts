@@ -102,11 +102,22 @@ describe('ModelProviderStore', () => {
     ['the same model twice', preset({ models: [...models, ...models] }), 'model-provider-model-missing'],
     ['an agent the endpoints can\'t serve', preset({ preset: 'kimi-code', models: [{ ...models[0]!, id: 'kimi-for-coding' }], defaultModel: 'kimi-for-coding', smallModel: 'kimi-for-coding', agents: ['codex'] }), 'model-provider-agent-unsupported'],
     ['a custom provider with no endpoint', custom({ anthropic: null }), 'model-provider-endpoint-missing'],
-    ['plain http to another machine', custom({ anthropic: { baseUrl: 'http://gateway.example.com', auth: 'auth_token', env: {} } }), 'model-provider-insecure-url'],
+    ['an unsupported protocol', custom({ anthropic: { baseUrl: 'ftp://gateway.example.com', auth: 'auth_token', env: {} } }), 'model-provider-insecure-url'],
     ['credentials in the address', custom({ anthropic: { baseUrl: 'https://u:p@gateway.example.com', auth: 'auth_token', env: {} } }), 'model-provider-insecure-url']
   ])('refuses %s', async (_label, input, reason) => {
     await expect(store.save(input)).rejects.toMatchObject({ reason })
     expect(store.list()).toEqual([])
+  })
+
+  it('saves and reloads a LAN HTTP provider with all three endpoints', async () => {
+    const anthropic = { baseUrl: 'http://192.168.29.21:8317', auth: 'auth_token' as const, env: {} }
+    const openai = { chatUrl: `${anthropic.baseUrl}/v1`, responsesUrl: `${anthropic.baseUrl}/v1` }
+    const saved = await store.save(ModelProviderInput.parse(custom({ anthropic, openai, agents: ['claude', 'codex', 'opencode'] })))
+    expect(saved).toMatchObject({ anthropic, openai, hasKey: true })
+    const reloaded = new ModelProviderStore(file, credentials)
+    await reloaded.load()
+    expect(reloaded.get(saved.id)).toEqual(saved)
+    expect(reloaded.resolve(saved.id)?.apiKey).toBe(KEY)
   })
 
   it('keeps a key only for the addresses it was saved with', async () => {

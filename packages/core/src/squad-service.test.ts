@@ -1,18 +1,23 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { agentDescriptor, type Squad, type SquadRun, type SquadWork } from '@antumi/protocol'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AgentProfile, agentDescriptor, conversationAlert, type Conversation, type Squad, type SquadRun, type SquadWork, type WorkFailureNotice } from '@antumi/protocol'
+import { CredentialStore } from './credential-store'
+import { ModelProviderStore } from './model-providers'
 import { AttachmentStore } from './attachment-store'
 import { ConversationService } from './conversation-service'
 import { ConversationStore } from './conversation-store'
 import { fakeChatDaemon } from './fake-chat-agent'
+import { STEER_TIMING } from './chat-host'
+import { ProjectConfigStore } from './project-config'
 import { ProjectRegistry } from './project-registry'
 import { SquadService } from './squad-service'
 import { SquadStore } from './squad-store'
 import { TaskService } from './task-service'
 import { TaskStore } from './task-store'
+import { WorktreeSetup } from './worktree-setup'
 
 const id = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`
 describe('squad execution', () => {
@@ -24,9 +29,13 @@ describe('squad execution', () => {
   let chats: ConversationService
   let service: TaskService
   let squads: SquadService
+  let store: SquadStore
   let squad: Squad
   let taskId: string
   const changed: SquadRun[] = []
+  const failures: WorkFailureNotice[] = []
+  const summaries: Conversation[] = []
+  const deliveries: { taskId: string; id: string }[] = []
   const complete = (sessionId: string, text = 'implemented and verified', failed = false) => {
     daemon.emit(sessionId, { type: 'assistant', uuid: `a-${sessionId}-${daemon.writes.length}`, message: { id: `m-${sessionId}-${daemon.writes.length}`, content: [{ type: 'text', text }] }, parent_tool_use_id: null })
     daemon.emit(sessionId, { type: 'result', subtype: failed ? 'error_during_execution' : 'success', is_error: failed, result: text, terminal_reason: failed ? 'error' : 'completed', duration_ms: 5 })
@@ -43,13 +52,20 @@ describe('squad execution', () => {
     daemon.reply = () => {}
     const attachments = new AttachmentStore(path.join(root, 'attachments'))
     chats = new ConversationService(chatsStore, daemon, path.join(root, 'sessions'), (event) => {
-      if (event.type === 'changed') { service.chatChanged(event.conversation); squads.conversationChanged(event.conversation) }
+      if (event.type === 'changed') { summaries.push(event.conversation); service.chatChanged(event.conversation); squads.conversationChanged(event.conversation) }
+      else if (event.type === 'workFailed') failures.push(event.notice)
       else if (event.type === 'chatItems') squads.observe(event.conversationId, event.items)
       else if (event.type === 'planApproved') service.recordPlan(event.taskId, event.plan)
     }, projects, attachments)
-    service = new TaskService(tasks, projects, path.join(root, 'worktrees'), () => {}, attachments, chats)
-    squads = new SquadService(new SquadStore(db), service, chats, { squad: () => {}, run: (run) => changed.push(run) })
+    deliveries.length = 0
+    service = new TaskService(tasks, projects, path.join(root, 'worktrees'), (event) => {
+      if (event.type === 'changed' && event.reviewNotice) deliveries.push(event.reviewNotice)
+    }, attachments, chats)
+    store = new SquadStore(db)
+    const events = { squad: () => {}, run: (run: SquadRun) => changed.push(run), workFailed: (notice: typeof failures[number]) => failures.push(notice) }
+    squads = new SquadService(store, service, chats, events)
     service.setSquads(squads); chats.setSquadGuard((conversation) => squads.guardMember(conversation))
+    chats.setSquadLeader((conversation) => squads.leads(conversation))
     chats.setCapacity({ maxConcurrentAgents: 20, agentConcurrency: { claude: 6 } }, () => squads.tick())
     daemon.deliver = (event) => {
       if (event.event === 'data') chats.handleData(event)
@@ -65,6 +81,8 @@ describe('squad execution', () => {
     ] })
     taskId = service.create({ title: 'Feature', details: 'Acceptance criteria', repos: [repo], squadId: squad.id }).id
     changed.length = 0
+    failures.length = 0
+    summaries.length = 0
   })
   afterEach(async () => {
     await squads.close(); projects.close(); chatsStore.close(); tasks.close()
@@ -76,8 +94,560 @@ describe('squad execution', () => {
   }
   async function releaseLeader() { complete(chats.get(leaderId()).sessionId!, 'delegated'); await waitFor(() => current().works.some((work) => work.state === 'running')) }
 
-  it('launches a read-only coordinator, binds MCP scope before first dispatch and freezes the roster', async () => {
+  const userFrames = (sessionId: string) => daemon.written(sessionId).filter((frame) => JSON.stringify(frame).includes('"type":"user"'))
+
+  async function restartSquads() {
+    await squads.close()
+    store = new SquadStore(path.join(root, 'antumi.db'))
+    squads = new SquadService(store, service, chats, { squad: () => {}, run: () => {} })
+    service.setSquads(squads)
+  }
+
+  function withProjectSetup(hold = false, sameWorkspace = false) {
+    const repo = path.join(root, 'setup-project')
+    const init = (dir: string) => {
+      execFileSync('git', ['init', '-q', '-b', 'main', dir])
+      execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'])
+    }
+    init(repo)
+    mkdirSync(path.join(repo, '.antumi'))
+    writeFileSync(path.join(repo, '.antumi', 'project.json'), JSON.stringify({ setup: 'pnpm install' }))
+    const primaryPath = service.get(taskId).repos[0]!.path
+    if (sameWorkspace) {
+      init(primaryPath)
+      mkdirSync(path.join(primaryPath, '.antumi'))
+      writeFileSync(path.join(primaryPath, '.antumi', 'project.json'), JSON.stringify({ setup: 'pnpm install --offline' }))
+    }
+    const { repos } = service.update({ id: taskId, repos: sameWorkspace ? [primaryPath, repo] : [repo] })
+    if (sameWorkspace) {
+      // The primary checkout is ready; only the second project needs a new worktree and setup.
+      tasks.update(taskId, { repos: repos.map((entry, index) => index === 0 ? { ...entry, branch: null, worktreePath: entry.path } : entry) })
+    }
+
+    const configs = new ProjectConfigStore(path.join(root, 'project-trust.json'))
+    const terminalId = id(10)
+    let finishSetup = (_status: number | null) => {}
+    const exit = new Promise<number | null>((resolve) => { finishSetup = resolve })
+    const terminals = {
+      run: async (conversationId: string, cwd: string, command: string) => ({ id: terminalId, sessionId: terminalId, cwd, title: command, createdAt: 0, conversationId, command }),
+      waitForExit: vi.fn(async () => hold ? exit : 0),
+      read: async () => ({ id: terminalId, command: '', output: '', truncated: false, running: false, exitCode: null }),
+      kill: vi.fn(async (_id: string) => finishSetup(null))
+    }
+    service.setWorktreeSetup(new WorktreeSetup(configs, terminals))
+    return { terminalId, terminals, finishSetup, trust: async () => configs.trust(repo, (await configs.info(repo))?.hash ?? '') }
+  }
+
+  it('requires trust before changing a task or stopping its planning chat and can retry after trust', async () => {
+    const { trust } = withProjectSetup()
+    await squads.start(taskId, false, {}, squad.id, undefined, true)
+    const { squadId, agent, plan, conversationId } = service.get(taskId)
+    const session = chats.get(leaderId()).sessionId!
+    daemon.emit(session, { type: 'control_request', request_id: 'setup-plan', request: {
+      subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: { plan: '# Configure project' }, tool_use_id: 'plan-tool'
+    } })
+    await waitFor(() => chats.get(leaderId()).chat?.turn === 'awaiting')
+    const item = chats.chatPage(leaderId()).items.find((entry) => entry.kind === 'approval' && entry.requestId === 'setup-plan')!
+    const approval = { stageId: item.stageId, requestId: 'setup-plan' }
+
+    await expect(squads.start(taskId, false, {}, squad.id, approval)).rejects.toMatchObject({ reason: 'project-config-untrusted' })
+    expect(squads.runs(taskId)).toEqual([])
+    expect(changed).toEqual([])
+    expect(service.get(taskId)).toMatchObject({ squadId, agent, plan, conversationId })
+    expect(chats.get(leaderId())).toMatchObject({ sessionId: session, chat: { turn: 'awaiting' } })
+    expect(daemon.killed).toEqual([])
+
+    await trust()
+    await expect(squads.start(taskId, false, {}, squad.id, approval)).resolves.toMatchObject({ status: 'running' })
+    expect(squads.runs(taskId)).toHaveLength(1)
+  })
+
+  it('announces the live leader during setup and skips its initial prompt when stopped', async () => {
+    const { terminalId, terminals, trust } = withProjectSetup(true)
+    await trust()
+    const send = vi.spyOn(chats, 'send')
+
+    const starting = squads.start(taskId)
+    await waitFor(() => terminals.waitForExit.mock.calls.length === 1)
+    const run = current()
+    expect(changed[0]).toMatchObject({ id: run.id, state: 'running', leaderConversationId: leaderId() })
+    expect(run.leaderConversationId).toBeTruthy()
+    expect(chats.get(leaderId()).sessionId).toBeTruthy()
+    expect(terminals.kill).not.toHaveBeenCalled()
+
+    await expect(squads.control(run.id, 'stop')).resolves.toMatchObject({ state: 'paused' })
+    expect(terminals.kill).toHaveBeenCalledWith(terminalId)
+    await expect(starting).resolves.toMatchObject({ conversationId: run.leaderConversationId })
+    expect(current()).toMatchObject({ state: 'paused', openingPending: { setup: true, handoffPath: null } })
+    expect(send).not.toHaveBeenCalled()
+
+    let finishSetup = () => {}
+    terminals.waitForExit.mockReturnValueOnce(new Promise((resolve) => { finishSetup = () => resolve(null) }))
+    const resuming = squads.control(run.id, 'resume')
+    await waitFor(() => terminals.waitForExit.mock.calls.length === 2)
+    await expect(squads.control(run.id, 'stop')).resolves.toMatchObject({ state: 'paused', openingPending: { setup: true } })
+    finishSetup()
+    await resuming
+    expect(send).not.toHaveBeenCalled()
+
+    terminals.waitForExit.mockResolvedValueOnce(0)
+    await expect(squads.control(run.id, 'resume')).resolves.toMatchObject({ state: 'running', openingPending: null })
+    expect(terminals.waitForExit).toHaveBeenCalledTimes(3)
+    expect(send).toHaveBeenCalledOnce()
+    const sent = userFrames(chats.get(leaderId()).sessionId!)
+    expect(sent).toHaveLength(1)
+    expect(JSON.stringify(sent[0])).toContain('只负责协调')
+  })
+
+
+  it.each([true, false])('holds the approved leader opening through setup (same workspace: %s)', async (sameWorkspace) => {
+    const { terminals, trust } = withProjectSetup(true, sameWorkspace)
+    await trust()
+    await squads.start(taskId, false, {}, squad.id, undefined, true)
+    const before = chats.get(leaderId())
+    const planning = before.sessionId!
+    daemon.emit(planning, { type: 'assistant', uuid: 'a-held', message: { id: 'm-held', content: [{ type: 'text', text: 'Split the work for review.' }] }, parent_tool_use_id: null })
+    daemon.emit(planning, { type: 'control_request', request_id: 'held-plan', request: {
+      subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: { plan: '# Review the change' }, tool_use_id: 'plan-tool'
+    } })
+    await waitFor(() => chats.get(leaderId()).chat?.turn === 'awaiting')
+    const plan = chats.chatPage(leaderId()).items.find((entry) => entry.kind === 'approval' && entry.requestId === 'held-plan')!
+    const opening = squads.start(taskId, false, {}, squad.id, { stageId: plan.stageId, requestId: 'held-plan' })
+
+    await waitFor(() => terminals.waitForExit.mock.calls.length === 1)
+    const leader = chats.get(leaderId())
+    const run = current()
+    expect(leader.workspacePath === before.workspacePath).toBe(sameWorkspace)
+    expect(userFrames(leader.sessionId!)).toEqual([])
+    expect(run.openingPending).toEqual({ setup: true, worktrees: [service.get(taskId).repos.at(-1)?.worktreePath], handoffPath: sameWorkspace ? null : expect.stringContaining('handoffs') })
+    if (run.openingPending?.handoffPath) {
+      const handoff = readFileSync(run.openingPending.handoffPath, 'utf8')
+      expect(handoff).toContain('Split the work for review.')
+      expect(handoff).toContain('只负责协调')
+    }
+
+    await squads.control(run.id, 'stop')
+    await opening
+    expect(userFrames(leader.sessionId!)).toEqual([])
+    expect(current()).toMatchObject({ state: 'paused', openingPending: run.openingPending })
+
+    terminals.waitForExit.mockResolvedValueOnce(0)
+    await squads.control(run.id, 'resume')
+    expect(current()).toMatchObject({ state: 'running', openingPending: null })
+    const sent = userFrames(chats.get(leaderId()).sessionId!)
+    expect(sent).toHaveLength(1)
+    expect(JSON.stringify(sent[0])).toContain('只负责协调')
+    if (!sameWorkspace) expect(JSON.stringify(sent[0])).toContain('handoffs')
+  })
+
+  it.each(['enrichment', 'send'])('skips the opening when stopped during %s', async (phase) => {
+    const { terminals, trust } = withProjectSetup()
+    await trust()
+    let entered = false
+    let release = () => {}
+    const hold = new Promise<void>((resolve) => { release = resolve })
+    const wait = async () => { entered = true; await hold }
+    service.setSourcePrompt(async (_task, _id, text) => {
+      if (phase === 'enrichment') await wait()
+      else chats.setGitGuard(wait)
+      return { text }
+    })
+    const starting = squads.start(taskId)
+    await waitFor(() => entered)
+    const run = current()
+    expect(run.openingPending).toMatchObject({ setup: false, worktrees: [] })
+    const sessionId = chats.get(leaderId()).sessionId!
+    await squads.control(run.id, 'stop')
+    release()
+    await starting
+    expect(userFrames(sessionId)).toEqual([])
+    expect(current()).toMatchObject({ state: 'paused', openingPending: { setup: false, worktrees: [] } })
+
+    await squads.control(run.id, 'resume')
+    expect(current()).toMatchObject({ state: 'running', openingPending: null })
+    expect(userFrames(chats.get(leaderId()).sessionId!)).toHaveLength(1)
+    expect(terminals.waitForExit).toHaveBeenCalledOnce()
+  })
+
+  it.each(['running', 'paused'] as const)('clears a delivered opening on restart while the run is %s', async (state) => {
     const run = await start()
+    const ref = `u:squad-opening:${run.id}`
+    const send = vi.spyOn(chats, 'send')
+    expect(chats.chatPage(leaderId()).items.filter((item) => item.id === ref)).toHaveLength(1)
+    store.patchRun(run.id, { state, openingPending: { setup: false, worktrees: [] } })
+
+    await restartSquads()
+    await squads.reconcile()
+    expect(current()).toMatchObject({ state, openingPending: null })
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('delivers a persisted running opening once when the core stopped before sending', async () => {
+    const enrich = vi.fn(async (_task, _id, text: string) => ({ text })).mockRejectedValueOnce(new Error('interrupted before opening'))
+    service.setSourcePrompt(enrich)
+    await expect(squads.start(taskId)).rejects.toThrow('interrupted before opening')
+    const run = current()
+    const sessionId = chats.get(leaderId()).sessionId!
+    expect(userFrames(sessionId)).toEqual([])
+    store.patchRun(run.id, { state: 'running' })
+
+    await restartSquads()
+    await squads.reconcile()
+    await squads.reconcile()
+    await waitFor(() => current().openingPending === null)
+    await squads.reconcile()
+    expect(current()).toMatchObject({ state: 'running', openingPending: null })
+    expect(userFrames(sessionId)).toHaveLength(1)
+    expect(chats.chatPage(leaderId()).items.filter((item) => item.id === `u:squad-opening:${run.id}`)).toHaveLength(1)
+  })
+
+  it('reruns setup left unfinished by a restart without holding up reconcile', async () => {
+    const { terminals, trust } = withProjectSetup(true)
+    await trust()
+    const starting = squads.start(taskId)
+    await waitFor(() => terminals.waitForExit.mock.calls.length === 1)
+    const run = current()
+    await squads.control(run.id, 'stop')
+    await starting
+    // Core went away while setup ran.
+    store.patchRun(run.id, { state: 'running' })
+    let finishSetup = (_status: number | null) => {}
+    terminals.waitForExit.mockReturnValueOnce(new Promise((resolve) => { finishSetup = resolve }))
+
+    await restartSquads()
+    const reconciled = vi.fn()
+    void squads.reconcile().then(reconciled)
+    await waitFor(() => reconciled.mock.calls.length === 1 && terminals.waitForExit.mock.calls.length === 2)
+    expect(current()).toMatchObject({ state: 'running', openingPending: { setup: true } })
+    await squads.reconcile()
+    expect(terminals.waitForExit).toHaveBeenCalledTimes(2)
+
+    finishSetup(0)
+    await waitFor(() => current().openingPending === null)
+    expect(userFrames(chats.get(leaderId()).sessionId!)).toHaveLength(1)
+  })
+
+  it('does not let a previous run stop the new leader or its setup', async () => {
+    const { terminals, trust, finishSetup } = withProjectSetup(true)
+    await trust()
+    terminals.waitForExit.mockResolvedValueOnce(0)
+    const old = await start()
+    await squads.control(old.id, 'stop')
+    const oldRepo = service.get(taskId).repos[0]!
+    rmSync(oldRepo.worktreePath!, { recursive: true, force: true })
+    execFileSync('git', ['-C', oldRepo.path, 'worktree', 'prune'])
+    tasks.update(taskId, { status: 'pending', repos: service.get(taskId).repos.map((repo) => ({ ...repo, worktreePath: null })) })
+    const starting = squads.start(taskId)
+
+    await waitFor(() => terminals.waitForExit.mock.calls.length === 2)
+    const live = current()
+    const sessionId = chats.get(leaderId()).sessionId!
+    expect(live.id).not.toBe(old.id)
+    expect(live.leaderConversationId).toBe(old.leaderConversationId)
+    terminals.kill.mockClear()
+    await squads.control(old.id, 'stop')
+    expect(terminals.kill).not.toHaveBeenCalled()
+    expect(chats.get(leaderId()).sessionId).toBe(sessionId)
+    finishSetup(0)
+    await starting
+    expect(userFrames(sessionId)).toHaveLength(1)
+    expect(current()).toMatchObject({ id: live.id, state: 'running', openingPending: null })
+  })
+
+  it('does not let a run from before redo stop the new planning leader', async () => {
+    const old = await start()
+    await squads.control(old.id, 'stop')
+    service.submit(taskId)
+    await service.redo(taskId, 'Revise the approach')
+    await squads.start(taskId, false, {}, squad.id, undefined, true)
+    const sessionId = chats.get(leaderId()).sessionId
+    expect(chats.get(leaderId())).toMatchObject({ id: old.leaderConversationId, planOnly: true })
+    const stop = vi.spyOn(chats, 'stop')
+    const interrupt = vi.spyOn(chats, 'interrupt')
+
+    await squads.control(old.id, 'stop')
+    expect(stop).not.toHaveBeenCalled()
+    expect(interrupt).not.toHaveBeenCalled()
+    expect(chats.get(leaderId()).sessionId).toBe(sessionId)
+  })
+
+  async function investigationTask() {
+    const source = { provider: 'demo', instance: 'default', key: 'D-3', name: 'Demo', url: 'https://demo.test/D-3' }
+    const investigation = await chats.openInvestigation('claude', [], false, { readOnly: true, permissionMode: 'ask' }, {
+      source, title: 'Find the cause', automaticId: id(19)
+    })
+    await chats.beginInvestigation(investigation.id, { title: 'Find the cause', brief: 'Bug details', readable: [] }, 'Investigate the broken redirect')
+    complete(chats.get(investigation.id).sessionId!, 'Found the cause')
+    await waitFor(() => chats.get(investigation.id).chat?.turn === 'idle')
+    service.setInvestigationTasks({ ref: () => 'source-fix:first', check() {}, transfer: () => null, beforeDelete() {} })
+    const adopted = await service.createLinkedTask({
+      title: 'Repair redirect', details: 'Keep the return URL.', agent: 'claude', squadId: squad.id, source, repos: service.get(taskId).repos
+    }, { id: id(20), investigationId: investigation.id, write() {} })
+    taskId = adopted.id
+    return investigation
+  }
+
+  it.each([true, false])('counts the adopted investigation towards capacity (plan first: %s)', async (planFirst) => {
+    const investigation = await investigationTask()
+    chats.setCapacity({ maxConcurrentAgents: 1, agentConcurrency: {} }, () => squads.tick())
+    expect(chats.capacityAvailable('claude')).toBe(false)
+    expect(service.get(taskId).conversationId).toBeNull()
+
+    await expect(squads.start(taskId, false, {}, squad.id, undefined, planFirst)).resolves.toMatchObject({ conversationId: investigation.id })
+    expect(chats.get(investigation.id).planOnly).toBe(planFirst)
+  })
+
+  it('stops adopted investigation setup and starts the resumed leader with its frozen profile', async () => {
+    const { terminals, trust } = withProjectSetup(true)
+    await trust()
+    const investigation = await investigationTask()
+    const spawns = daemon.spawns.length
+    const profile = AgentProfile.parse({ id: id(5), name: 'Frozen leader', agent: 'claude', capability: 'readOnly', createdAt: 0, updatedAt: 0, archivedAt: null })
+    squads.setProfiles(() => profile)
+    squads.update(squad.id, { ...squad, members: squad.members.map((member) => member.id === squad.leaderId ? { ...member, profileId: profile.id } : member) })
+
+    const starting = squads.start(taskId)
+    await waitFor(() => terminals.waitForExit.mock.calls.length === 1)
+    const run = current()
+    expect(run).toMatchObject({ state: 'running', leaderConversationId: investigation.id, openingPending: { setup: true } })
+    expect(daemon.spawns).toHaveLength(spawns)
+    await squads.control(run.id, 'stop')
+    await starting
+
+    expect(terminals.kill).toHaveBeenCalled()
+    expect(daemon.spawns).toHaveLength(spawns)
+    expect(current()).toMatchObject({ id: run.id, state: 'paused', openingPending: { setup: true } })
+    squads.setProfiles(() => ({ ...profile, name: 'Changed leader' }))
+    terminals.waitForExit.mockResolvedValueOnce(0)
+    await squads.control(run.id, 'resume')
+    expect(daemon.spawns).toHaveLength(spawns + 1)
+    expect(squads.runs(taskId)).toHaveLength(1)
+    expect(current()).toMatchObject({ id: run.id, state: 'running', openingPending: null })
+    expect(chats.get(investigation.id).profile).toEqual(profile)
+    expect(chats.sourceDeliveryReceipt(investigation.id, 'source-fix:first', 'uncertain')).toEqual({ state: 'submitted' })
+
+    store.patchRun(run.id, { state: 'paused', openingPending: { setup: false, worktrees: [] } })
+    await squads.reconcile()
+    expect(current()).toMatchObject({ state: 'paused', openingPending: null })
+    expect(chats.messages(investigation.id).filter((message) => message.eventKey === 'chat:source-fix:first:user')).toHaveLength(1)
+  })
+
+  it.each(['preflight', 'launch'])('preserves an agent edit during preflight when %s fails', async (phase) => {
+    tasks.update(taskId, { squadId: null, agent: 'codex' })
+    let entered = false
+    let release = () => {}
+    const hold = new Promise<void>((resolve) => { release = resolve })
+    vi.spyOn(service, 'checkTrustedSetups').mockImplementationOnce(async () => {
+      entered = true
+      await hold
+      if (phase === 'preflight') throw new Error('preflight failed')
+    })
+    vi.spyOn(chats, 'startForTask').mockRejectedValueOnce(new Error('launch failed'))
+    const starting = squads.start(taskId, false, {}, squad.id)
+    const rejected = expect(starting).rejects.toThrow(phase + ' failed')
+    await waitFor(() => entered)
+    service.update({ id: taskId, agent: 'opencode' })
+    release()
+    await rejected
+
+    expect(service.get(taskId)).toMatchObject({ status: 'pending', squadId: null, agent: 'opencode' })
+    expect(squads.runs(taskId)).toEqual([])
+  })
+
+  it('checks plan-first capacity before stopping the existing chat or changing the task', async () => {
+    tasks.update(taskId, { squadId: null, agent: 'claude' })
+    await service.start(taskId)
+    complete(chats.get(leaderId()).sessionId!, 'Ready to plan')
+    await waitFor(() => chats.get(leaderId()).chat?.turn === 'idle')
+    const previous = tasks.update(taskId, { status: 'pending', launch: { permissionMode: 'bypass' } })
+    const capacity = vi.spyOn(chats, 'capacityAvailable').mockReturnValueOnce(false)
+    const stop = vi.spyOn(chats, 'stop')
+
+    await expect(squads.start(taskId, false, {}, squad.id, undefined, true)).rejects.toMatchObject({ reason: 'agent-capacity' })
+    expect(capacity).toHaveBeenCalledWith('claude', previous.conversationId)
+    expect(stop).not.toHaveBeenCalled()
+    expect(service.get(taskId)).toEqual(previous)
+  })
+
+  it('restores the original assignment and launch options when planning fails to start', async () => {
+    const previous = tasks.update(taskId, { squadId: null, agent: 'codex', launch: { permissionMode: 'plan' } })
+    vi.spyOn(chats, 'startForTask').mockRejectedValueOnce(new Error('planner launch failed'))
+    await expect(squads.start(taskId, false, {}, squad.id, undefined, true)).rejects.toThrow('planner launch failed')
+    expect(service.get(taskId)).toMatchObject({ status: previous.status, squadId: previous.squadId, agent: previous.agent, plan: previous.plan, launch: previous.launch })
+    expect(squads.runs(taskId)).toEqual([])
+  })
+
+  it('restores the previous assignment and plan if the leader fails to start', async () => {
+    const plan = { markdown: '# Draft', agent: 'codex' as const, stageId: id(11), requestId: 'draft', approved: false, createdAt: Date.now() }
+    tasks.update(taskId, { squadId: null, agent: 'codex', plan })
+    vi.spyOn(chats, 'startForTask').mockRejectedValueOnce(new Error('leader launch failed'))
+
+    await expect(squads.start(taskId, false, {}, squad.id)).rejects.toThrow('leader launch failed')
+    expect(service.get(taskId)).toMatchObject({ status: 'pending', squadId: null, agent: 'codex', plan })
+    expect(squads.runs(taskId)).toEqual([])
+    expect(changed).toEqual([])
+  })
+
+  it.each([true, false])('preserves concurrent plan and launch edits on a failed start (plan first: %s)', async (planFirst) => {
+    const plan = { markdown: '# Draft', agent: 'codex' as const, stageId: id(11), requestId: 'draft', approved: false, createdAt: Date.now() }
+    tasks.update(taskId, { squadId: null, agent: 'codex', plan, launch: { permissionMode: 'plan' } })
+    const edited = { plan: { ...plan, markdown: '# Edited draft' }, launch: { permissionMode: 'acceptEdits' as const } }
+    vi.spyOn(chats, 'startForTask').mockImplementationOnce(async () => {
+      tasks.update(taskId, edited)
+      throw new Error('launch failed after edit')
+    })
+
+    await expect(squads.start(taskId, false, {}, squad.id, undefined, planFirst)).rejects.toThrow('launch failed after edit')
+    expect(service.get(taskId)).toMatchObject({ status: 'pending', squadId: null, agent: 'codex', ...edited })
+  })
+
+  it('keeps the original conversation configuration when the squad leader fails to spawn', async () => {
+    tasks.update(taskId, { squadId: null, agent: 'claude' })
+    await service.start(taskId, false, undefined, { permissionMode: 'ask' })
+    complete(chats.get(leaderId()).sessionId!, 'Ready')
+    await waitFor(() => chats.get(leaderId()).chat?.turn === 'idle')
+    service.submit(taskId)
+    await service.redo(taskId, 'Try with a squad')
+    const previous = chats.get(leaderId())
+    const options = chatsStore.chatOptions(previous.id)
+    const profile = AgentProfile.parse({ id: id(5), name: 'Leader', agent: 'claude', capability: 'readOnly', createdAt: 0, updatedAt: 0, archivedAt: null })
+    squads.setProfiles(() => profile)
+    squads.update(squad.id, { ...squad, members: squad.members.map((member) => member.id === squad.leaderId ? { ...member, profileId: profile.id } : member) })
+    const request = daemon.request.bind(daemon)
+    vi.spyOn(daemon, 'request').mockImplementation(async (method, params) => {
+      if (method === 'spawnPipe') throw new Error('leader spawn failed')
+      return request(method, params)
+    })
+
+    await expect(squads.start(taskId, false, {}, squad.id)).rejects.toThrow('leader spawn failed')
+    expect(chats.get(previous.id)).toMatchObject({ profile: previous.profile, workspaceReadOnly: previous.workspaceReadOnly })
+    expect(chatsStore.chatOptions(previous.id)).toEqual(options)
+  })
+
+  const withAgent = (memberId: string, agent: Squad['members'][number]['agent']) => ({
+    ...squad, members: squad.members.map((member) => member.id === memberId ? { ...member, agent } : member)
+  })
+
+  it.each([[id(1), 'gemini'], [id(4), 'kimi']] as const)('refuses unsupported read-only members on create and update', (memberId, agent) => {
+    const fields = withAgent(memberId, agent)
+    const error = expect.objectContaining({ reason: 'squad-read-only-unsupported', message: expect.stringContaining(agentDescriptor(agent).label) })
+    expect(() => squads.create(fields)).toThrow(error)
+    expect(() => squads.update(squad.id, fields)).toThrow(error)
+    expect(squads.list()).toEqual([squad])
+  })
+
+  it('allows Antigravity as squad leader, read-only member, or developer', () => {
+    const antiLead = squads.create({ ...squad, name: 'Anti Lead', members: squad.members.map((member) =>
+      member.id === id(1) || member.id === id(4) ? { ...member, agent: 'antigravity' } : member) })
+    expect(antiLead.members[0]).toMatchObject({ agent: 'antigravity', capability: 'readOnly' })
+    expect(antiLead.members[3]).toMatchObject({ agent: 'antigravity', capability: 'readOnly' })
+  })
+
+  it('validates the squad leader against readOnlyMode rather than developers permissionMode when starting', async () => {
+    const validated: Array<{ agent: string; permissionMode?: string }> = []
+    const original = chats.validateStartOptions.bind(chats)
+    chats.validateStartOptions = async (agent, options, providerId) => {
+      validated.push({ agent, permissionMode: options.permissionMode })
+      return original(agent, options, providerId)
+    }
+    try {
+      await squads.start(taskId, true, { permissionMode: 'bypass' })
+      expect(validated.filter((entry) => entry.agent === 'claude').map((entry) => entry.permissionMode)).toEqual([
+        'ask', 'bypass', 'bypass', 'ask', 'ask'
+      ])
+    } finally { chats.validateStartOptions = original }
+  })
+
+  it('allows Gemini as a developer and refuses to dispatch or retry read-only work on unsupported agents', async () => {
+    const developer = squads.create(withAgent(id(2), 'gemini'))
+    expect(developer.members[1]).toMatchObject({ agent: 'gemini', capability: 'develop' })
+    const run = await start()
+    store.saveRun({ ...run, squad: { ...developer, members: developer.members.map((member) => member.id === id(4) ? { ...member, agent: 'kimi' } : member) } })
+    await expect(dispatch(id(2), 'readOnly')).rejects.toMatchObject({
+      reason: 'squad-read-only-unsupported', message: expect.stringContaining('或选择开发测试')
+    })
+    await expect(dispatch(id(4), 'readOnly')).rejects.toMatchObject({
+      reason: 'squad-read-only-unsupported', message: expect.not.stringContaining('或选择开发测试')
+    })
+    expect(current().works).toEqual([])
+    const failedWork: SquadWork = {
+      id: id(9), memberId: id(4), instruction: 'Inspect', capability: 'readOnly',
+      conversationId: null, state: 'failed', result: null, error: 'unsupported', delivered: true, createdAt: 0, updatedAt: 0
+    }
+    store.patchRun(run.id, { works: [failedWork] })
+    await expect(squads.retry(run.id, failedWork.id)).rejects.toMatchObject({ reason: 'squad-read-only-unsupported' })
+    expect(current().works).toEqual([failedWork])
+  })
+
+  it('checks the linked profile instead of the saved agent when validating a read-only member', () => {
+    const profile = AgentProfile.parse({ id: id(5), name: 'Linked', agent: 'gemini', capability: 'develop', createdAt: 0, updatedAt: 0, archivedAt: null })
+    squads.setProfiles(() => profile)
+    const link = (memberId: string) => ({ ...squad, members: squad.members.map((member) =>
+      member.id === memberId ? { ...member, profileId: profile.id } : member) })
+    expect(() => squads.create(link(id(1)))).toThrow(expect.objectContaining({ reason: 'squad-read-only-unsupported' }))
+    expect(() => squads.update(squad.id, link(id(4)))).toThrow(expect.objectContaining({ reason: 'squad-read-only-unsupported' }))
+    expect(squads.create(link(id(2))).members[1]?.profileId).toBe(profile.id)
+  })
+
+  it.each([[id(1), '队长「Lead」'], [id(4), '只读成员「Review」']] as const)('loads a legacy roster and blocks both launch paths before changing the task', async (memberId, role) => {
+    const legacy = store.update(squad.id, withAgent(memberId, 'gemini'))
+    expect(squads.list()).toEqual([legacy])
+    const pending = service.get(taskId)
+    for (const planFirst of [false, true]) {
+      await expect(squads.start(taskId, false, {}, legacy.id, undefined, planFirst)).rejects.toMatchObject({
+        reason: 'squad-read-only-unsupported', message: expect.stringContaining(role)
+      })
+      expect(squads.runs(taskId)).toEqual([])
+      expect(service.get(taskId)).toEqual(pending)
+      expect(daemon.spawns).toEqual([])
+    }
+  })
+
+  it('loads a legacy run and refuses to resume its unsupported lead', async () => {
+    const run = await start()
+    await squads.control(run.id, 'stop')
+    const paused = store.patchRun(run.id, { state: 'paused' })
+    const legacy = store.saveRun({ ...paused, squad: withAgent(id(1), 'gemini') })
+    expect(squads.runs(taskId)).toEqual([legacy])
+    const spawnCount = daemon.spawns.length
+    await expect(squads.resume(taskId)).rejects.toMatchObject({ reason: 'squad-read-only-unsupported' })
+    expect(current()).toEqual(legacy)
+    expect(daemon.spawns).toHaveLength(spawnCount)
+  })
+
+  it('runs both a custom team leader and its member on their configured provider', async () => {
+    const credentials = new CredentialStore(path.join(root, 'credentials.json'))
+    await credentials.load()
+    const providers = new ModelProviderStore(path.join(root, 'model-providers.json'), credentials)
+    await providers.load()
+    chats.setModelProviders(providers)
+    const provider = await providers.save({
+      id: null, name: 'Team gateway', preset: 'custom', agents: ['claude'], apiKey: 'team-key',
+      anthropic: { baseUrl: 'http://127.0.0.1:4000', auth: 'auth_token', env: {} }, openai: null,
+      models: [{ id: 'team-model', label: null, contextWindow: null, maxOutput: null, efforts: [] }],
+      defaultModel: 'team-model', smallModel: 'team-model'
+    })
+    squad = squads.update(squad.id, { ...squad, members: squad.members.map((member) => ({ ...member, modelProvider: provider.id, model: 'team-model' })) })
+    await start()
+    expect(chats.get(leaderId()).modelProvider).toBe(provider.id)
+    await dispatch(id(2))
+    await releaseLeader()
+    const member = current().works[0]!
+    expect(chats.get(member.conversationId!).modelProvider).toBe(provider.id)
+    expect(daemon.spawns.every((spawn) => spawn.env?.ANTHROPIC_AUTH_TOKEN === 'team-key')).toBe(true)
+    expect(daemon.spawns.every((spawn) => spawn.args.includes('team-model'))).toBe(true)
+  })
+
+  it('launches a read-only coordinator, binds MCP scope before first dispatch and freezes the roster', async () => {
+    let startupRoster: SquadRun | null | undefined
+    chats.setGitGuard(async () => {
+      const leader = chatsStore.byTask(taskId)
+      if (startupRoster !== undefined || !leader?.workspaceReadOnly) return
+      expect(squads.runs(taskId)).toEqual([])
+      startupRoster = squads.roster(leader.id)
+    })
+    const run = await start()
+    expect(startupRoster).toMatchObject({ id: run.id, squad: run.squad, leaderConversationId: leaderId() })
     expect(chats.get(leaderId())).toMatchObject({ taskId, workspaceReadOnly: true, planOnly: false })
     expect(squads.roster(leaderId())?.leaderConversationId).toBe(leaderId())
     expect(daemon.spawns[0]?.args).toContain('--disallowedTools')
@@ -113,6 +683,145 @@ describe('squad execution', () => {
     expect(chats.get(runningFirst.conversationId!).sessionId).toBeNull()
     await squads.reconcile()
     expect(chats.messages(leaderId()).filter((message) => message.role === 'user' && message.text.includes('成员工作结果'))).toHaveLength(1)
+  })
+
+  it('takes the user\'s message into a member\'s running turn, and nothing else from them', async () => {
+    const timing = { ...STEER_TIMING }
+    STEER_TIMING.settleMs = 50
+    try {
+      await start(); const work = await dispatch(id(2)); await releaseLeader()
+      const running = current().works.find((each) => each.id === work.id)!
+      const member = running.conversationId!
+      expect(() => squads.guardUser(member, true)).toThrow(expect.objectContaining({ reason: 'squad-managed' }))
+      expect(() => squads.guardUser(member)).not.toThrow()
+      await chats.steer(member, 'Keep the public API as it is', [], 'steer-1')
+      expect(chats.chatPage(member).items.find((item) => item.id === 'u:steer-1')).toMatchObject({ kind: 'user', steer: true })
+      complete(workSession(running), 'implemented, public API unchanged')
+      await waitFor(() => current().works.find((each) => each.id === work.id)?.state === 'completed')
+      expect(current().works.find((each) => each.id === work.id)?.result).toBe('implemented, public API unchanged')
+      expect(chats.chatPage(member).items.filter((item) => item.kind === 'turn')).toHaveLength(1)
+      await expect(chats.steer(member, 'One more thing')).rejects.toMatchObject({ reason: 'squad-managed' })
+    } finally { Object.assign(STEER_TIMING, timing) }
+  })
+
+  const providerError = { message: '503 from https://provider.invalid/private', codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } } }
+  const frameSent = (sessionId: string, method: string) => daemon.written(sessionId)
+    .find((frame) => typeof frame === 'object' && frame !== null && Reflect.get(frame, 'method') === method)
+
+  async function openCodex(sessionId: string) {
+    await waitFor(() => Boolean(frameSent(sessionId, 'initialize')))
+    daemon.emit(sessionId, { id: 'antumi-init', result: {} })
+    await waitFor(() => Boolean(frameSent(sessionId, 'thread/start')))
+    daemon.emit(sessionId, { id: 'antumi-thread', result: { thread: { id: 'thread-1' } } })
+  }
+
+  function codexTurn(sessionId: string, id: string, error: { message: string; codexErrorInfo: unknown } = providerError) {
+    const event = (method: string, params: object) => daemon.emit(sessionId, { method, params: { threadId: 'thread-1', ...params } })
+    event('turn/started', { turn: { id } })
+    return {
+      error: (willRetry: boolean) => event('error', { error, willRetry, turnId: id }),
+      finish: (status: 'completed' | 'failed' | 'interrupted', terminal: { message: string; codexErrorInfo?: unknown } = error) => {
+        if (status === 'completed') event('item/completed', { turnId: id, item: { id: 'reply-' + id, type: 'agentMessage', text: 'implemented' } })
+        event('turn/completed', { turn: { id, status, ...(status === 'failed' ? { error: terminal } : {}) } })
+      }
+    }
+  }
+
+  it.each([
+    { terminal: { message: 'Turn failed' }, reason: 'model-unavailable' },
+    { terminal: { message: 'Credentials rejected', codexErrorInfo: 'unauthorized' }, reason: 'credentials-invalid' }
+  ] as const)('reports a Codex member failure once with $reason after writing back to the leader', async ({ terminal, reason }) => {
+    const codexSquad = squads.update(squad.id, withAgent(id(2), 'codex'))
+    expect(codexSquad.members[1]?.agent).toBe('codex')
+    await start()
+    const work = await dispatch(id(2))
+    const memberSession = 'pipe-' + (daemon.spawns.length + 1)
+    complete(chats.get(leaderId()).sessionId!, 'delegated')
+    await openCodex(memberSession)
+    await waitFor(() => current().works[0]?.state === 'running' && Boolean(frameSent(memberSession, 'turn/start')))
+    const turn = codexTurn(memberSession, 'member-turn')
+    turn.error(true)
+    expect(failures).toEqual([])
+    expect(current().works[0]?.state).toBe('running')
+    turn.error(false)
+    expect(failures).toEqual([])
+    turn.finish('failed', terminal)
+    turn.finish('failed', terminal)
+    await waitFor(() => current().works[0]?.delivered === true)
+    await squads.reconcile()
+    expect(store.run(current().id).works[0]).toMatchObject({ id: work.id, state: 'failed', error: terminal.message, delivered: true })
+    expect(daemon.written(chats.get(leaderId()).sessionId!)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ message: expect.objectContaining({ content: expect.stringContaining(terminal.message) }) })
+    ]))
+    expect(failures).toEqual([{ id: work.id, conversationId: leaderId(), kind: 'member', reason }])
+  })
+
+  it.each(['recovery', 'manual interruption', 'stop team'] as const)('keeps member %s quiet', async (outcome) => {
+    squads.update(squad.id, withAgent(id(2), 'codex'))
+    await start()
+    await dispatch(id(2))
+    const session = 'pipe-' + (daemon.spawns.length + 1)
+    complete(chats.get(leaderId()).sessionId!, 'delegated')
+    await openCodex(session)
+    await waitFor(() => current().works[0]?.state === 'running' && Boolean(frameSent(session, 'turn/start')))
+    const turn = codexTurn(session, 'member-turn')
+    turn.error(true)
+    if (outcome === 'stop team') {
+      await squads.control(current().id, 'stop')
+      expect(current().works[0]?.state).toBe('cancelled')
+    } else {
+      if (outcome === 'manual interruption') await chats.interrupt(current().works[0]!.conversationId!)
+      turn.finish(outcome === 'recovery' ? 'completed' : 'interrupted')
+      await waitFor(() => current().works[0]?.delivered === true)
+      if (outcome === 'recovery') expect(current().works[0]?.state).toBe('completed')
+    }
+    expect(failures).toEqual([])
+  })
+
+  it('reports a failed ordinary Codex turn once and still reports its later idle process exit', async () => {
+    const creating = chats.create('codex', [])
+    await openCodex('pipe-1')
+    const conversation = await creating
+    const session = conversation.sessionId!
+    await chats.send(conversation.id, 'try and recover')
+    const recovered = codexTurn(session, 'recovered')
+    recovered.error(true)
+    recovered.finish('completed')
+    await chats.send(conversation.id, 'cancel this one')
+    const cancelled = codexTurn(session, 'cancelled')
+    await chats.interrupt(conversation.id)
+    cancelled.finish('interrupted')
+    await chats.send(conversation.id, 'fail this one')
+    const failed = codexTurn(session, 'failed', { message: 'provider detail', codexErrorInfo: 'unauthorized' })
+    failed.error(true)
+    failed.error(false)
+    expect(failures).toEqual([])
+    failed.finish('failed', { message: 'Turn failed' })
+    failed.finish('failed', { message: 'Turn failed' })
+    const ended = chats.get(conversation.id)
+    expect(ended.lastTurn?.state).toBe('failed')
+    expect(ended).toMatchObject({ sessionId: session, chat: { turn: 'idle' } })
+    expect(failures).toEqual([{ id: expect.any(String), conversationId: conversation.id, kind: 'turn', reason: 'credentials-invalid' }])
+    daemon.exit(session, 1)
+    const exited = summaries.at(-1)!
+    expect(exited).toMatchObject({ sessionId: null, lastExit: { code: 1 } })
+    expect(conversationAlert(ended, exited, () => false)).toBe('crashed')
+    expect(failures).toEqual([{ id: expect.any(String), conversationId: conversation.id, kind: 'turn', reason: 'credentials-invalid' }])
+  })
+
+  it('keeps a usage-limited turn quiet, as its card tells of it and core goes on by itself', async () => {
+    const creating = chats.create('codex', [])
+    await openCodex('pipe-1')
+    const conversation = await creating
+    const session = conversation.sessionId!
+    await chats.send(conversation.id, 'work until the limit')
+    const limited = codexTurn(session, 'limited', { message: "You've hit your usage limit.", codexErrorInfo: 'usageLimitExceeded' })
+    limited.error(false)
+    limited.finish('failed', { message: "You've hit your usage limit.", codexErrorInfo: 'usageLimitExceeded' })
+    await waitFor(() => chats.get(conversation.id).lastTurn?.state === 'failed')
+    const items = chats.chatPage(conversation.id).items
+    expect(items.some((item) => item.kind === 'usageLimit')).toBe(true)
+    expect(failures).toEqual([])
   })
 
   it('releases the coordinator slot and advances with a capacity of one', async () => {
@@ -151,7 +860,9 @@ describe('squad execution', () => {
     complete(chats.get(leaderId()).sessionId!, 'submitted')
     await waitFor(() => service.get(taskId).status === 'review')
     expect(current()).toMatchObject({ state: 'review', summary: 'Implemented; tests passed' })
-    expect(service.get(taskId).status).not.toBe('done')
+    expect(deliveries).toEqual([{ id: expect.any(String), taskId }])
+    await squads.reconcile()
+    expect(deliveries).toHaveLength(1)
   })
 
   it('pauses rather than submitting when the leader fails after asking to finish', async () => {
@@ -173,6 +884,47 @@ describe('squad execution', () => {
     await squads.control(current().id, 'resume')
     expect(current().state).toBe('running')
     expect(chats.get(leaderId()).workspaceReadOnly).toBe(true)
+  })
+
+  it('switches the mode of develop work under way and to come, leaving the leader and readers read-only', async () => {
+    await start(); const first = await dispatch(id(2)); const review = await dispatch(id(4), 'readOnly'); await dispatch(id(3))
+    await releaseLeader()
+    await waitFor(() => current().works.filter((work) => work.state === 'running').length === 2)
+    const developer = current().works.find((work) => work.id === first.id)!
+    const reader = current().works.find((work) => work.id === review.id)!
+    const modeSwitches = (conversationId: string) => daemon.written(chats.get(conversationId).sessionId!).filter((frame) => JSON.stringify(frame).includes('set_permission_mode'))
+    // A member has no say of its own over its mode, only the run does.
+    await expect(chats.setOption(developer.conversationId!, 'permissionMode', 'acceptEdits')).rejects.toMatchObject({ reason: 'squad-managed' })
+
+    const run = await squads.setPermissionMode(current().id, 'acceptEdits')
+    expect(run.permissionMode).toBe('acceptEdits')
+    expect(changed.at(-1)?.permissionMode).toBe('acceptEdits')
+    expect(modeSwitches(developer.conversationId!)).toEqual([expect.objectContaining({ request: expect.objectContaining({ subtype: 'set_permission_mode', mode: 'acceptEdits' }) })])
+    expect(chats.get(developer.conversationId!).chatOptions?.permissionMode).toBe('acceptEdits')
+    expect(modeSwitches(reader.conversationId!)).toEqual([])
+    expect(modeSwitches(leaderId())).toEqual([])
+    expect(chats.get(leaderId()).workspaceReadOnly).toBe(true)
+
+    complete(workSession(developer)); complete(workSession(reader), 'reviewed')
+    await waitFor(() => current().works.filter((work) => work.delivered).length === 2)
+    const spawned = daemon.spawns.length
+    await releaseLeader()
+    await waitFor(() => daemon.spawns.length > spawned)
+    const args = daemon.spawns.at(-1)?.args ?? []
+    expect(args[args.indexOf('--permission-mode') + 1]).toBe('acceptEdits')
+  })
+
+  it('refuses a mode the developers do not share or a run that is over, and keeps the new mode across a pause', async () => {
+    const run = await start()
+    await expect(squads.setPermissionMode(run.id, 'bypass')).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+    await expect(squads.setPermissionMode(run.id, 'plan')).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+    expect(current().permissionMode).toBe('ask')
+    await squads.control(run.id, 'stop')
+    await squads.setPermissionMode(run.id, 'acceptEdits')
+    await squads.control(run.id, 'resume')
+    expect(current()).toMatchObject({ state: 'running', permissionMode: 'acceptEdits' })
+    await squads.cancel(taskId)
+    await expect(squads.setPermissionMode(run.id, 'ask')).rejects.toMatchObject({ reason: 'not-running' })
   })
 
   it('rejects dispatch by members, developer work by readers and execution with unfinished dependencies', async () => {
@@ -219,6 +971,31 @@ describe('squad execution', () => {
     expect(daemon.written(session).filter((frame) => JSON.stringify(frame).includes('"behavior":"allow"'))).toEqual([])
   })
 
+
+  it('restores a running single-agent task after its squad handoff fails to launch', async () => {
+    tasks.update(taskId, { squadId: null, agent: 'claude' })
+    const target = squads.create({ ...withAgent(id(1), 'codex'), name: 'Codex coordinator' })
+    await service.start(taskId)
+    const sessionId = chats.get(leaderId()).sessionId!
+    daemon.emit(sessionId, { type: 'control_request', request_id: 'failed-handoff', request: {
+      subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: { plan: '# Propose a change' }, tool_use_id: 'plan-tool'
+    } })
+    await waitFor(() => chats.get(leaderId()).chat?.turn === 'awaiting')
+    const item = chats.chatPage(leaderId()).items.find((entry) => entry.kind === 'approval' && entry.requestId === 'failed-handoff')!
+    const plan = { markdown: '# Original draft', agent: 'claude' as const, stageId: item.stageId, requestId: 'draft', approved: false, createdAt: Date.now() }
+    const previous = tasks.update(taskId, { plan, launch: { permissionMode: 'plan' } })
+    expect(previous.status).toBe('running')
+    const startForTask = vi.spyOn(chats, 'startForTask').mockImplementationOnce(async () => {
+      expect(service.get(taskId)).toMatchObject({ status: 'pending', agent: 'codex', squadId: target.id, launch: { permissionMode: 'ask' } })
+      throw new Error('handoff launch failed')
+    })
+
+    await expect(squads.start(taskId, false, { permissionMode: 'ask' }, target.id, { stageId: item.stageId, requestId: 'failed-handoff' })).rejects.toThrow('handoff launch failed')
+    expect(startForTask).toHaveBeenCalledOnce()
+    expect(service.get(taskId)).toMatchObject({ status: 'running', agent: 'claude', squadId: null, plan, launch: previous.launch })
+    expect(squads.runs(taskId)).toEqual([])
+  })
+
   it('has the leader plan with the user first, then lead on from that same planning', async () => {
     const planned = await squads.start(taskId, false, { permissionMode: 'acceptEdits' }, squad.id, undefined, true)
     expect(planned).toMatchObject({ status: 'pending', squadId: squad.id, agent: 'claude', launch: { permissionMode: 'acceptEdits' } })
@@ -249,6 +1026,48 @@ describe('squad execution', () => {
     expect(leading.slice(leading.indexOf('--resume'), leading.indexOf('--resume') + 2)).toEqual(['--resume', providerSession])
     await waitFor(() => JSON.stringify(daemon.written(chats.get(conversationId).sessionId!)).includes('只负责协调'))
     expect(daemon.written(planning).filter((frame) => JSON.stringify(frame).includes('"behavior":"allow"'))).toEqual([])
+  })
+
+  it('starts a leader with no agent of its own without the CLI\'s memory, while it plans and while it leads, as its members start', async () => {
+    // What the launch turns off of Claude Code's own memory; null where it is left on.
+    const memoryOff = (index = daemon.spawns.length - 1) => {
+      const { args } = daemon.spawns[index]!
+      return args.includes('--settings') ? JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}') : null
+    }
+    const off = { autoMemoryEnabled: false, env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } }
+    expect(squad.members.every((member) => !member.profileId && !member.profile)).toBe(true)
+    // The user's own task, planned by one agent, keeps it.
+    const own = service.create({ title: 'Own', details: 'Mine', repos: service.get(taskId).repos.map((repo) => repo.path), agent: 'claude' })
+    await service.start(own.id)
+    expect(squads.leads(chats.get(service.get(own.id).conversationId!))).toBe(false)
+    expect(memoryOff()).toBeNull()
+    // Planning for the squad: no run yet, and the conversation names none.
+    await squads.start(taskId, false, { permissionMode: 'acceptEdits' }, squad.id, undefined, true)
+    const conversationId = leaderId()
+    expect(chats.get(conversationId)).toMatchObject({ planOnly: true, profile: null })
+    expect(chats.get(conversationId).squadRunId ?? null).toBeNull()
+    expect(squads.runs(taskId)).toEqual([])
+    expect(squads.leads(chats.get(conversationId))).toBe(true)
+    expect(memoryOff()).toEqual(off)
+    const planning = chats.get(conversationId).sessionId!
+    daemon.emit(planning, { type: 'assistant', uuid: 'a-plan', message: { id: 'm-plan', content: [{ type: 'text', text: 'Here is the split.' }] }, parent_tool_use_id: null })
+    daemon.emit(planning, { type: 'control_request', request_id: 'leader-plan', request: {
+      subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: { plan: '# Build does it' }, tool_use_id: 'plan-tool'
+    } })
+    await waitFor(() => chats.get(conversationId).chat?.turn === 'awaiting')
+    const item = chats.chatPage(conversationId).items.find((entry) => entry.kind === 'approval' && entry.requestId === 'leader-plan')!
+    // Leading it.
+    const spawned = daemon.spawns.length
+    await squads.start(taskId, false, { permissionMode: 'acceptEdits' }, squad.id, { stageId: item.stageId, requestId: 'leader-plan' })
+    expect(daemon.spawns).toHaveLength(spawned + 1)
+    expect(chats.get(conversationId)).toMatchObject({ workspaceReadOnly: true, planOnly: false })
+    expect(memoryOff()).toEqual(off)
+    // And the member it hands work to.
+    const work = await dispatch(id(2))
+    await releaseLeader()
+    expect(chats.get(current().works.find((each) => each.id === work.id)!.conversationId!).squadRunId).toBe(current().id)
+    expect(daemon.spawns).toHaveLength(spawned + 2)
+    expect(memoryOff()).toEqual(off)
   })
 
   it('hands a leader that moves into the worktree its planning together with its brief', async () => {

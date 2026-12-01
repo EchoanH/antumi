@@ -1,14 +1,12 @@
-import type { PullRequestCheck, PullRequestComment, PullRequestLink, PullRequestReview } from '@antumi/protocol'
+import { withoutInvisible, type PullRequestCheck, type PullRequestComment, type PullRequestLink, type PullRequestReview } from '@antumi/protocol'
 
 // What of a pull request goes to the task's agent: failed checks, or review comments. Both come
 // from the host, written by whoever can write there, so they reach the agent fenced off as
 // reference data, as an imported issue does; the agent is told what to do around them.
 const CLOSING_TAG = /<\/untrusted-source/gi
-// C0 controls other than tab and newline, DEL, and bidi overrides that can hide text from a reader.
-const INVISIBLE = /[\u0000-\u0008\u000B-\u001F\u007F‪-‮⁦-⁩]/g
 const MAX_BODY = 4_000
 
-const clean = (text: string) => text.replace(INVISIBLE, '').replace(CLOSING_TAG, '<\\/untrusted-source')
+const clean = (text: string) => withoutInvisible(text).replace(CLOSING_TAG, '<\\/untrusted-source')
 const clip = (text: string) => (text.length > MAX_BODY ? `${text.slice(0, MAX_BODY)}\n……（后面还有 ${text.length - MAX_BODY} 字）` : text)
 
 // The GitHub Actions run a check belongs to, from its URL, which gh can show the failed log of.

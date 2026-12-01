@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { agentDescriptor, AutoInvestigationConfig, Conversation, type SourceDescriptor, type SourceInbox, type SourceIssue } from '@antumi/protocol'
+import { agentDescriptor, AutoInvestigationConfig, Conversation, DEFAULT_INVESTIGATION_PROMPT, type SourceDescriptor, type SourceInbox, type SourceIssue } from '@antumi/protocol'
 import { AttachmentStore } from './attachment-store'
 import { CredentialStore } from './credential-store'
 import { fakeConnection, until, type FakeConnection } from './fake-connection'
@@ -18,6 +18,7 @@ import { SourceService } from './source-service'
 import { ProjectRegistry } from './project-registry'
 import { TaskService } from './task-service'
 import { TaskStore } from './task-store'
+import { ConversationStore } from './conversation-store'
 
 const issue = (key: string, overrides: Partial<SourceIssue> = {}): SourceIssue => ({
   key,
@@ -804,7 +805,7 @@ describe('SourceService', () => {
       validate: async () => {}, available: () => null, capacity: () => true,
       getConversation: (id) => fixture.rows.get(id) ?? null,
       idle: () => false, receipt: () => null,
-      launch: async (run) => { await service.investigate(run.provider, run.instance, run.key, { agent: 'cursor', projectPaths: ['/code/app'], note: run.config?.note }, run.id) },
+      launch: async (run) => { await service.investigate(run.provider, run.instance, run.key, { agent: 'cursor', projectPaths: ['/code/app'], note: run.config?.note, ...(run.config?.permissionMode ? { permissionMode: run.config.permissionMode, allowBypass: run.config.permissionMode === 'bypass' } : {}) }, run.id) },
       retry: async (run) => { await service.retryInvestigation(run.id, true) },
       changed: () => {}
     }, () => clock)
@@ -815,17 +816,59 @@ describe('SourceService', () => {
     return fixture
   }
 
-  it('keeps an automatic repair coordinator read-only and asks it for a proposal', async () => {
+  it('creates a pending task from a reviewed draft with its source snapshot and checks for competing imports', async () => {
     const fixture = await automaticSetup()
-    await service.saveAutoInvestigation('demo', 'default', AutoInvestigationConfig.parse({ enabled: true, agent: 'cursor', projectPaths: ['/code/app'], permissionMode: 'bypass', autoFix: { enabled: true, typeIds: ['bug'], permissionMode: 'bypass', concurrency: 1, maxOpenTasks: 10 } }))
+    service.setInvestigationTask(() => {})
+    demo.issues.push(issue('D-4'), issue('D-5'))
+    clock += 15 * 60_000
+    await service.refresh('demo', 'default')
+    for (const [index, action] of ['create', 'import'].entries()) {
+      await automatic!.tick()
+      const { id } = await until(() => fixture.begun[index])
+      expect(fixture.opened[index]?.start).toMatchObject({ worktree: false })
+      expect(fixture.opened[index]?.start).not.toHaveProperty('readOnly')
+      const source = fixture.rows.get(id)!.source!
+      const chats = new ConversationStore(path.join(dir, 'antumi.db'))
+      chats.create('cursor', '/code/app', ['/code/app'], id, {}, null, null, null, null, { source, title: source.key, automaticId: id })
+      chats.close()
+      automatic!.takeover(id)
+      await automatic!.proposeTask(id, {
+        title: 'Draft', details: 'Draft details', agent: 'claude',
+        repos: [{ path: '/code/app', startRef: 'HEAD' }, { path: '/code/reference', reference: true }]
+      })
+      const draft = automatic!.taskDraft(id)!
+      const context = await service.taskDraftContext(automatic!.pending(id)!, source)
+      const create = () => tasks.createTask({
+        title: 'Reviewed draft', details: 'Edited details', agent: 'codex',
+        repos: draft.task.repos.map(({ path }) => path)
+      }, { ...context, repos: draft.task.repos, link: automatic!.draftLink(id, draft.id) })
+      if (action === 'import') {
+        await service.import('demo', 'default', source.key, null)
+        await expect(create()).rejects.toMatchObject({ reason: 'source-already-imported' })
+        expect(store.list()).toHaveLength(2)
+      } else {
+        await expect(create()).resolves.toMatchObject({
+          source, sourceSnapshot: { markdown: expect.stringContaining(source.key) },
+          title: 'Reviewed draft', details: 'Edited details', agent: 'codex', status: 'pending',
+          repos: [{ startRef: 'HEAD' }, { reference: true }]
+        })
+        expect(automatic!.taskDraft(id)).toBeNull()
+      }
+    }
+  })
+
+  it('runs an automatic investigation in its picked mode, told by its prompt and how to open a task', async () => {
+    const fixture = await automaticSetup()
+    await service.saveAutoInvestigation('demo', 'default', AutoInvestigationConfig.parse({ enabled: true, agent: 'cursor', projectPaths: ['/code/app'], permissionMode: 'bypass', autoFix: { enabled: true } }))
     demo.issues.push(issue('D-4'))
     clock += 15 * 60_000
     await service.refresh('demo', 'default')
     await automatic!.tick()
     await until(() => fixture.begun[0])
-    expect(fixture.opened[0]?.start).toMatchObject({ readOnly: true, permissionMode: agentDescriptor('cursor').readOnlyMode })
-    expect(fixture.begun[0]?.note).toContain('source_report')
-    expect(fixture.begun[0]?.note).toContain('不创建或委派任务')
+    expect(fixture.opened[0]?.start).toMatchObject({ permissionMode: 'bypass' })
+    expect(fixture.opened[0]?.start).not.toHaveProperty('readOnly')
+    expect(fixture.begun[0]?.note).toContain(DEFAULT_INVESTIGATION_PROMPT['zh-CN'])
+    expect(fixture.begun[0]?.note).toContain('source_task_create')
     expect(store.list()).toEqual([])
   })
 
@@ -839,7 +882,8 @@ describe('SourceService', () => {
     await until(() => fixture.begun.length > 0 ? true : undefined)
     const record = automatic!.store.runs()[0]!
     expect(fixture.opened).toHaveLength(1)
-    expect(fixture.begun[0]).toMatchObject({ id: record.id, note: '先找相关测试', ref: `auto-investigate:${record.id}` })
+    expect(fixture.begun[0]).toMatchObject({ id: record.id, ref: `auto-investigate:${record.id}` })
+    expect(fixture.begun[0]?.note).toMatch(/^先找相关测试\n\n## 和 Antumi 的配合\n\n这个来源由用户在会话里确认修复/)
     expect(service.inbox('demo', 'default').items.find((item) => item.key === 'D-4')).toMatchObject({ conversationId: record.id, autoInvestigation: { id: record.id } })
     expect(service.list()[0]?.instances[0]?.autoInvestigation?.config.enabled).toBe(true)
     clock += 15 * 60_000
@@ -876,7 +920,8 @@ describe('SourceService', () => {
     await service.retryInvestigation(run.id)
     await until(() => fixture.begun.length > 0 ? true : undefined)
     expect(automatic!.pending(run.id)?.status).toBe('handed-over')
-    expect(fixture.begun[0]).toMatchObject({ id: run.id, note: '先找相关测试' })
+    expect(fixture.begun[0]).toMatchObject({ id: run.id })
+    expect(fixture.begun[0]?.note).toMatch(/^先找相关测试\n\n.*由用户在会话里确认修复/s)
   })
 
 })

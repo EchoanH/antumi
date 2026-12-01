@@ -5,6 +5,10 @@ import { TaskLaunchOptions, type ChatTurnActivity } from './chat'
 import { SourceSnapshot, TaskSource } from './source'
 import { TaskChannelSource } from './channel'
 
+// A live delivery event, with a new identity each time the task is handed in.
+export const TaskReviewNotice = z.object({ id: z.string().uuid(), taskId: z.string().uuid() })
+export type TaskReviewNotice = z.infer<typeof TaskReviewNotice>
+
 // pending: not handed to an agent yet · running: an agent works on it in the task's chat
 // review: handed in, and the user has not judged the result · done: the user accepted it,
 // or closed the task themselves · abandoned: cancelled, the user decided not to do it (before
@@ -127,6 +131,8 @@ export const Task = z.object({
   awaitingInput: z.boolean().default(false),
   // The chat the task runs in, made when it starts; null before then.
   conversationId: z.string().nullable().default(null),
+  sourceInvestigationConversationId: z.string().uuid().nullable().optional(),
+  sourceInvestigationOnly: z.boolean().optional(),
   plan: TaskPlan.nullable().default(null),
   // The mode, model and effort a start by hand uses when it names none; a scheduled run takes the
   // model and effort, and the unattended mode. Older cores leave it out.
@@ -223,7 +229,7 @@ export function checkStart(task: Task, dependencies: readonly Pick<Task, 'status
   if (task.status !== 'pending') {
     return 'not-pending'
   }
-  if (task.repos.length === 0) {
+  if (task.sourceInvestigationOnly || task.repos.length === 0) {
     return 'missing-repo'
   }
   if (!task.agent) {

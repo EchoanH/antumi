@@ -1,4 +1,18 @@
 import { z } from 'zod'
+import type { ChatCommand } from './chat'
+
+// The command a message names, when it starts with one: `/name rest`.
+export function commandOf(text: string): { name: string; args: string } | null {
+  const match = /^\/([^\s/][^\s]*)(?:\s+([\s\S]*))?$/.exec(text.trim())
+  return match?.[1] ? { name: match[1], args: (match[2] ?? '').trim() } : null
+}
+
+export function commandMatches(command: Pick<ChatCommand, 'name' | 'argumentMode'>, input: { name: string; args: string }): boolean {
+  if (command.name !== input.name) return false
+  if (command.argumentMode === 'none') return input.args === ''
+  if (command.argumentMode === 'single') return !/\s/.test(input.args)
+  return true
+}
 
 export const MAX_CHAT_COMMANDS = 200
 // Pinned commands sit above the composer, where more than a few crowd its header.

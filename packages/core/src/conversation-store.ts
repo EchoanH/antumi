@@ -5,6 +5,12 @@ import { AgentKind, AgentProfile, ChatContextUse, Conversation, ConversationChan
 
 const lastEnded = (column: string) => `(SELECT ${column} FROM conversation_stages
   WHERE conversation_id = conversations.id AND ended_at IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1)`
+const WorkspacePreparation = z.object({
+  projects: z.array(z.string()), branch: z.string().optional(), worktree: z.boolean().default(true),
+  worktrees: z.array(z.object({ topLevel: z.string(), dir: z.string() })).optional()
+})
+export type WorkspacePreparation = z.infer<typeof WorkspacePreparation>
+
 const SELECT = `SELECT id, title, title_locked AS titleLocked, agent, workspace_path AS workspacePath,
   project_paths AS projectPaths, reference_paths AS referencePaths,
   managed_workspace AS managedWorkspace, session_id AS sessionId, created_at AS createdAt,
@@ -18,7 +24,8 @@ const SELECT = `SELECT id, title, title_locked AS titleLocked, agent, workspace_
   FROM conversations`
 const STAGE_SELECT = `SELECT id, conversation_id AS conversationId, agent, provider_session_id AS providerSessionId,
   session_id AS sessionId, received_sequence AS receivedSequence, started_at AS startedAt,
-  ended_at AS endedAt, exit_code AS exitCode, plan_only AS planOnly, provider_route AS route, account FROM conversation_stages`
+  ended_at AS endedAt, exit_code AS exitCode, plan_only AS planOnly, provider_route AS route, account, backend,
+  workspace_path AS workspacePath, rewound_at AS rewoundAt FROM conversation_stages`
 const MESSAGE_SELECT = `SELECT sequence, conversation_id AS conversationId, stage_id AS stageId,
   role, agent, text, event_key AS eventKey, complete, created_at AS createdAt FROM conversation_messages`
 
@@ -27,6 +34,7 @@ const MESSAGE_SELECT = `SELECT sequence, conversation_id AS conversationId, stag
 const AgentChoice = z.object({ model: z.string().optional(), effort: z.string().optional(), account: z.string().optional() })
 const ChatOptions = z.object({
   permissionMode: z.string().optional(),
+  providerExplicit: z.boolean().optional(),
   allowBypass: z.boolean().optional()
 }).and(z.partialRecord(AgentKind, AgentChoice)).catch({})
 export type ChatOptions = z.infer<typeof ChatOptions>
@@ -89,6 +97,11 @@ export class ConversationStore {
 
   list(): Conversation[] {
     return this.db.prepare(`${SELECT} ORDER BY updated_at DESC`).all().map(conversation)
+  }
+
+  // Those opened for an issue themselves, not through a task.
+  ofIssues(): Conversation[] {
+    return this.db.prepare(`${SELECT} WHERE source IS NOT NULL AND task_id IS NULL ORDER BY updated_at DESC`).all().map(conversation)
   }
 
   helper(parentId: string): Conversation | null {
@@ -186,9 +199,31 @@ export class ConversationStore {
     return this.get(id)!
   }
 
+  addProject(id: string, oldWorkspace: string, project: string, head: string | null): void {
+    this.db.exec('BEGIN')
+    try {
+      this.db.prepare('UPDATE conversation_stages SET workspace_path = ? WHERE conversation_id = ? AND workspace_path IS NULL').run(oldWorkspace, id)
+      this.moveWorkspace(id, project, [project])
+      if (head) this.setProjectStart(id, project, head)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
   // Folders the agent may read but never edit (Conversation.referencePaths).
   setReferencePaths(id: string, referencePaths: readonly string[]): void {
     this.db.prepare('UPDATE conversations SET reference_paths = ? WHERE id = ?').run(JSON.stringify(referencePaths), id)
+  }
+
+  workspacePreparation(id: string): WorkspacePreparation | null {
+    const row = this.db.prepare('SELECT workspace_preparation AS value FROM conversations WHERE id = ?').get(id)
+    return row?.value ? WorkspacePreparation.parse(JSON.parse(String(row.value))) : null
+  }
+
+  setWorkspacePreparation(id: string, plan: WorkspacePreparation | null): void {
+    this.db.prepare('UPDATE conversations SET workspace_preparation = ? WHERE id = ?').run(plan ? JSON.stringify(plan) : null, id)
   }
 
   // Empty for a conversation created before these were recorded.
@@ -321,10 +356,10 @@ export class ConversationStore {
     return row ? stage(row) : null
   }
 
-  startStage(conversationId: string, agent: AgentKind, providerSessionId: string | null, receivedSequence: number, id: string = randomUUID(), planOnly = false, route: ProviderRoute | null = null, account: string | null = null): ConversationStage {
+  startStage(conversationId: string, agent: AgentKind, providerSessionId: string | null, receivedSequence: number, id: string = randomUUID(), planOnly = false, route: ProviderRoute | null = null, account: string | null = null, backend: string | null = null, workspacePath: string | null = null): ConversationStage {
     this.db.prepare(`INSERT INTO conversation_stages
-      (id, conversation_id, agent, provider_session_id, received_sequence, started_at, plan_only, provider_route, account)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, conversationId, agent, providerSessionId, receivedSequence, this.now(), Number(planOnly), route ? JSON.stringify(route) : null, account)
+      (id, conversation_id, agent, provider_session_id, received_sequence, started_at, plan_only, provider_route, account, backend, workspace_path)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, conversationId, agent, providerSessionId, receivedSequence, this.now(), Number(planOnly), route ? JSON.stringify(route) : null, account, backend, workspacePath)
     return this.stage(id)!
   }
 
@@ -358,6 +393,16 @@ export class ConversationStore {
 
   deleteStage(id: string): void {
     this.db.prepare('DELETE FROM conversation_stages WHERE id = ?').run(id)
+  }
+
+  // What the stage showed from `at` on was taken back by an edit of the user's message there.
+  rewindStage(id: string, at: number): void {
+    this.db.prepare('UPDATE conversation_stages SET rewound_at = ? WHERE id = ?').run(at, id)
+  }
+
+  deleteMessages(stageId: string, eventKeys: readonly string[]): void {
+    const remove = this.db.prepare('DELETE FROM conversation_messages WHERE stage_id = ? AND event_key = ?')
+    for (const key of eventKeys) remove.run(stageId, key)
   }
 
   endStage(id: string, exitCode: number | null): void {

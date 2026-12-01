@@ -119,16 +119,21 @@ describe('stdio tunnel', () => {
     await new Promise<void>((resolve) => sink.listen(0, '127.0.0.1', resolve))
     const address = sink.address()
     if (!address || typeof address === 'string') throw new Error('no port')
-    const { a, aToB } = await pair({ highWaterMark: 64 * 1024, a: { offers: [{ target: 'x' }] }, b: { dials: { x: address.port } } })
+    const offered = track(await listenLoopback(0))
+    const incoming = new Promise<Socket>((resolve) => offered.once('connection', resolve))
+    const { a, aToB } = await pair({ highWaterMark: 64 * 1024, a: { offers: [{ target: 'x', server: offered }] }, b: { dials: { x: address.port } } })
+    // Hold the peer's pipe itself: loopback TCP may buffer the entire payload on Windows.
+    aToB.pause()
     const client = await connect(port(a, 'x'))
+    const sender = await incoming
     const chunk = randomBytes(1024 * 1024)
-    // Writes well past what the kernel and the pipes would hold if nothing pushed back.
     for (let index = 0; index < 64; index++) client.write(chunk)
-    await new Promise((resolve) => setTimeout(resolve, 300))
+    await expect.poll(() => sender.isPaused()).toBe(true)
     expect(aToB.readableLength + aToB.writableLength).toBeLessThan(2 * 1024 * 1024)
-    expect(client.writableLength).toBeGreaterThan(16 * 1024 * 1024)
+    expect(sender.bytesRead).toBeLessThan(2 * 1024 * 1024)
     // Once the reader reads, it all arrives.
     let total = 0
+    aToB.resume()
     const reader = await held
     const done = new Promise<void>((resolve) => {
       reader.on('data', (data: Buffer) => {

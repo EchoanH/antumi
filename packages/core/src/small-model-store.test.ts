@@ -186,6 +186,20 @@ describe('small-model accounting', () => {
     expect(report.current.tokens).toBe(110)
   })
 
+  it('accounts for the memory review while keeping its category out of older clients', async () => {
+    const quick = new QuickRequests({ accounting: store, catalog: async () => null, run: async () => JSON.stringify({ result: '{"ops":[]}', model: 'claude-haiku-4-5', num_turns: 1, total_cost_usd: 0.02,
+      usage: { input_tokens: 300, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }) })
+    await quick.ask('claude', 'review what was said', undefined, { kind: 'memory', conversationId: 'parent', baseline: () => baseline })
+    const jobs = store.statsSince(0)
+    expect(jobs[0]).toMatchObject({ kind: 'memory', totalTokens: 320 })
+    const options = { range: 7, timeZone: 'Asia/Shanghai', now: NOW, includeTitleCosts: true }
+    const legacy = summarizeDashboard([], [], options, jobs)
+    expect(legacy.smallModels?.kinds.map((entry) => entry.kind)).not.toContain('memory')
+    expect(legacy.smallModels?.current.count).toBe(0)
+    const report = summarizeDashboard([], [], { ...options, includeMemoryCosts: true }, jobs)
+    expect(report.smallModels?.kinds.find((entry) => entry.kind === 'memory')).toMatchObject({ count: 1, tokens: 320 })
+  })
+
   it('sends a job on a model provider straight to it, on its small model, and keeps it unpriced', async () => {
     const asked: Array<{ url: string; body: Record<string, unknown> }> = []
     const quick = new QuickRequests({

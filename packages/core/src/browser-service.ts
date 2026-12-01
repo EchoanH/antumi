@@ -87,6 +87,7 @@ export class BrowserService {
   private readonly acting = new Set<string>()
   private readonly userBusy = new Set<string>()
   private sites: SiteAllowance | null = null
+  private served: ((conversationId: string) => void) | null = null
 
   constructor(
     private readonly paths: BrowserPaths,
@@ -100,6 +101,13 @@ export class BrowserService {
 
   allowSitesFrom(sites: SiteAllowance): void {
     this.sites = sites
+  }
+
+  // Told each time a conversation's agent is about to be given something of a page: what it
+  // shows, where it went, what it is called. Whoever keeps what the agent writes hears of it here,
+  // at the moment it happens, since no tab and no history is there to ask afterwards.
+  onPageServed(served: (conversationId: string) => void): void {
+    this.served = served
   }
 
   async pluginSession(params: BrowserHostParams<'plugin.session'>) {
@@ -393,7 +401,10 @@ export class BrowserService {
   async downloads(connection: Connection, conversationId?: string, tabId?: string): Promise<BrowserDownload[]> {
     if (conversationId === undefined && !connection.browsing.has(WATCH_ALL)) throw new Rejection('browser-not-watching', '请先打开浏览器面板')
     const records = await (await this.ensureLink()).request('downloads.list', {})
-    return records.filter((record) => (conversationId === undefined || record.conversationId === conversationId) && (!tabId || record.tabId === tabId))
+    const own = records.filter((record) => (conversationId === undefined || record.conversationId === conversationId) && (!tabId || record.tabId === tabId))
+    // An agent asking for its conversation's: a download is named by the site it came from.
+    if (conversationId !== undefined && own.length) this.served?.(conversationId)
+    return own
   }
 
   async downloadAction(connection: Connection, id: string, action: z.infer<typeof BrowserDownloadAction>): Promise<void> {
@@ -448,6 +459,13 @@ export class BrowserService {
     return [...this.tabs.values()].filter((tab) => tab.conversationId === conversationId).map((tab) => this.describe(tab))
   }
 
+  // The same as its agent lists them: a tab's title and address are its page's to choose.
+  agentTabs(conversationId: string): BrowserTab[] {
+    const tabs = this.tabsOf(conversationId)
+    if (tabs.length) this.served?.(conversationId)
+    return tabs
+  }
+
   tabOf(tabId: string): BrowserTab | null {
     const tab = this.tabs.get(tabId)
     return tab ? this.describe(tab) : null
@@ -476,7 +494,11 @@ export class BrowserService {
         }
       }
       return link.request('navigate', { tabId, to, ...(viewport !== undefined ? { viewport } : {}) })
-    }, (result) => this.navigation(result))
+    }, (result) => {
+      // A site the user did not let it open shows it nothing.
+      if (result.outcome === 'done' || result.snapshot !== null) this.served?.(conversationId)
+      return this.navigation(result)
+    })
   }
 
   // Holds the tab at a size for the agent's layout, or lets it follow the panel again.
@@ -529,7 +551,7 @@ export class BrowserService {
       const payload = await browserUploadFiles(files)
       this.checkAgentTab(conversationId, tabId)
       return link.request('upload', { tabId, ref, files: payload })
-    }, (result) => ({ tab: this.describe(result.tab), snapshot: clip(result.snapshot, MAX_SNAPSHOT_CHARS) }))
+    }, (result) => this.page(conversationId, result))
   }
 
   async screenshot(conversationId: string, tabId: string, options: { fullPage?: boolean; ref?: string }): Promise<BrowserScreenshot> {
@@ -538,12 +560,18 @@ export class BrowserService {
       const shot = await link.request('screenshot', { tabId, ...options })
       const info = await this.attachments.put(Buffer.from(shot.jpeg, 'base64'))
       return { tab: shot.tab, image: { id: info.id, width: info.width, height: info.height } }
-    }, (shot) => ({ tab: this.describe(shot.tab), image: shot.image }))
+    }, (shot) => {
+      this.served?.(conversationId)
+      return { tab: this.describe(shot.tab), image: shot.image }
+    })
   }
 
   async console(conversationId: string, tabId: string, sinceNavigation: boolean, requestId?: string): Promise<BrowserConsole> {
     const link = await this.agentTab(conversationId, tabId)
-    return this.whileActing(conversationId, tabId, () => link.request('console', { tabId, sinceNavigation, requestId }), (result) => result)
+    return this.whileActing(conversationId, tabId, () => link.request('console', { tabId, sinceNavigation, requestId }), (result) => {
+      this.served?.(conversationId)
+      return result
+    })
   }
 
   async close(conversationId: string, tabId: string): Promise<void> {
@@ -561,7 +589,13 @@ export class BrowserService {
 
   private async action<M extends 'snapshot' | keyof typeof browserActions>(conversationId: string, method: M, params: BrowserHostParams<M>): Promise<BrowserAction> {
     const link = await this.agentTab(conversationId, params.tabId)
-    return this.whileActing(conversationId, params.tabId, () => link.request(method, params), (result) => ({ tab: this.describe(result.tab), snapshot: clip(result.snapshot, MAX_SNAPSHOT_CHARS) }))
+    return this.whileActing(conversationId, params.tabId, () => link.request(method, params), (result) => this.page(conversationId, result))
+  }
+
+  // The page as its agent is given it after acting on it.
+  private page(conversationId: string, result: { tab: HostTab; snapshot: string }): BrowserAction {
+    this.served?.(conversationId)
+    return { tab: this.describe(result.tab), snapshot: clip(result.snapshot, MAX_SNAPSHOT_CHARS) }
   }
 
   private checkAgentTab(conversationId: string, tabId: string): void {

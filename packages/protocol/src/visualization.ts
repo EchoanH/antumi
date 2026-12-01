@@ -1,5 +1,9 @@
 import { z } from 'zod'
 
+export const MAX_AGENT_PREVIEW_BYTES = 32 * 1024 * 1024
+export const AgentPreviewRef = z.object({ conversationId: z.string().uuid(), path: z.string().min(1).max(32_768) })
+export type AgentPreviewRef = z.infer<typeof AgentPreviewRef>
+
 export const MAX_VISUALIZATION_BYTES = 5_000_000
 export const VisualizationFile = z.object({ path: z.string(), contents: z.string().max(MAX_VISUALIZATION_BYTES) })
 export type VisualizationFile = z.infer<typeof VisualizationFile>

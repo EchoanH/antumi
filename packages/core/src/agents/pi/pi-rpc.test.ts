@@ -81,7 +81,7 @@ describe('Pi over RPC', () => {
   })
 
   it('lists its commands but Antumi own mode switch', () => {
-    expect(state(opened(OPTIONS))?.commands).toEqual([{ name: 'skill:review', description: 'Review a diff', argumentHint: null }])
+    expect(state(opened(OPTIONS))?.commands).toEqual([{ name: 'skill:review', description: 'Review a diff', argumentHint: null, kind: 'skill' }])
   })
 
   it('shows a turn with a command, two messages sent into it, and what it cost, the same rebuilt from its log', () => {
@@ -367,5 +367,17 @@ describe('Pi over RPC', () => {
     receive(driver, { id: Sent.parse(logged).id, type: 'response', command: 'prompt', success: true, data: { disposition: 'started' } }, 6)
     expect(items(driver, 'user').map((item) => [item.id, item.steer ?? false])).toEqual([['u:pi:1', false], ['u:m2', false]])
     expect(driver.activeTurnRef()).toBe('m2')
+  })
+
+  it('drops a message meant for that turn alone when Pi refuses it', () => {
+    const driver = opened()
+    send(driver, 'first')
+    const { logged } = driver.steer('also this')
+    driver.apply({ dir: 'out', at: 4, frame: logged, ref: 'm2', strict: true })
+    receive(driver, { id: Sent.parse(logged).id, type: 'response', command: 'prompt', success: false, error: 'agent is not streaming' }, 5)
+    expect(driver.items.get('u:m2')).toBeUndefined()
+    expect(driver.items.get('steer-refused:m2')).toMatchObject({ kind: 'notice', text: expect.stringContaining('also this') })
+    reply(driver, 'done')
+    expect(driver.queuedToSend()).toBeNull()
   })
 })

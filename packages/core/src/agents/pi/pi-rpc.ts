@@ -5,12 +5,13 @@ import { AntumiRequests } from '../../antumi-requests'
 import { describeBrowserTool, showBrowserInput } from '../../browser-tools'
 import { addedPatch, editPatch } from '../../chat-diff'
 import { withoutCost } from '../../model-metering'
-import { messageText, type ChatAnswer, type ChatDriver, type ChatImageFile, type ChatOutgoing, type ChatRecord, type ChatStageOptions, type StageMessage } from '../../chat-driver'
+import { messageText, steerRefusedText, type ChatAnswer, type ChatDriver, type ChatImageFile, type ChatOutgoing, type ChatRecord, type ChatStageOptions, type StageMessage } from '../../chat-driver'
 import { ChatItems, clip } from '../../chat-items'
 import { ChatQueue } from '../../chat-queue'
 import { StageState } from '../../chat-stage-state'
 import { keepImageBlocks, markKeptImages, stripImageBytes } from '../../image-frames'
 import { Rejection } from '../../rejection'
+import { PLAN_NOTE, PLAN_RUN, PLAN_SAVED, planContinue } from '../../plan-replies'
 import { piStartMode } from './pi-command'
 import { parsePiModelId, PiModel, piModelId, piModels } from './pi-models'
 import { isPiMode, PI_MODE_COMMAND, type PiMode } from './pi-modes'
@@ -57,11 +58,6 @@ const TextBlock = z.looseObject({ type: z.literal('text'), text: z.string() })
 const DIALOGS: ReadonlySet<string> = new Set(['select', 'confirm', 'input', 'editor'])
 // What Antumi itself asks: the state, the models and the commands, before the stage is ready.
 const HANDSHAKE = { state: 'pi-state', models: 'pi-models', commands: 'pi-commands' } as const
-const PLAN_SAVED = '计划已保存到任务里，等它依赖的任务完成后再执行。现在不要实现，也不要再修改计划，回复一句确认即可。'
-const PLAN_RUN = '按这个计划开始执行。'
-// Pi has no plan mode of its own: the model is told it plans, ahead of each message in plan mode,
-// and Antumi's extension refuses what would change anything.
-const PLAN_NOTE = '（Antumi 规划模式：只读代码、搜索文件，不要修改任何东西；在回复里给出完整的计划，用户确认后才会执行。）'
 
 const str = (value: unknown): string | null => (typeof value === 'string' ? value : null)
 const text = (blocks: readonly unknown[]) => blocks.flatMap((block) => { const parsed = TextBlock.safeParse(block); return parsed.success ? [parsed.data.text] : [] }).join('\n')
@@ -80,7 +76,7 @@ type Turn = {
   models: Map<string, Metered>
   calls: number
 }
-type Steer = { text: string; images: ChatImage[]; ref: string | undefined }
+type Steer = { text: string; images: ChatImage[]; ref: string | undefined; strict: boolean }
 
 // Pi's tools as the chat labels them: a command, a file read, edited or written, a search.
 function toolName(name: string): string {
@@ -187,9 +183,11 @@ export class PiRpc implements ChatDriver {
   }
 
   apply(record: ChatRecord): void {
+    if (record.dir === 'out' && record.ref) this.items.beginDelivery(record.ref)
+    if (record.dir === 'receipt' || record.dir === 'undelivered') this.items.rememberDelivery(record.ref, record.dir === 'receipt' ? 'submitted' : 'undelivered', record.at)
     if (record.dir === 'out' && record.ref && record.references) this.items.rememberReferences(record.ref, record.references)
     if (record.dir === 'in') this.receive(record.frame, record.at)
-    else if (record.dir === 'out') this.sent(record.frame, record.at, record.ref, record.images ?? [])
+    else if (record.dir === 'out') this.sent(record.frame, record.at, record.ref, record.images ?? [], record.strict === true)
     else if (record.dir === 'queue') this.queue.apply(record)
     else if (record.dir === 'note') this.items.notice(record.level, record.text, record.at, {
       ...(record.id !== undefined ? { id: record.id } : {}),
@@ -308,7 +306,7 @@ export class PiRpc implements ChatDriver {
     // Keeping it for later, or sending it back, is one more turn in plan mode; carrying it out is
     // the next turn, in the mode picked for it.
     if (answer.saved) return [this.prompt(this.next('prompt'), PLAN_SAVED, []).wire]
-    if (answer.decision === 'deny') return [this.prompt(this.next('prompt'), answer.message ? `继续规划：${answer.message}` : '继续规划：请完善这个计划后再给我。', []).wire]
+    if (answer.decision === 'deny') return [this.prompt(this.next('prompt'), planContinue(answer.message), []).wire]
     if (this.options.planOnly || this.options.readOnly) throw new Rejection('plan-only', '此阶段只能规划，请先保存计划')
     const mode = answer.mode ?? (answer.decision === 'allowForSession' ? 'acceptEdits' : 'ask')
     if (mode === 'plan' || !this.permissionModes().includes(mode)) throw new Rejection('chat-option-invalid', `Pi 不能在 ${mode} 模式执行计划`)
@@ -364,7 +362,7 @@ export class PiRpc implements ChatDriver {
     }
   }
 
-  private sent(raw: unknown, at: number, ref: string | undefined, images: readonly ChatImage[]): void {
+  private sent(raw: unknown, at: number, ref: string | undefined, images: readonly ChatImage[], strict = false): void {
     const parsed = Command.safeParse(raw)
     if (!parsed.success) return
     const frame = parsed.data
@@ -378,7 +376,7 @@ export class PiRpc implements ChatDriver {
     const mode = this.options.lockdown ? null : modeCommand(frame)
     if (mode) { this.mode = mode; return }
     const message = frame.message ?? ''
-    if (frame.streamingBehavior === 'steer') { this.steering.set(frame.id, { text: message, images: [...images], ref }); return }
+    if (frame.streamingBehavior === 'steer') { this.steering.set(frame.id, { text: message, images: [...images], ref, strict }); return }
     const eventRef = ref ?? `pi:${this.turns + 1}`
     this.turns++
     this.queue.sent(ref)
@@ -527,7 +525,7 @@ export class PiRpc implements ChatDriver {
         return
       case 'get_commands': {
         const commands = Commands.safeParse(response.data).data?.commands ?? []
-        this.state.set({ commands: commands.filter((command) => command.name !== PI_MODE_COMMAND).map((command) => offeredCommand(command.name, command.description, null)) })
+        this.state.set({ commands: commands.filter((command) => command.name !== PI_MODE_COMMAND).map((command) => ({ ...offeredCommand(command.name, command.description, null), ...(command.source === 'skill' ? { kind: 'skill' as const } : {}) })) })
         return
       }
       case 'set_model': {
@@ -553,11 +551,16 @@ export class PiRpc implements ChatDriver {
   }
 
   // Pi's answer to a message sent into the turn: taken, it shows as the user's; refused, it waits
-  // for the turn's end, saying why. One that came as the run ended starts the next.
+  // for the turn's end, saying why; one meant for that turn alone is dropped instead. One that
+  // came as the run ended starts the next.
   private steered(id: string, error: string | null, at: number, started = false): void {
     const message = this.steering.get(id)
     if (!message) return
     this.steering.delete(id)
+    if (error && message.strict && message.ref) {
+      this.items.notice('warning', steerRefusedText(message.text, error), at, { id: `steer-refused:${message.ref}` })
+      return
+    }
     if (error) {
       if (message.ref) this.queue.add(message.text, message.ref, message.images)
       this.items.notice('info', `没能插进正在进行的这一轮（${error}），已排到回合结束后发送`, at)

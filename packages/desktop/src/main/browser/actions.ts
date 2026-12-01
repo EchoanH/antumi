@@ -2,6 +2,7 @@ import type { Locator, Page } from 'playwright-core'
 import { BROWSER_VIEWPORT, MAX_BROWSER_UPLOAD_BYTES, type browserActions, type BrowserViewport } from '@antumi/protocol'
 import type { BrowserHostParsedParams } from '@antumi/protocol/node'
 import type { z } from 'zod'
+import { blockedMessage, elementFailure } from './element-failure'
 import { HostError } from './host-error'
 
 type Params<K extends keyof typeof browserActions> = z.output<(typeof browserActions)[K]>
@@ -53,10 +54,9 @@ async function withElement<T>(ref: string, action: () => Promise<T>): Promise<T>
   try {
     return await action()
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    if (/aria-ref|not found|resolved to|no element|strict mode|waiting for/i.test(message)) {
-      throw new HostError('browser-ref-not-found', `找不到 ref ${ref}：页面可能变了，先重新 browser_snapshot`)
-    }
+    const failure = elementFailure(error instanceof Error ? error.message : String(error))
+    if (failure?.kind === 'missing') throw new HostError('browser-ref-not-found', `找不到 ref ${ref}：页面可能变了，先重新 browser_snapshot`)
+    if (failure?.kind === 'blocked') throw new HostError('browser-element-blocked', blockedMessage(ref, failure.why))
     throw error
   }
 }

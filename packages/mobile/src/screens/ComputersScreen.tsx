@@ -44,8 +44,8 @@ export function ComputersScreen() {
       <UpdateBanner />
       <ListGroup>
         {computers.map((computer) => {
-          const live = computer.key === current ? status : null
-          const detail = live === 'online' ? t('online') : live === 'connecting' ? t('connecting') : live === 'revoked' ? t('revoked')
+          const live = computer.key === current ? status : computer.paused
+          const detail = live === 'online' ? t('online') : live === 'connecting' ? t('connecting') : live === 'revoked' ? t('revoked') : live === 'disconnected' ? t('disconnected')
             : computer.lastOnlineAt ? t('offlineSince', { when: ago(computer.lastOnlineAt) }) : t('offline')
           return (
             <ListRow
@@ -56,6 +56,7 @@ export function ComputersScreen() {
               subtitleTone={live === 'revoked' ? 'danger' : 'muted'}
               trailing={<Text style={[type.caption, { color: theme.text3 }]}>{computer.access === 'operate' ? t('accessOperate') : t('accessView')}</Text>}
               onPress={() => {
+                if (live === 'revoked') { push({ name: 'pair' }); return }
                 if (computer.key !== current || status !== 'online') void connect(computer.key)
                 push({ name: 'conversations' })
               }}

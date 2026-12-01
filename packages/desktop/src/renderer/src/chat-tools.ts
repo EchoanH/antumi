@@ -1,7 +1,8 @@
 import { localized, t } from './i18n'
-import { BROWSER_HOST_TOOL, browserToolKind, isBrowserBookmarksTool, CODEX_IMAGE_GENERATION, historyToolKind, isCommandTool, isPreviewTool, isTerminalRunTool, mcpToolParts, terminalToolKind, todoToolKind, type TodoToolKind, type BrowserToolKind, type ChatItem, type TerminalToolKind } from '@antumi/protocol'
+import { BROWSER_HOST_TOOL, browserToolKind, isBrowserBookmarksTool, CODEX_IMAGE_GENERATION, historyToolKind, isCommandTool, isPreviewTool, isTerminalRunTool, mcpToolParts, terminalToolKind, todoToolKind, type TodoToolKind, type BrowserToolKind, type ChatItem, type ChatToolStatus, type TerminalToolKind } from '@antumi/protocol'
 import { browserOperation } from './browser-activity'
-import { antumiToolPresentation } from './antumi-tool-presentation'
+import { antumiToolPresentation, antumiToolTitle } from './antumi-tool-presentation'
+import { isMemoryTool, memoryToolLabel, memoryToolTitle } from './memory-tool-presentation'
 
 type ToolItem = Extract<ChatItem, { kind: 'tool' }>
 
@@ -74,9 +75,12 @@ function mcpToolLabel(name: string, display: ToolDisplay | null | undefined): st
 
 const TODO_LABEL: Record<TodoToolKind, string> = localized(() => ({ list: t('chatTools.listToDos'), add: t('chatTools.addToDo'), check: t('chatTools.completeToDo') }))
 
-export function toolLabel(name: string, display?: ToolDisplay | null): string {
+// status: how the call stands, where what it is called depends on it (a memory kept, or refused).
+export function toolLabel(name: string, display?: ToolDisplay | null, status?: ChatToolStatus): string {
   const antumi = antumiToolPresentation(name)
   if (antumi) return t(antumi.label)
+  const memory = memoryToolLabel(name, status)
+  if (memory) return memory
   if (isPreviewTool(name)) return t('chatTools.preview')
   if (isBrowserBookmarksTool(name)) return t('chatTools.findBookmarks')
   const todo = todoToolKind(name)
@@ -91,7 +95,13 @@ export function toolLabel(name: string, display?: ToolDisplay | null): string {
   return TOOL_LABEL[name] ?? mcpToolLabel(name, display) ?? name
 }
 
-export type ToolIconKind = 'read' | 'edit' | 'terminal' | 'search' | 'browser' | 'browser-control' | 'image' | 'agent' | 'list' | 'tool'
+// What a call was given, as its row says it: Antumi's own tools by what they act on, the rest as
+// the agent's driver titled them.
+export function toolTitle(tool: Pick<ToolItem, 'name' | 'title' | 'input' | 'output' | 'status'>): string {
+  return antumiToolTitle(tool) ?? memoryToolTitle(tool) ?? tool.title
+}
+
+export type ToolIconKind = 'read' | 'edit' | 'terminal' | 'search' | 'browser' | 'browser-control' | 'image' | 'agent' | 'list' | 'memory' | 'tool'
 
 const TOOL_ICONS: Record<string, ToolIconKind> = {
   Read: 'read', Write: 'edit', Edit: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', fileChange: 'edit',
@@ -111,6 +121,7 @@ export function toolIconKind(name: string, display?: ToolDisplay | null): ToolIc
   const history = historyToolKind(name)
   if (history) return history === 'list' ? 'list' : 'read'
   if (todoToolKind(name) || isBrowserBookmarksTool(name)) return 'list'
+  if (isMemoryTool(name)) return 'memory'
   return TOOL_ICONS[name] ?? 'tool'
 }
 

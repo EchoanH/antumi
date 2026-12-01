@@ -17,11 +17,15 @@ const stroked = {
   'aria-hidden': true
 } as const
 
+// Solar Linear artwork by 480 Design. See public/licenses/solar-icons.txt.
+const solarStroked = { ...stroked, viewBox: '0 0 24 24', strokeWidth: 1.5 } as const
+
 export function HelpIcon() {
   return (
-    <svg {...stroked}>
-      <circle cx="10" cy="10" r="7" />
-      <path d="M7.8 7.5a2.2 2.2 0 0 1 4.4 0c0 1.5-2.2 1.7-2.2 3.2M10 13.5v.1" />
+    <svg {...solarStroked}>
+      <circle cx="12" cy="12" r="10" />
+      <path d="M10.125 8.875C10.125 7.83947 10.9645 7 12 7C13.0355 7 13.875 7.83947 13.875 8.875C13.875 9.56245 13.505 10.1635 12.9534 10.4899C12.478 10.7711 12 11.1977 12 11.75V13" />
+      <path d="M12 16H12.0001" />
     </svg>
   )
 }
@@ -259,7 +263,25 @@ function CodeArtsMark() {
   )
 }
 
-const AGENT_MARKS = { claude: ClaudeMark, codex: CodexMark, cursor: CursorMark, opencode: OpenCodeMark, pi: PiMark, dsh: DeepSeekMark, antigravity: AntigravityMark, zcode: ZCodeMark, kimi: KimiMark, gemini: GeminiMark, codebuddy: CodeBuddyMark, codearts: CodeArtsMark } satisfies Record<AgentKind, () => ReactElement>
+// TRAE's mark, from Simple Icons 16.39.0 (the drawing is CC0; the logo is ByteDance's trademark).
+function TraeMark() {
+  return (
+    <svg className="agent-mark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M24 20.5H3.5V17H0V3.5h24ZM3.5 17h17V7h-17Zm8.5-5-2.5 2.5L7 12l2.5-2.5Zm7 0-2.5 2.5L14 12l2.5-2.5z" />
+    </svg>
+  )
+}
+
+// omp's Pi with its plugin connector, from assets/icon.svg in can1357/oh-my-pi, in one colour.
+function OmpMark() {
+  return (
+    <svg className="agent-mark" viewBox="10 -5 100 100" fill="currentColor" aria-hidden="true">
+      <path fillRule="evenodd" d="M10 8h100v12H10zM25 20h12v62H25zM75 20h12v35h4v16H71V55h4zM76 59v8h3v-8zm6 0v8h3v-8z" />
+    </svg>
+  )
+}
+
+const AGENT_MARKS = { claude: ClaudeMark, codex: CodexMark, cursor: CursorMark, opencode: OpenCodeMark, pi: PiMark, dsh: DeepSeekMark, antigravity: AntigravityMark, zcode: ZCodeMark, kimi: KimiMark, gemini: GeminiMark, codebuddy: CodeBuddyMark, codearts: CodeArtsMark, trae: TraeMark, omp: OmpMark } satisfies Record<AgentKind, () => ReactElement>
 
 export function AgentIcon({ agent }: { agent: AgentKind | null }) {
   if (agent === null) return <NoAgentMark />
@@ -301,7 +323,7 @@ function DingtalkMark() {
   )
 }
 
-const CHANNEL_MARKS = { slack: SlackMark, feishu: FeishuMark, lark: FeishuMark, dingtalk: DingtalkMark } satisfies Record<ChannelPlatform, () => ReactElement>
+const CHANNEL_MARKS = { slack: SlackMark, feishu: FeishuMark, lark: FeishuMark, dingtalk: DingtalkMark, wecom: ChatIcon } satisfies Record<ChannelPlatform, () => ReactElement>
 
 // A chat platform an agent answers on, by its own logo.
 export function ChannelPlatformIcon({ platform }: { platform: ChannelPlatform }) {
@@ -391,9 +413,17 @@ export function TerminalIcon() {
   )
 }
 
-// Rings around a point: something listening.
+// Solar Linear Server Path.
 export function PortsIcon() {
-  return <svg {...stroked}><circle cx="10" cy="10" r="1.6" /><path d="M6.6 6.6a4.8 4.8 0 0 0 0 6.8M13.4 6.6a4.8 4.8 0 0 1 0 6.8M4.1 4.1a8.4 8.4 0 0 0 0 11.8M15.9 4.1a8.4 8.4 0 0 1 0 11.8" /></svg>
+  return (
+    <svg {...solarStroked}>
+      <path d="M22 19H14M10 19H2M12 17V14" />
+      <circle cx="12" cy="19" r="2" />
+      <path d="M5 14H19C20.6569 14 22 12.6569 22 11C22 9.34315 20.6569 8 19 8H5C3.34315 8 2 9.34315 2 11C2 12.6569 3.34315 14 5 14Z" />
+      <path d="M5 8H19C20.6569 8 22 6.65685 22 5C22 3.34315 20.6569 2 19 2H5C3.34315 2 2 3.34315 2 5C2 6.65685 3.34315 8 5 8Z" />
+      <path d="M13 5H19M13 11H19M6 5H6.0001M6 11H6.0001" />
+    </svg>
+  )
 }
 
 // An open book, for reading. Its last page lies on the right one and turns over the spine while a
@@ -429,14 +459,10 @@ export function FileChangesIcon() {
 }
 
 export function GearIcon() {
-  const teeth = [0, 45, 90, 135, 180, 225, 270, 315]
   return (
-    <svg {...stroked}>
-      <circle cx="10" cy="10" r="4.9" />
-      <circle cx="10" cy="10" r="1.9" />
-      {teeth.map((angle) => (
-        <line key={angle} x1="10" y1="4.4" x2="10" y2="2.4" strokeWidth="2.4" transform={`rotate(${angle} 10 10)`} />
-      ))}
+    <svg {...solarStroked}>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M12.0005 2C12.9324 2 13.3983 2 13.7658 2.15224C14.2559 2.35523 14.6452 2.74458 14.8482 3.23463C14.9409 3.45833 14.9772 3.71848 14.9914 4.09794C15.0122 4.65566 15.2982 5.17191 15.7816 5.45096C16.2649 5.73002 16.855 5.71959 17.3484 5.4588C17.6841 5.28136 17.9276 5.18269 18.1676 5.15109C18.6935 5.08185 19.2254 5.22436 19.6462 5.54727C19.9618 5.78945 20.1948 6.19297 20.6607 7C21.1267 7.80703 21.3596 8.21055 21.4116 8.60497C21.4808 9.13087 21.3383 9.66273 21.0154 10.0835C20.868 10.2757 20.6608 10.4371 20.3392 10.6392C19.8667 10.9361 19.5626 11.4418 19.5626 11.9999C19.5626 12.558 19.8666 13.0639 20.3392 13.3608C20.6607 13.5628 20.8679 13.7243 21.0153 13.9164C21.3382 14.3372 21.4807 14.8691 21.4115 15.395C21.3595 15.7894 21.1266 16.1929 20.6606 16.9999C20.1947 17.807 19.9617 18.2105 19.6461 18.4527C19.2253 18.7756 18.6934 18.9181 18.1675 18.8488C17.9275 18.8172 17.6841 18.7186 17.3484 18.5412C16.8549 18.2804 16.2648 18.2699 15.7815 18.549C15.2982 18.8281 15.0122 19.3443 14.9914 19.902C14.9772 20.2815 14.9409 20.5417 14.8482 20.7654C14.6452 21.2554 14.2559 21.6448 13.7658 21.8478C13.3983 22 12.9324 22 12.0005 22C11.0686 22 10.6027 22 10.2351 21.8478C9.74505 21.6448 9.35571 21.2554 9.15272 20.7654C9.06006 20.5417 9.0238 20.2815 9.0096 19.9021C8.98874 19.3443 8.70273 18.8281 8.21939 18.549C7.73605 18.27 7.14596 18.2804 6.65253 18.5412C6.31681 18.7186 6.07338 18.8173 5.83333 18.8489C5.30743 18.9181 4.77557 18.7756 4.35475 18.4527C4.03913 18.2106 3.80616 17.807 3.34022 17C2.87428 16.193 2.64131 15.7894 2.58938 15.395C2.52015 14.8691 2.66266 14.3373 2.98557 13.9165C3.13297 13.7244 3.34013 13.5629 3.66167 13.3608C4.13424 13.0639 4.43832 12.5581 4.43835 12C4.43838 11.4419 4.13429 10.936 3.66167 10.639C3.34019 10.437 3.13305 10.2756 2.98566 10.0835C2.66276 9.66266 2.52025 9.1308 2.58948 8.60491C2.64141 8.21048 2.87438 7.80697 3.34032 6.99993C3.80626 6.1929 4.03923 5.78938 4.35485 5.5472C4.77567 5.22429 5.30753 5.08178 5.83342 5.15102C6.07349 5.18262 6.31693 5.2813 6.65268 5.45876C7.14608 5.71954 7.73612 5.72996 8.21943 5.45093C8.70274 5.17189 8.98875 4.65568 9.0096 4.09799C9.02379 3.7185 9.06005 3.45834 9.15272 3.23463C9.35571 2.74458 9.74505 2.35523 10.2351 2.15224C10.6027 2 11.0686 2 12.0005 2Z" />
     </svg>
   )
 }
@@ -496,10 +522,10 @@ export function CoffeeIcon() {
 // Three columns of cards, the task board.
 export function BoardIcon() {
   return (
-    <svg {...stroked}>
-      <rect x="3" y="3.5" width="4" height="13" rx="1.2" />
-      <rect x="8.5" y="3.5" width="4" height="9" rx="1.2" />
-      <rect x="14" y="3.5" width="3" height="11" rx="1.2" />
+    <svg {...solarStroked}>
+      <path d="M12 12C11.0572 12 10.5858 12 10.2929 11.7071C10 11.4142 10 10.9428 10 10V4C10 3.05719 10 2.58579 10.2929 2.29289C10.5858 2 11.0572 2 12 2C12.9428 2 13.4142 2 13.7071 2.29289C14 2.58579 14 3.05719 14 4V10C14 10.9428 14 11.4142 13.7071 11.7071C13.4142 12 12.9428 12 12 12Z" />
+      <path d="M5 16C4.05719 16 3.58579 16 3.29289 15.7071C3 15.4142 3 14.9428 3 14V4C3 3.05719 3 2.58579 3.29289 2.29289C3.58579 2 4.05719 2 5 2C5.94281 2 6.41421 2 6.70711 2.29289C7 2.58579 7 3.05719 7 4V14C7 14.9428 7 15.4142 6.70711 15.7071C6.41421 16 5.94281 16 5 16Z" />
+      <path d="M19 19C18.0572 19 17.5858 19 17.2929 18.7071C17 18.4142 17 17.9428 17 17V4C17 3.05719 17 2.58579 17.2929 2.29289C17.5858 2 18.0572 2 19 2C19.9428 2 20.4142 2 20.7071 2.29289C21 2.58579 21 3.05719 21 4V17C21 17.9428 21 18.4142 20.7071 18.7071C20.4142 19 19.9428 19 19 19Z" />
     </svg>
   )
 }
@@ -706,8 +732,9 @@ export function GroupChatIcon() {
 
 export function ChatIcon() {
   return (
-    <svg {...stroked}>
-      <path d="M17.5 13.2a1.8 1.8 0 0 1-1.8 1.8H6.4a1.8 1.8 0 0 0-1.3.5l-1.7 1.7a.5.5 0 0 1-.9-.4V4.3a1.8 1.8 0 0 1 1.8-1.8h11.4a1.8 1.8 0 0 1 1.8 1.8z" />
+    <svg {...solarStroked}>
+      <path d="M8 11H8.009M11.991 11H12M15.991 11H16" />
+      <path d="M13.6288 20.4718C14.0492 19.7614 14.2595 19.4062 14.5972 19.2098C14.9349 19.0134 15.36 19.0061 16.2104 18.9915C17.4658 18.9698 18.2531 18.8929 18.9134 18.6194C20.1386 18.1119 21.1119 17.1386 21.6194 15.9134C22 14.9946 22 13.8297 22 11.5V10.5C22 7.22657 22 5.58985 21.2632 4.38751C20.8509 3.71473 20.2853 3.14908 19.6125 2.7368C18.4101 2 16.7734 2 13.5 2H10.5C7.22657 2 5.58985 2 4.38751 2.7368C3.71473 3.14908 3.14908 3.71473 2.7368 4.38751C2 5.58985 2 7.22657 2 10.5V11.5C2 13.8297 2 14.9946 2.3806 15.9134C2.88807 17.1386 3.86144 18.1119 5.08658 18.6194C5.74689 18.8929 6.53422 18.9698 7.78958 18.9915C8.63992 19.0061 9.06509 19.0134 9.40279 19.2098C9.74049 19.4063 9.95073 19.7614 10.3712 20.4718L10.9133 21.3877C11.3965 22.204 12.6035 22.204 13.0867 21.3877L13.6288 20.4718Z" />
     </svg>
   )
 }
@@ -1232,6 +1259,17 @@ export function CustomSizeIcon() {
   return (
     <svg {...stroked}>
       <rect x="3" y="4" width="14" height="12" rx="1.5" strokeDasharray="2.4 2.2" />
+    </svg>
+  )
+}
+
+export function ProxyIcon() {
+  return (
+    <svg {...stroked}>
+      <circle cx="4.5" cy="10" r="2" />
+      <circle cx="15.5" cy="5.5" r="2" />
+      <circle cx="15.5" cy="14.5" r="2" />
+      <path d="M6.4 9.2 13.6 6.3M6.4 10.8 13.6 13.7" />
     </svg>
   )
 }

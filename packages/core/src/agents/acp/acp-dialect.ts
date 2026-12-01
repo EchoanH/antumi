@@ -1,11 +1,25 @@
-import type { ChatPermissionMode, ChatTodo } from '@antumi/protocol'
+import { CHAT_PERMISSION_MODES, type ChatPermissionMode, type ChatTodo } from '@antumi/protocol'
 import type { AcpModel } from './acp-schema'
 import type { ChatStageOptions } from '../../chat-driver'
+import type { AgentMcpServer } from '../../agent-command'
+
+export const ACP_LITERAL_PROMPT = 'antumi/literalPrompt'
 
 export interface AcpTodos {
   readonly method: string
   tool(update: unknown): ChatTodo[] | null
   update(params: unknown): ChatTodo[] | null
+}
+
+// A request that puts a message into the running turn. key: the params field the message's content
+// blocks go in. outcome: null once the agent took it, or why it did not.
+export interface AcpSteer {
+  readonly method: string
+  readonly key: string
+  // ack (default) keeps the original prompt owning the turn; takeover hands it to this request.
+  readonly mode?: 'ack' | 'takeover'
+  readonly meta?: Record<string, unknown>
+  outcome(result: unknown): string | null
 }
 
 // What one agent adds to ACP, or names its own way. AcpDriver speaks the standard protocol and
@@ -16,8 +30,41 @@ export interface AcpDialect {
   // Starts the id of every request Antumi sends. Logs keep the ids and replay matches on them, so
   // an agent's prefix never changes.
   readonly idPrefix: string
+  // Prefer resume when advertised, avoiding the full replay of session/load.
+  readonly preferResume?: boolean
+  // Backend-specific restore failures that require a handoff.
+  isSessionLostError?(message: string): boolean
+  // A failed turn's error that says the account's usage limit stopped it, as the agent words it:
+  // the turn then ends as a usage limit (core can wait for the reset or move to another account),
+  // not as a plain failure. resetsAt: epoch ms, or null where the agent does not say.
+  usageLimit?(message: string): { resetsAt: number | null } | null
   // The session mode the agent offers for each of Antumi's permission modes it has.
   readonly modes: Partial<Record<ChatPermissionMode, string>>
+  // When an agent has no native readOnly mode, lock read-only stages to this mode (typically
+  // 'ask') and automatically deny file-write permission requests in Antumi instead.
+  readonly readOnlyMode?: ChatPermissionMode
+  // Bypass is controlled by a process launch flag rather than session/set_config_option, so
+  // entering or leaving bypass requires restarting the process (and resuming the session).
+  readonly processBypass?: boolean
+  // Its session offers none of Antumi's modes: an extension of Antumi's loaded into it holds them
+  // all (the values of modes are what it calls them), refusing what the mode forbids, and switches
+  // on this command, which it answers without the model. The process starts in commandStartMode's.
+  modeCommand?(mode: string): string
+  // Plans as Pi's are (with modeCommand): a turn in plan mode, its messages led by this note, ends
+  // with the reply offered as the plan; approved, the mode it runs in is switched to, then it runs.
+  readonly replyPlan?: { note: string }
+  // A form (elicitation/create) that asks to allow a tool call rather than a question: the approval
+  // it shows, and the value its one field (field) takes for each answer.
+  formApproval?(params: unknown): { tool: string; title: string; detail: string | null; field: string; allow: string; allowForSession?: string; deny: string } | null
+  // Its question forms say nothing of their own ("Fill in the form"): each field's title is its question.
+  readonly formFieldTitles?: boolean
+  // The words for a failed prompt, from the detail its error carries (data.message or data.details).
+  promptError?(detail: string): string
+  // Its adapter puts the start note in its system prompt at launch, so none goes ahead of a message.
+  readonly noteAtLaunch?: boolean
+  // MCP servers its own configuration names, which its ACP leaves to the client to send: read as
+  // the session opens, beside the user's picked in Antumi (which win a shared name).
+  ownMcpServers?(cwd: string): readonly AgentMcpServer[]
   // A mode notification carried as an agent text chunk instead of current_mode_update.
   modeUpdate?(text: string): string | null
   // Some providers include cache reads in inputTokens rather than reporting them separately.
@@ -27,6 +74,8 @@ export interface AcpDialect {
   // A runtime extension that must be present before a session is opened.
   initializeError?(result: unknown): string | null
   startNote?(options: ChatStageOptions): string | null
+  // The bridge can leave slash syntax in an ordinary prompt unexpanded.
+  readonly literalSlashPrompt?: boolean
   // Antumi's own MCP server reaches the agent on its command rather than in session/new: the agent
   // offers a server's tools as Antumi needs them only where its own config says so.
   readonly ownMcpOnCommand?: boolean
@@ -39,6 +88,9 @@ export interface AcpDialect {
   toolName?(rawInput: unknown, name: string | undefined, title?: string, toolCallId?: string): string | null
   // The input worth showing, where the agent wraps a call's arguments.
   toolInput?(rawInput: unknown, context: { kind?: string; title?: string; locations?: { path: string; line?: number }[] }): unknown
+  // What a finished call printed and how it exited, where the agent reports them in rawOutput
+  // fields of its own rather than as content; undefined leaves the output to the content.
+  toolOutput?(rawOutput: unknown): { text: string; exitCode: number | null } | undefined
   // A checklist carried by tools and an extension rather than ACP's standard plan update.
   createTodos?(): AcpTodos
   // Some agents carry questions and plan reviews over the standard permission request.
@@ -55,9 +107,31 @@ export interface AcpDialect {
   // Requests of its own: a question asked in passing, a plan to approve (accepted, it runs on in
   // the mode named), and requests Antumi just acknowledges.
   readonly requests?: { question?: string; plan?: { method: string; approvalTool?: string; runMode: ChatPermissionMode; runModeLabel: string; prompt: string }; acknowledged?: readonly string[] }
+  // Asks its questions as ACP form elicitation (elicitation/create), one choice per field: Antumi
+  // says it takes forms in initialize, and answers with the labels picked.
+  readonly formQuestions?: boolean
   // The longest line its ACP reads: a longer one is dropped unanswered and stalls the process, so a
   // prompt that long (its images, mostly) is refused before it goes.
   readonly maxLineBytes?: number
+  // Its own request for a message into the running turn, where it has one rather than the steering
+  // extension an agent offers in initialize (_meta.steering). since: the release that brought it,
+  // checked where initialize names the agent's version; a release without it answers the request
+  // as an unknown method, and the process takes none from then on.
+  readonly steer?: AcpSteer & { since?: string }
+  // Its own request that takes the session back to just before one of the user's messages, named by
+  // the userMessageId its answer to that prompt carried (AgentAdapter.session.rewind); outcome: null
+  // once done, or why not.
+  readonly rewind?: { method: string; params(sessionId: string, userMessageId: string, files: boolean): Record<string, unknown>; outcome(result: unknown): string | null }
   // A transport error the agent wrote as the end of its reply: the reply without it, and what to say.
   providerError?(text: string): { rest: string; summary: string; detail: string } | null
+}
+
+// The mode a process of a dialect with modeCommand starts in: a fenced stage's own whatever was
+// remembered, and bypass only where allowed. Asked by the adapter and the driver alike, which must agree.
+export function commandStartMode(dialect: Pick<AcpDialect, 'modes' | 'readOnlyMode'>, launch: { preferred?: { permissionMode?: string }; planOnly?: unknown; readOnly?: unknown; allowBypass?: boolean }): ChatPermissionMode {
+  const offered = CHAT_PERMISSION_MODES.filter((mode) => dialect.modes[mode] !== undefined)
+  if (launch.planOnly) return 'plan'
+  if (launch.readOnly) return dialect.readOnlyMode ?? 'readOnly'
+  const wanted = offered.find((mode) => mode === launch.preferred?.permissionMode)
+  return wanted && (wanted !== 'bypass' || launch.allowBypass) ? wanted : offered[0] ?? 'ask'
 }

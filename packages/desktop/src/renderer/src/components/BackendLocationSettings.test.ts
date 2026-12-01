@@ -60,7 +60,7 @@ describe('backend location settings', () => {
 
   it('says where it runs now and what WSL does not have yet', () => {
     const html = settings(LOCAL)
-    expect(html).toContain('现在运行在')
+    expect(html).toMatch(/当前运行在.*>本机<\/span>.*切换位置/)
     expect(html).toContain('后端在 WSL 里时暂时没有：手机在局域网里直连，以及保持电脑唤醒。')
     expect(html).not.toContain('role="alert"')
     expect(settings({ ...LOCAL, chosen: { kind: 'wsl', distro: 'Ubuntu' }, running: 'wsl' })).toContain('>WSL 里的 Ubuntu</span>')
@@ -138,7 +138,7 @@ describe('backend location on a server', () => {
     expect(backendLocationOptions(MAC).map((option) => [option.value, option.label])).toEqual([['local', '本机'], ['ssh', '远程服务器（SSH）…']])
     expect(backendLocationOptions({ ...MAC, chosen: { kind: 'ssh', host: 'dev@box' }, running: 'ssh' }).at(-1)?.label).toBe('服务器 dev@box')
     const html = settings(MAC)
-    expect(html).toContain('ssh 能不输密码登录')
+    expect(html).toContain('SSH 免密码登录')
     expect(html).not.toContain('WSL 发行版')
   })
 

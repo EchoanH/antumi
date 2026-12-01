@@ -100,6 +100,8 @@ export type RpcConnection = RpcClient & {
   features: readonly string[]
   // Core's home folder, where core said (see system.hello).
   home?: { path: string; windows: boolean }
+  // Where worktrees go unless the user picked a folder (see system.hello).
+  worktreesDefault?: string
 }
 
 // client: what the connection is to be held to from its first call on (see system.hello).
@@ -128,7 +130,7 @@ export function connectRpc(url: string, client?: RpcParams<'system.hello'>['clie
             `protocol mismatch: client ${PROTOCOL_VERSION}, core ${hello.protocolVersion}`
           )
         }
-        resolve({ ...rpc, close: () => socket.close(), closed, features: hello.features ?? [], ...(hello.home ? { home: hello.home } : {}) })
+        resolve({ ...rpc, close: () => socket.close(), closed, features: hello.features ?? [], ...(hello.home ? { home: hello.home } : {}), ...(hello.worktreesDefault ? { worktreesDefault: hello.worktreesDefault } : {}) })
       } catch (error) {
         socket.close()
         reject(error instanceof Error ? error : new Error(String(error)))

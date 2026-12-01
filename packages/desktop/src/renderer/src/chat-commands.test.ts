@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SavedChatCommand } from '@antumi/protocol'
-import { agentEntries, commandQuery, expandPrompt, antumiEntries, matchCommands, pinnedCommands, typedAntumiCommand } from './chat-commands'
+import { agentEntries, commandQuery, commandSelection, expandPrompt, antumiEntries, isAgentCommand, matchCommands, pinnedCommands, typedAntumiCommand } from './chat-commands'
 
 const saved = (name: string, prompt: string, projectPath: string | null = null): SavedChatCommand => ({
   id: `00000000-0000-4000-8000-${name.padStart(12, '0').slice(-12)}`,
@@ -29,6 +29,34 @@ describe('agentEntries', () => {
       { name: 'compact', description: '', argumentHint: null },
       { name: 'demo', description: '', argumentHint: null, kind: 'skill' }
     ]).map((entry) => entry.source === 'agent' && entry.kind)).toEqual(['command', 'skill'])
+  })
+
+  it('uses built-in argument rules with older cores and respects a rule sent by the stage', () => {
+    const review = { name: 'review', description: '', argumentHint: '[branch]' }
+    const builtIn = [{ ...review, argumentMode: 'single' }] as const
+    expect(isAgentCommand('/review feature/branch', agentEntries([review], builtIn))).toBe(true)
+    expect(isAgentCommand('/review inspect the source', agentEntries([review], builtIn))).toBe(false)
+    expect(isAgentCommand('/review inspect the source', agentEntries([{ ...review, argumentMode: 'any' }], builtIn))).toBe(true)
+  })
+})
+
+describe('command selection before the first message', () => {
+  it('leaves a skill in the input for the task, on Enter as well as Tab', () => {
+    const skill = agentEntries([{ name: 'review', description: 'Review code', argumentHint: null, kind: 'skill' }])[0]!
+    expect(commandSelection(skill, false)).toEqual({ text: '/review ', send: false })
+    expect(commandSelection(skill, true)).toEqual({ text: '/review ', send: false })
+  })
+
+  it('completes a draft command even when its agent does not distinguish skills', () => {
+    const command = agentEntries([{ name: 'review-pr', description: '', argumentHint: null }])[0]!
+    expect(commandSelection(command, true)).toEqual({ text: '/review-pr ', send: false })
+    expect(commandSelection(command, false)).toEqual({ text: '/review-pr', send: true })
+  })
+
+  it('still expands the user’s own commands and leaves their arguments to fill in', () => {
+    const entries = antumiEntries([saved('explain', 'Explain this project'), saved('fix', 'Fix $ARGUMENTS')], [])
+    expect(commandSelection(entries[0]!, false)).toEqual({ text: 'Explain this project', send: false })
+    expect(commandSelection(entries[1]!, false)).toEqual({ text: '/fix ', send: false })
   })
 })
 

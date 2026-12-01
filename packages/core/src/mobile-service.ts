@@ -1,14 +1,16 @@
 import { execFile, fork, type ChildProcess } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
-import { hostname, networkInterfaces } from 'node:os'
+import { homedir, hostname, networkInterfaces } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   MOBILE_PROTOCOL_VERSION,
   base64Url,
+  encodeChatLink,
   conversationAlert,
   conversationWaiting,
+  waitingCount,
   encodePairingCode,
   type Conversation,
   type ConversationAlert,
@@ -16,7 +18,14 @@ import {
   type MobileGatewayState,
   type MobilePairing,
   type MobilePlatform,
+  type MobilePushPayload,
+  type MobilePushSubscription,
   type MobileRelaySetup,
+  type MobileWebPushSubscription,
+  type MobileFailurePush,
+  type WorkFailureNotice,
+  type TaskReviewNotice,
+  type MobileTaskReviewPush,
   type MobileStatus
 } from '@antumi/protocol'
 import { generateKeyPair, keyPairFromPrivate, mobileDeviceId, type NoiseKeyPair } from '@antumi/protocol/mobile'
@@ -27,6 +36,10 @@ import { MobileBridgeSettings } from './mobile-bridge'
 import { MobileRelay, type RelayDeps } from './mobile-relay'
 import type { MobileSettings, MobileStore } from './mobile-store'
 import { Rejection } from './rejection'
+import { encryptWebPush, generateVapidKey, vapidAuthorization, vapidKeyFromJwk, type VapidKey } from './web-push'
+import { harmonyNotifyId, type HarmonyNotice, type HarmonyPushSender } from './harmony-push'
+import { redact, withoutMachinePaths } from './channel-output'
+import { noticeExcerpt } from './notice-excerpt'
 import type { Connection } from './rpc-server'
 
 // The phone link's control side (docs/MOBILE.md): settings, the computer's key, pairing, paired
@@ -84,7 +97,14 @@ export type MobileServiceOptions = {
   computerName?: string
   // Interfaces' private addresses, and Tailscale's name for this computer if it has one.
   addresses?: () => Promise<string[]>
-  post?: (url: string, body: string) => Promise<void>
+  // click: what tapping the push opens on the phone, when phone access has a key.
+  post?: (url: string, body: string, click: string | null) => Promise<void>
+  // An encrypted push to a phone's own endpoint; the push service's HTTP status.
+  webPush?: (endpoint: string, headers: Record<string, string>, body: Uint8Array) => Promise<number>
+  // Pushes to HarmonyOS phones through Huawei, when the user gave core a service account for it.
+  harmonyPush?: HarmonyPushSender | null
+  // What the agent said last in a turn that ended, for the HarmonyOS notice; empty when nothing.
+  turnReply?: (conversationId: string, turn: { stageId: string; id: string }) => string
   relay?: Partial<RelayDeps>
 }
 
@@ -97,12 +117,14 @@ export class MobileService {
   private attempts = 0
   private restartTimer: NodeJS.Timeout | null = null
   private key: NoiseKeyPair | null = null
+  private vapid: VapidKey | null = null
   private pairing: OpenPairing | null = null
   private coreUrl: string | null = null
   private known: string[] = []
   private readonly now: () => number
   private readonly seen = new Map<string, Conversation>()
   private readonly pushed = new Map<string, number>()
+  private readonly pushedNotices = new Set<string>()
   private readonly relay: MobileRelay
   private readonly bridge: MobileBridgeSettings
 
@@ -141,7 +163,7 @@ export class MobileService {
       error: this.error,
       addresses: this.hosts(),
       pairing,
-      devices: this.store.devices().map(({ publicKey: _key, ...device }) => ({ ...device, online: online.has(device.id) })),
+      devices: this.store.devices().map(({ publicKey: _key, ...device }) => ({ ...device, online: online.has(device.id), push: device.id in this.settings.subscriptions })),
       pushUrl: this.settings.pushUrl,
       extraHosts: this.settings.extraHosts,
       relay: this.relay.status(),
@@ -274,12 +296,39 @@ export class MobileService {
 
   revoke(deviceId: string): MobileStatus {
     if (!this.store.remove(deviceId)) throw new Rejection('mobile-device-unknown', `no device ${deviceId}`)
+    this.dropSubscription(deviceId)
     this.link?.send({ type: 'revoke', deviceId })
     this.sendDevices()
     for (const connection of this.options.connections()) {
       if (connection.mobile?.deviceId === deviceId) connection.close?.()
     }
     return this.notify()
+  }
+
+  // Whether a HarmonyOS phone may hand in its Push Kit token (the mobile-push-harmony feature).
+  pushesToHarmony(): boolean {
+    return Boolean(this.options.harmonyPush)
+  }
+
+  // A phone's own pushes: the key its endpoint is registered with, then the endpoint itself.
+  async pushKey(connection: Connection): Promise<{ key: string }> {
+    if (!connection.mobile) throw new Rejection('mobile-only', 'only a phone registers for pushes')
+    return { key: (await this.loadVapid()).publicKey }
+  }
+
+  setPush(connection: Connection, subscription: MobilePushSubscription | null): void {
+    const deviceId = connection.mobile?.deviceId
+    if (!deviceId) throw new Rejection('mobile-only', 'only a phone registers for pushes')
+    if (subscription && 'harmony' in subscription && !this.options.harmonyPush) throw new Rejection('mobile-push-unsupported', 'this computer has no Huawei push account')
+    if (subscription) this.save({ ...this.settings, subscriptions: { ...this.settings.subscriptions, [deviceId]: subscription } })
+    else this.dropSubscription(deviceId)
+    this.notify()
+  }
+
+  private dropSubscription(deviceId: string): void {
+    if (!(deviceId in this.settings.subscriptions)) return
+    const { [deviceId]: _gone, ...rest } = this.settings.subscriptions
+    this.save({ ...this.settings, subscriptions: rest })
   }
 
   // system.hello from the gateway, for one phone: from here on core holds the connection to what
@@ -306,8 +355,9 @@ export class MobileService {
   }
 
   seed(conversations: readonly Conversation[]): void {
+    // All of them first: a HarmonyOS push counts every conversation waiting for the app's icon.
+    for (const conversation of conversations) this.seen.set(conversation.id, conversation)
     for (const conversation of conversations) {
-      this.seen.set(conversation.id, conversation)
       if (conversationWaiting(conversation)) this.push(conversation, 'waiting')
     }
   }
@@ -316,18 +366,155 @@ export class MobileService {
     this.seen.delete(id)
   }
 
+  pushWorkFailure(notice: WorkFailureNotice): void {
+    if (!this.key || !this.rememberNotice(notice.id)) return
+    const payload: MobileFailurePush = {
+      v: 2, c: base64Url.encode(this.key.publicKey), id: notice.conversationId, eventId: notice.id,
+      kind: notice.kind, reason: notice.reason
+    }
+    for (const [deviceId, subscription] of Object.entries(this.settings.subscriptions)) {
+      if (!('endpoint' in subscription) || subscription.failurePayloadVersion !== payload.v || !this.store.device(deviceId)) continue
+      void this.webPush(deviceId, subscription, payload)
+    }
+  }
+
+  pushTaskReview(notice: TaskReviewNotice): void {
+    if (!this.key || !this.rememberNotice(notice.id)) return
+    const c = base64Url.encode(this.key.publicKey)
+    for (const [deviceId, subscription] of Object.entries(this.settings.subscriptions)) {
+      if (!('endpoint' in subscription) || subscription.taskReviewPairedAt === undefined || !this.store.device(deviceId)) continue
+      void this.webPush(deviceId, subscription, { v: 3, c, id: notice.taskId, eventId: notice.id, pairedAt: subscription.taskReviewPairedAt })
+    }
+  }
+
+  private rememberNotice(id: string): boolean {
+    if (!this.settings.enabled || this.pushedNotices.has(id)) return false
+    this.pushedNotices.add(id)
+    if (this.pushedNotices.size > 500) this.pushedNotices.delete(this.pushedNotices.values().next().value!)
+    return true
+  }
+
   private push(conversation: Conversation, alert: ConversationAlert): void {
     const url = this.settings.pushUrl
-    if (!url) return
-    const key = `${conversation.id}:${alert}:${conversation.chat?.request?.requestId ?? ''}`
-    const last = this.pushed.get(key)
-    if (last !== undefined && this.now() - last < PUSH_GAP_MS) return
-    this.pushed.set(key, this.now())
-    if (this.pushed.size > 500) this.pushed.delete(this.pushed.keys().next().value!)
+    const phones = Object.entries(this.settings.subscriptions)
+    if (!url && !phones.length) return
+    // Each crash transition is a separate process exit, even after a failed turn or recent exit.
+    if (alert !== 'crashed') {
+      const turn = alert === 'finished' || alert === 'finishedAsking' ? conversation.lastTurn : null
+      const key = turn
+        ? `${conversation.id}:turn:${turn.stageId}:${turn.id}`
+        : `${conversation.id}:${alert}:${conversation.chat?.request?.requestId ?? ''}`
+      const last = this.pushed.get(key)
+      if (last !== undefined && (turn || this.now() - last < PUSH_GAP_MS)) return
+      this.pushed.set(key, this.now())
+      if (this.pushed.size > 500) this.pushed.delete(this.pushed.keys().next().value!)
+    }
     // Only that something happened: an ntfy topic may be read by its server, so no titles or text.
+    // The tap target names the conversation by its random ID alone.
+    const click = this.key ? encodeChatLink({ computer: base64Url.encode(this.key.publicKey), conversation: conversation.id }) : null
     const body = alert === 'waiting' ? '有会话在等你确认或回答' : alert === 'crashed' ? '有会话的 Agent 意外退出了' : alert === 'finishedAsking' ? '有会话本轮结束，并留了一个问题' : '有会话本轮结束了'
-    const post = this.options.post ?? defaultPost
-    void post(url, body).catch((error: unknown) => console.error('[antumi-core] phone push failed:', error instanceof Error ? error.message : error))
+    if (url) {
+      const post = this.options.post ?? defaultPost
+      void post(url, body, click).catch((error: unknown) => console.error('[antumi-core] phone push failed:', error instanceof Error ? error.message : error))
+    }
+    // A phone's own endpoint gets the title as well: only that phone can read it.
+    if (this.key && phones.length) {
+      const payload: MobilePushPayload = { v: 1, c: base64Url.encode(this.key.publicKey), id: conversation.id, alert, title: conversation.title.slice(0, 200) }
+      const harmony: HarmonyNotice | null = this.options.harmonyPush && phones.some(([, subscription]) => 'harmony' in subscription)
+        ? { title: payload.title || 'Antumi', body: this.harmonyBody(conversation, alert), open: click, replaces: harmonyNotifyId(conversation.id), badge: waitingCount(this.seen.values()) }
+        : null
+      for (const [deviceId, subscription] of phones) {
+        if (!('harmony' in subscription)) void this.webPush(deviceId, subscription, payload)
+        else if (harmony) void this.harmonyPush(deviceId, subscription.harmony, harmony)
+      }
+    }
+  }
+
+  // Huawei shows the notice itself, so it carries the words, in Chinese: what the agent said last,
+  // or the question it asks, as a chat app's notice would. An approval's command stays on the
+  // computer. Huawei's servers see the title and this text, as with any app's push through it.
+  private harmonyBody(conversation: Conversation, alert: ConversationAlert): string {
+    const request = conversation.chat?.request
+    const question = () => (request?.kind === 'question' ? this.quoted(conversation, request.title) : '')
+    switch (alert) {
+      case 'crashed':
+        return 'Agent 意外退出了'
+      case 'waiting': {
+        const asked = question()
+        return asked ? `等你回答：${asked}` : '在等你确认或回答'
+      }
+      case 'finishedAsking': {
+        const asked = question()
+        return asked ? `留了一个问题：${asked}` : '本轮结束，留了一个问题'
+      }
+      case 'finished': {
+        const turn = conversation.lastTurn
+        const reply = turn ? this.options.turnReply?.(conversation.id, turn) : ''
+        return (reply && this.quoted(conversation, reply)) || '本轮结束了'
+      }
+    }
+  }
+
+  // Without anything that looks like a secret, or where things are on this computer.
+  private quoted(conversation: Conversation, text: string): string {
+    const roots = conversation.projectPaths.map((root) => ({ root, name: path.basename(root) }))
+    return noticeExcerpt(redact(withoutMachinePaths(text, homedir(), roots)).text)
+  }
+
+  private async harmonyPush(deviceId: string, token: string, notice: HarmonyNotice): Promise<void> {
+    const send = this.options.harmonyPush
+    if (!send) return
+    try {
+      const result = await send(token, notice)
+      if (result === 'gone') {
+        const current = this.settings.subscriptions[deviceId]
+        if (current && 'harmony' in current && current.harmony === token) {
+          this.dropSubscription(deviceId)
+          this.notify()
+        }
+      }
+    } catch (error) {
+      console.error('[antumi-core] phone push failed:', error instanceof Error ? error.message : error)
+    }
+  }
+
+  private async webPush(deviceId: string, subscription: MobileWebPushSubscription, payload: MobilePushPayload | MobileFailurePush | MobileTaskReviewPush): Promise<void> {
+    try {
+      const vapid = await this.loadVapid()
+      const body = encryptWebPush(new TextEncoder().encode(JSON.stringify(payload)), subscription.p256dh, subscription.auth)
+      const headers = { 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream', TTL: '86400', Urgency: 'high', Authorization: vapidAuthorization(subscription.endpoint, vapid, this.now()) }
+      const status = await (this.options.webPush ?? defaultWebPush)(subscription.endpoint, headers, body)
+      // Gone for good: the phone unregistered, or its distributor dropped the endpoint.
+      if (status === 404 || status === 410) {
+        const current = this.settings.subscriptions[deviceId]
+        if (current && 'endpoint' in current && current.endpoint === subscription.endpoint) {
+          this.dropSubscription(deviceId)
+          this.notify()
+        }
+      } else if (status >= 400) {
+        console.error(`[antumi-core] phone push failed: HTTP ${status}`)
+      }
+    } catch (error) {
+      console.error('[antumi-core] phone push failed:', error instanceof Error ? error.message : error)
+    }
+  }
+
+  private async loadVapid(): Promise<VapidKey> {
+    if (this.vapid) return this.vapid
+    await mkdir(this.options.dir, { recursive: true, mode: 0o700 })
+    const file = path.join(this.options.dir, 'vapid.json')
+    try {
+      const key = vapidKeyFromJwk(JSON.parse(await readFile(file, 'utf8')))
+      if (key) return (this.vapid = key)
+    } catch {
+      // None yet: made below. Phones registered with a lost key register again when they connect.
+    }
+    const jwk = generateVapidKey()
+    await writeFile(file, JSON.stringify(jwk), { mode: 0o600 })
+    await chmod(file, 0o600)
+    this.vapid = vapidKeyFromJwk(jwk)
+    if (!this.vapid) throw new Error('could not make a VAPID key')
+    return this.vapid
   }
 
   private save(settings: MobileSettings): void {
@@ -477,9 +664,16 @@ export class MobileService {
   }
 }
 
-async function defaultPost(url: string, body: string): Promise<void> {
-  const response = await fetch(url, { method: 'POST', body, headers: { Title: 'Antumi', Tags: 'antumi' }, signal: AbortSignal.timeout(10_000) })
+async function defaultPost(url: string, body: string, click: string | null): Promise<void> {
+  // ntfy opens Click on a tap; services without it ignore the header.
+  const headers: Record<string, string> = { Title: 'Antumi', Tags: 'antumi', ...(click ? { Click: click } : {}) }
+  const response = await fetch(url, { method: 'POST', body, headers, signal: AbortSignal.timeout(10_000) })
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
+}
+
+async function defaultWebPush(endpoint: string, headers: Record<string, string>, body: Uint8Array): Promise<number> {
+  const response = await fetch(endpoint, { method: 'POST', headers, body, signal: AbortSignal.timeout(10_000) })
+  return response.status
 }
 
 // This machine's private IPv4 addresses, Wi-Fi and Ethernet before the rest, then Tailscale's DNS

@@ -13,6 +13,8 @@ import { startPipe } from './pipe-session'
 import { startPty } from './pty-session'
 import type { AwakeBackendStatus } from './awake-service'
 import { SessionPorts } from './session-ports'
+import { readProcessTable, type ProcessIdentity } from './listening-processes'
+import { runsUnder } from './process-lineage'
 
 // Enough for a reattaching UI to repaint recent output; not a full history.
 const PTY_SCROLLBACK_CHARS = 512 * 1024
@@ -49,7 +51,7 @@ type Session = {
 }
 
 export type DaemonHandlers = {
-  [M in DaemonMethod]: (params: DaemonParsedParams<M>) => M extends 'portsList' | 'portsStop' ? Promise<DaemonResult<M>> : DaemonResult<M>
+  [M in DaemonMethod]: (params: DaemonParsedParams<M>) => M extends 'portsList' | 'portsStop' | 'processUnder' ? Promise<DaemonResult<M>> : DaemonResult<M>
 }
 
 const NOT_STARTED: HostedProcess = { write() {}, resize() {}, kill() {} }
@@ -68,7 +70,7 @@ const NO_AWAKE: AwakeController = {
 type Lifecycle = { version: string; leave(): void }
 const NO_LIFECYCLE: Lifecycle = { version: '0.0.0', leave() {} }
 
-export function createSessionHost(emit: (event: DaemonEvent) => void, awake: AwakeController = NO_AWAKE, lifecycle: Lifecycle = NO_LIFECYCLE): {
+export function createSessionHost(emit: (event: DaemonEvent) => void, awake: AwakeController = NO_AWAKE, lifecycle: Lifecycle = NO_LIFECYCLE, processes: () => Promise<ProcessIdentity[]> = readProcessTable): {
   handlers: DaemonHandlers
   killAll(): void
 } {
@@ -151,6 +153,11 @@ export function createSessionHost(emit: (event: DaemonEvent) => void, awake: Awa
       await ports.stop(ref)
       return { ok: true }
     },
+    async processUnder({ pid, owner }) {
+      const roots = [...sessions.values()].flatMap((session) => session.io === 'pipe' && session.exitCode === null && session.owner === owner && session.process.pid !== undefined ? [session.process.pid] : [])
+      if (roots.length === 0) return { under: false }
+      return { under: roots.includes(pid) || runsUnder(pid, roots, await processes()) }
+    },
     spawnCliUpgrade({ agent, upgradeId, cols, rows, ...launch }) {
       if (retiring) throw new Error('daemon-retiring')
       if ([...sessions.values()].some((session) => session.exitCode === null && session.upgradeId)) throw new Error('agent-cli-maintenance-running')
@@ -219,7 +226,8 @@ export function createSessionHost(emit: (event: DaemonEvent) => void, awake: Awa
     },
     info() {
       // clean-pipe: spawnPipeClean, which an agent answering on a chat platform is started with.
-      return { version: lifecycle.version, pid: process.pid, features: ['agent-cli-maintenance', 'clean-pipe'] }
+      // unset-env: removes Launch.unsetEnv keys before spawning an agent or login terminal.
+      return { version: lifecycle.version, pid: process.pid, features: ['agent-cli-maintenance', 'clean-pipe', 'unset-env'] }
     },
     retire() {
       if (retiring) return { retired: true, live: 0, blockers: [] }

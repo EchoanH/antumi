@@ -6,9 +6,10 @@
 //   [ANTUMI_SSH_SMOKE_CONFIG=<ssh config file>] pnpm vitest run packages/desktop/src/main/ssh/ssh-smoke.test.ts
 //
 // The config file stands in for ~/.ssh/config, to reach a throwaway server (docs/REMOTE.md 验证).
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { coreUrl, PROTOCOL_VERSION, type CoreEndpoint } from '@antumi/protocol'
 import { bundledLinuxBackend, type LinuxArch } from '../linux-backend/bundled-archive'
 import { fetchNodeInto } from '../linux-backend/managed-node'
@@ -20,15 +21,14 @@ const destination = process.env.ANTUMI_SSH_SMOKE ?? ''
 const folder = process.env.ANTUMI_SSH_SMOKE_BACKEND ?? ''
 const config = process.env.ANTUMI_SSH_SMOKE_CONFIG
 
-// Short, as a socket path must be: /tmp rather than the system's long temporary folder.
-const controlDir = mkdtempSync('/tmp/antumi-ssh-')
-const real = nodeSshHost(controlDir)
-const host: SshHost = config ? { ...real, spawn: (file, args, options) => real.spawn(file, ['-F', config, ...args], options) } : real
-const version = folder ? String(JSON.parse(readFileSync(join(folder, `backend-linux-${process.arch === 'x64' ? 'x64' : 'arm64'}.json`), 'utf8')).version) : ''
+// Unix control sockets need short paths; Windows' OpenSSH does not share connections.
+const temporaryRoot = process.platform === 'win32' ? tmpdir() : '/tmp'
+let controlDir = ''
+let nodeCache = ''
+let host: SshHost
+let version = ''
 const archive = (arch: LinuxArch) => bundledLinuxBackend(folder, arch, '')
-// Node fetched here for a server that cannot download it, kept apart from the app's own cache.
-const fetchNode = fetchNodeInto(mkdtempSync('/tmp/antumi-node-'))
-const options = { destination, version, archive, host, fetchNode }
+let options: Parameters<typeof ensureSshBackend>[0]
 
 function rpc(endpoint: Pick<CoreEndpoint, 'port' | 'token'>, method: string, params: unknown): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -58,8 +58,22 @@ describe.skipIf(!destination || !folder)('a backend on a real SSH host', () => {
   let place: SshBackendPlace | null = null
   let pid = 0
 
+  beforeAll(() => {
+    controlDir = mkdtempSync(join(temporaryRoot, 'antumi-ssh-'))
+    const real = nodeSshHost(controlDir)
+    host = config ? { ...real, spawn: (file, args, options) => real.spawn(file, ['-F', config, ...args], options) } : real
+    version = String(JSON.parse(readFileSync(join(folder, `backend-linux-${process.arch === 'x64' ? 'x64' : 'arm64'}.json`), 'utf8')).version)
+    nodeCache = mkdtempSync(join(temporaryRoot, 'antumi-node-'))
+    options = { destination, version, archive, host, fetchNode: fetchNodeInto(nodeCache) }
+  })
+
   afterAll(async () => {
-    await dropSharedConnection()
+    if (controlDir) await dropSharedConnection()
+    for (const dir of [controlDir, nodeCache]) {
+      if (!dir) continue
+      if (!dir.startsWith(join(temporaryRoot, 'antumi-'))) throw new Error('unexpected SSH test directory')
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('installs and starts the backend, which answers', async () => {

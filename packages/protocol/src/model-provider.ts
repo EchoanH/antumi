@@ -21,19 +21,16 @@ export type ModelProviderPresetId = z.infer<typeof ModelProviderPresetId>
 export const ModelProviderPreset = z.union([ModelProviderPresetId, z.literal('custom')])
 export type ModelProviderPreset = z.infer<typeof ModelProviderPreset>
 
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
-
-// Why an address can't be a provider's: https anywhere, plain http only to this machine (a local
-// gateway); no credentials, query or fragment, which would ride along in the config an agent is
-// started with and on its command line.
-export function providerUrlProblem(text: string): 'invalid' | 'insecure' | 'credentials' | 'query' | null {
+// HTTP supports gateways on other machines too. No credentials, query or fragment, which would
+// ride along in the config an agent is started with and on its command line.
+export function providerUrlProblem(text: string): 'invalid' | 'credentials' | 'query' | null {
   let url: URL
   try {
     url = new URL(text)
   } catch {
     return 'invalid'
   }
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOCAL_HOSTS.has(url.hostname))) return url.protocol === 'http:' ? 'insecure' : 'invalid'
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return 'invalid'
   if (url.username || url.password) return 'credentials'
   if (url.search || url.hash) return 'query'
   return null

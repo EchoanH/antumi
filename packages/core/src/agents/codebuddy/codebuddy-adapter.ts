@@ -22,7 +22,8 @@ export const codebuddy: AgentAdapter = {
   permissionModes: Object.keys(codebuddyDialect.modes),
   fallbackMode: 'ask',
   // It offers no fork over ACP.
-  session: { preassignedId: false, folderBound: true, nativeFork: 'none' },
+  // Its files come back only from its desktop sandbox's backups, which the CLI does not keep.
+  session: { preassignedId: false, folderBound: true, nativeFork: 'none', rewind: { messages: 'any', files: false } },
   startTimeoutMs: 60_000,
   // Auto and Bypass approve MCP calls themselves; Antumi keeps its terminal approval policy.
   mcpApproval: 'antumi',

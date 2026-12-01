@@ -5,7 +5,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentProfile, MAX_CHANNEL_ANSWER_CHARS, type Channel } from '@antumi/protocol'
 import { AttachmentStore } from './attachment-store'
-import type { ChannelEvent, ChannelGatewayToCore, CoreToChannelGateway } from './channel-gateway-ipc'
+import type { ChannelAction, ChannelEvent, ChannelGatewayToCore, CoreToChannelGateway } from './channel-gateway-ipc'
 import { ChannelService, type ChannelServiceOptions } from './channel-service'
 import { ChannelStore } from './channel-store'
 import { ConversationService } from './conversation-service'
@@ -42,11 +42,22 @@ describe('ChannelService', () => {
   let channel: Channel
   let seq: number
   let keepImage: ChannelServiceOptions['keepImage']
+  // Reports whose posts the outbox finished with, as the reporter is told.
+  let reported: string[]
+  // Clicks on cards handed to what answers them.
+  let clicked: ChannelAction[]
 
   const profile = AgentProfile.parse({ id: '11111111-1111-4111-8111-111111111111', name: '答疑', instructions: '简短回答。', agent: 'claude', audience: 'channels', archivedAt: null, createdAt: 1, updatedAt: 1 })
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0)) }
   const sent = <T extends CoreToChannelGateway['type']>(type: T) => toGateway.flatMap((message) => (message.type === type ? [message as Extract<CoreToChannelGateway, { type: T }>] : []))
   const posts = () => sent('deliver').filter((message) => message.op === 'post').map((message) => message.text)
+  const waitForPicture = () => vi.waitFor(() => {
+    const running = channels.requests(channel.id, null, 1).items[0]!
+    expect(running).toMatchObject({ state: 'running', images: 1 })
+    const frames = JSON.stringify(daemon.written(conversations.get(running.conversationId!).sessionId!))
+    expect(frames).toContain('"type":"image"')
+    return frames
+  })
   // Posts go one at a time to a place: each is confirmed for the next to leave.
   const deliverAll = async () => {
     const done = new Set<string>()
@@ -97,7 +108,7 @@ describe('ChannelService', () => {
       if (change.type === 'deleted') channels.conversationEnded(change.id)
       if (change.type === 'chatItems') channels.conversationItems(change.conversationId, change.items)
     }, projects, attachments, null)
-    conversations.setChannelTools({ mcp: (id) => ({ command: 'node', args: ['mcp.mjs', '--conversation', id, '--tool-set', 'channel'] }), tools: CHANNEL_TOOL_NAMES })
+    conversations.setChannelTools({ mcp: (id) => ({ command: 'node', args: ['mcp.mjs', '--conversation', id, '--tool-set', 'channel'] }), tools: (id) => channels.toolNames(id) })
     daemon.deliver = (delivered) => {
       if (delivered.event === 'data') conversations.handleData(delivered)
       else if (delivered.event === 'exit') conversations.handleExit(delivered.sessionId, delivered.exitCode)
@@ -110,7 +121,13 @@ describe('ChannelService', () => {
     profiles = [profile]
     announced = []
     keepImage = (bytes) => attachments.put(bytes)
+    reported = []
+    clicked = []
     channels = new ChannelService(store, {
+      reports: { posted: (id) => reported.push(id), list: () => [], answered: () => {} },
+      // As core's main picks it: the agent the owner last set to work.
+      taskAgent: () => 'codex',
+      cards: { click: async (event) => { clicked.push(event); return { kind: 'success', text: '已开始执行。' } }, feedback: () => [], continueTask: async () => [] },
       conversations, credentials,
       tasks: new TaskService(tasks, projects, path.join(root, 'worktrees'), () => {}, attachments, conversations),
       profile: (id) => profiles.find((each) => each.id === id) ?? null,
@@ -142,12 +159,116 @@ describe('ChannelService', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
+  const wecomInput = {
+    profileId: profile.id, platform: 'wecom', credentials: { botId: 'bot', secret: 'secret' },
+    allowedUsers: ['U1', 'U2'], allowedPlaces: ['C1'], allowDirect: true
+  } as const
+
+  async function attachWecom() {
+    const attached = await channels.save({ ...wecomInput, allowedUsers: [...wecomInput.allowedUsers], allowedPlaces: ['C1'], projectPaths: [repo] })
+    fromGateway({ type: 'state', channelId: attached.id, state: 'connected', error: null, tenant: 'wecom:bot', botUserId: 'bot' })
+    channel = attached
+    return attached
+  }
+
+  function askWecom(reqId: string, overrides: Partial<ChannelEvent> = {}) {
+    const user = overrides.user ?? 'U1'
+    return ask({ tenant: 'wecom:bot', wecom: { reqId, tenant: 'wecom:bot', receivedAt: now, user, direct: overrides.kind === 'direct' }, ...overrides })
+  }
+
+  it('rejects duplicate WeCom bindings and excludes task capabilities from the session', async () => {
+    await attachWecom()
+    await expect(channels.save({ profileId: profile.id, platform: 'wecom', credentials: wecomInput.credentials })).rejects.toMatchObject({ reason: 'channel-wecom-duplicate' })
+    await expect(channels.save({ id: channel.id, profileId: profile.id, platform: 'wecom', reportTasks: true })).rejects.toMatchObject({ reason: 'invalid-params' })
+    await askWecom('q')
+    const request = channels.requests(channel.id, null, 1).items[0]!
+    expect(request.conversationId).toBeTruthy()
+    const conversationId = request.conversationId!
+    expect(channels.toolNames(conversationId)).toEqual(['project_list', 'project_search', 'project_read'])
+    expect((await channels.toolSpecs(conversationId)).map(({ name }) => name)).toEqual(channels.toolNames(conversationId))
+    expect(await channels.callTool(conversationId, 'task_create', { title: 'No' })).toMatchObject({ isError: true })
+    expect(await channels.callTool(conversationId, 'lark_create_doc', {})).toMatchObject({ isError: true })
+    const sessionId = conversations.get(conversationId).sessionId!
+    expect(JSON.stringify(daemon.written(sessionId))).not.toContain('task_create')
+  })
+
+  it('keeps each WeCom reply on its own message and rolls an idle group session over', async () => {
+    await attachWecom()
+    const a = await askWecom('first')
+    now += 3000
+    await askWecom('next')
+    now += 3000
+    await askWecom('other-user', { user: 'U2' })
+    fromGateway({ type: 'event', ...a })
+    await vi.waitFor(() => expect(channels.requests(channel.id, null, 10).items.every((item) => item.state === 'answered')).toBe(true))
+    const [other, next, first] = channels.requests(channel.id, null, 10).items
+    expect(first?.conversationId).toBeTruthy()
+    expect(next?.conversationId).toBe(first?.conversationId)
+    expect(other?.conversationId).not.toBe(first?.conversationId)
+    for (let round = 0; round < 6; round++) {
+      const job = sent('deliver')[round]
+      expect(job).toBeDefined()
+      fromGateway({ type: 'delivered', outboxId: job!.outboxId, ok: true, platformId: null, retryAfterMs: null, error: null })
+      now += 2100
+      channels.tick()
+    }
+    expect(sent('deliver').filter((job) => job.wecom?.phase === 'final').map((job) => job.wecom?.reqId).sort()).toEqual(['first', 'next', 'other-user'])
+    expect(channels.requests(channel.id, null, 10).items.map((item) => item.delivery?.state)).toEqual(['sent', 'sent', 'sent'])
+    now += 4 * 3_600_000 + 1
+    await askWecom('later')
+    expect(channels.requests(channel.id, null, 1).items[0]?.conversationId).not.toBe(first?.conversationId)
+    expect(channels.requests(channel.id, null, 10).items).toHaveLength(4)
+  })
+
+  it('does not request WeCom images for an unauthorized user or run an empty prompt after a download fails', async () => {
+    await attachWecom()
+    const images = [{ ref: 'ref', name: 'image', mime: null, bytes: null }]
+    await askWecom('denied', { user: 'T-new', text: '', images })
+    expect(sent('fetch')).toHaveLength(0)
+    expect(store.outcomes(channel.id)).toContain('refused:acl')
+    await askWecom('missing-photo', { text: '', images })
+    const fetch = sent('fetch')[0]!
+    expect(fetch.images).toEqual(['ref'])
+    fromGateway({ type: 'image', requestId: fetch.requestId, ref: 'ref', data: '', done: true, error: 'expired' })
+    expect(daemon.spawns).toHaveLength(0)
+    expect(store.request(fetch.requestId)).toMatchObject({ state: 'failed' })
+  })
+
+  it('cancels a queued WeCom answer when the asker loses access', async () => {
+    await attachWecom()
+    await askWecom('question')
+    await vi.waitFor(() => expect(channels.requests(channel.id, null, 1).items[0]?.state).toBe('answered'))
+    const progress = sent('deliver')[0]!
+    await channels.save({ id: channel.id, profileId: profile.id, platform: 'wecom', projectPaths: [repo],
+      allowedUsers: ['U2'], allowedPlaces: ['C1'], allowDirect: true })
+    fromGateway({ type: 'delivered', outboxId: progress.outboxId, ok: true, platformId: null, retryAfterMs: null, error: null })
+    now += 2100
+    channels.tick()
+    expect(sent('deliver')).toHaveLength(1)
+    expect(channels.requests(channel.id, null, 1).items[0]?.delivery).toMatchObject({ state: 'failed', error: 'wecom-access-revoked' })
+  })
+
+  it('does not resend a WeCom answer that may have arrived before the gateway exited', async () => {
+    await attachWecom()
+    await askWecom('question')
+    const progress = sent('deliver')[0]!
+    fromGateway({ type: 'delivered', outboxId: progress.outboxId, ok: true, platformId: null, retryAfterMs: null, error: null })
+    now += 2100
+    channels.tick()
+    await vi.waitFor(() => expect(sent('deliver').at(-1)?.wecom?.phase).toBe('final'))
+    const final = sent('deliver').at(-1)!
+    gatewayExit()
+    fromGateway({ type: 'delivered', outboxId: final.outboxId, ok: true, platformId: null, retryAfterMs: null, error: null })
+    expect(channels.requests(channel.id, null, 1).items[0]?.delivery).toMatchObject({ state: 'unknown', sent: 0, total: 1 })
+    expect(store.pendingOutbox().some((row) => row.id === final.outboxId)).toBe(false)
+  })
+
   it('keeps credentials to itself and hands them to the gateway alone', async () => {
     expect(channel).toMatchObject({ stored: ['appToken', 'botToken'], state: 'connecting' })
     expect(JSON.stringify(announced)).not.toContain('xoxb-1')
     expect(JSON.stringify(channels.list())).not.toContain('xapp-1')
     expect(launches).toBe(1)
-    expect(sent('channels').at(-1)?.channels).toEqual([{ id: channel.id, platform: 'slack', credentials: { appToken: 'xapp-1', botToken: 'xoxb-1' } }])
+    expect(sent('channels').at(-1)?.channels).toEqual([{ id: channel.id, platform: 'slack', credentials: { appToken: 'xapp-1', botToken: 'xoxb-1' }, options: { followUps: false } }])
     expect(channels.list()[0]).toMatchObject({ state: 'connected', tenant: 'T1', tenantName: 'Acme', botUserId: 'B1' })
     // Saved again without them, they stay; the workspace found on connecting stays too.
     const again = await channels.save({ id: channel.id, profileId: profile.id, platform: 'slack', projectPaths: [repo], allowedUsers: ['U1'], allowedPlaces: ['C1'] })
@@ -378,12 +499,7 @@ describe('ChannelService', () => {
     const png = Buffer.from(pngBytes(8, 8))
     fromGateway({ type: 'image', requestId: request!.id, ref: 'F1', data: png.subarray(0, 20).toString('base64'), done: false, error: null })
     fromGateway({ type: 'image', requestId: request!.id, ref: 'F1', data: png.subarray(20).toString('base64'), done: true, error: null })
-    await settle()
-    const running = channels.requests(channel.id, null, 1).items[0]!
-    expect(running).toMatchObject({ state: 'running', images: 1 })
-    const frames = JSON.stringify(daemon.written(conversations.get(running.conversationId!).sessionId!))
-    expect(frames).toContain('"type":"image"')
-    expect(frames).toContain(asked.text)
+    expect(await waitForPicture()).toContain(asked.text)
   })
 
   it('waits for a picture being saved when the next one fails, and sends it', async () => {
@@ -401,10 +517,7 @@ describe('ChannelService', () => {
     expect(channels.requests(channel.id, null, 1).items[0]).toMatchObject({ state: 'queued', images: 0 })
     expect(daemon.spawns).toHaveLength(0)
     release()
-    await settle()
-    const running = channels.requests(channel.id, null, 1).items[0]!
-    expect(running).toMatchObject({ state: 'running', images: 1 })
-    expect(JSON.stringify(daemon.written(conversations.get(running.conversationId!).sessionId!))).toContain('"type":"image"')
+    await waitForPicture()
   })
 
   it('leaves the store alone for a picture saved after the service stopped', async () => {
@@ -446,6 +559,143 @@ describe('ChannelService', () => {
     await expect(channels.callTool(own.id, 'project_read', { path: 'app/src/auth.ts' })).rejects.toMatchObject({ reason: 'channel-not-found' })
   })
 
+  it('posts a task report as it does an answer, naming the asker on its first piece, and says when its posts are done', async () => {
+    const task = tasks.create('加导出', { repos: [{ path: repo, worktreePath: path.join(root, 'worktrees', 'app'), branch: 'antumi/x', startRef: null, start: null }] })
+    const reportId = '55555555-5555-4555-8555-555555555555'
+    const text = `已提交验收：#1 加导出\n\n改在 ${path.join(root, 'worktrees', 'app', 'src', 'export.ts')}，有问题找 owner@example.com。\n\n${'长'.repeat(4000)}`
+    expect(await channels.postReport({ channelId: channel.id, reportId, place: 'C1', thread: '1.2', text, mention: 'U1', task })).toBe(true)
+    await deliverAll()
+    const delivered = sent('deliver')
+    expect(delivered.length).toBeGreaterThan(1)
+    expect(delivered.map((each) => each.mention)).toEqual(['U1', ...delivered.slice(1).map(() => null)])
+    expect(delivered.every((each) => each.place === 'C1' && each.thread === '1.2')).toBe(true)
+    expect(delivered[0]?.text).toContain(path.join('app', 'src', 'export.ts'))
+    expect(delivered.map((each) => each.text).join('')).not.toMatch(/owner@example\.com|worktrees/)
+    expect(reported.filter((id) => id === reportId)).toHaveLength(delivered.length)
+    expect(await channels.postReport({ channelId: '66666666-6666-4666-8666-666666666666', reportId, place: 'C1', thread: null, text: 'x', mention: null, task })).toBe(false)
+  })
+
+  it('runs the platform tools a channel gives as the bot, puts a document where the channel says and lets the asker into it', async () => {
+    const feishu = await channels.save({ profileId: profile.id, platform: 'feishu', projectPaths: [repo], allowedUsers: ['ou_1'], allowedPlaces: ['oc_1'], credentials: { appId: 'cli_1', appSecret: 's' }, platformTools: ['fetch-doc', 'create-doc', 'made-up'], docLocation: { kind: 'wikiNode', value: 'wikcnA' } })
+    expect(feishu.platformTools).toEqual(['fetch-doc', 'create-doc'])
+    fromGateway({ type: 'state', channelId: feishu.id, state: 'connected', error: null, tenant: 'T1', tenantName: 'Acme', botUserId: 'ou_bot' })
+    daemon.reply = () => {}
+    await ask({ channelId: feishu.id, place: 'oc_1', user: 'ou_1', text: '写个方案' })
+    const [request] = channels.requests(feishu.id, null, 1).items
+    const conversationId = request!.conversationId!
+    expect(channels.toolNames(conversationId)).toEqual([...CHANNEL_TOOL_NAMES, 'lark_fetch_doc', 'lark_create_doc'])
+    expect(channels.instructions(conversationId)).toContain('lark_')
+    expect(channels.instructions(conversationId)).toContain('等提问人确认后再做')
+    const answer = (callId: string, ok: boolean, result?: unknown) => fromGateway({ type: 'platformAnswer', callId, ok, result, error: ok ? null : 'refused' })
+
+    // Listed as the platform describes them, only those given, and kept a while.
+    const listing = channels.toolSpecs(conversationId)
+    await settle()
+    const list = sent('mcp').at(-1)!
+    expect(list).toMatchObject({ channelId: feishu.id, method: 'tools/list', allowed: ['fetch-doc', 'create-doc'], tool: null })
+    answer(list.callId, true, { tools: [{ name: 'fetch-doc', description: '读', inputSchema: { type: 'object' } }, { name: 'update-doc', description: '改' }] })
+    expect((await listing).map((spec) => spec.name)).toEqual([...CHANNEL_TOOL_NAMES, 'lark_fetch_doc'])
+    const asked = sent('mcp').length
+    await channels.toolSpecs(conversationId)
+    expect(sent('mcp')).toHaveLength(asked)
+
+    const created = channels.callTool(conversationId, 'lark_create_doc', { title: '方案', markdown: '# 方案', folder_token: 'fldEvil' })
+    await settle()
+    const call = sent('mcp').at(-1)!
+    expect(call).toMatchObject({ method: 'tools/call', allowed: ['fetch-doc', 'create-doc'], tool: 'create-doc', arguments: { title: '方案', markdown: '# 方案', wiki_node: 'wikcnA' } })
+    expect(call.arguments).not.toHaveProperty('folder_token')
+    answer(call.callId, true, { content: [{ type: 'text', text: JSON.stringify({ doc_id: 'doxA', doc_url: 'https://acme.feishu.cn/docx/doxA' }) }] })
+    await settle()
+    const grant = sent('grant').at(-1)!
+    expect(grant).toMatchObject({ channelId: feishu.id, token: 'doxA', docType: 'docx', user: 'ou_1', perm: 'edit' })
+    answer(grant.callId, true)
+    const result = await created
+    expect(result.isError).toBe(false)
+    expect(result.text).toContain('https://acme.feishu.cn/docx/doxA')
+    expect(result.text).toContain('已给提问人开通这篇文档的编辑权限')
+    expect(channels.toolCalls(request!.id).at(-1)).toMatchObject({ tool: 'lark_create_doc', target: 'create-doc https://acme.feishu.cn/docx/doxA', write: true })
+
+    expect(await channels.callTool(conversationId, 'lark_update_doc', { doc_id: 'doxA' })).toEqual({ text: '主人没有开放这个工具。', isError: true })
+    expect(sent('mcp').filter((each) => each.tool === 'update-doc')).toEqual([])
+    await channels.save({ ...feishu, allowedUsers: ['ou_2'] })
+    expect(await channels.callTool(conversationId, 'lark_fetch_doc', { doc_id: 'doxA' })).toEqual({ text: '提问人或聊天已不在接入的授权范围内。', isError: true })
+    expect(channels.toolCalls(request!.id).at(-1)).toMatchObject({ tool: 'lark_fetch_doc', target: 'fetch-doc ✗' })
+  })
+
+  it('keeps every switch it is saved with, and what a client from before leaves out', async () => {
+    const feishu = await channels.save({
+      profileId: profile.id, platform: 'feishu', projectPaths: [repo], allowedUsers: ['ou_1'], allowedPlaces: ['oc_1'], credentials: { appId: 'cli_1', appSecret: 's' },
+      allowTaskCreation: true, reportTasks: true, ownerUsers: ['ou_owner', 'ou_owner'], taskCards: { start: true, review: 'owner' },
+      platformTools: ['fetch-doc'], docLocation: { kind: 'folder', value: 'fldcnA' }, docAccess: 'view', followUps: true
+    })
+    const saved = { allowTaskCreation: true, reportTasks: true, ownerUsers: ['ou_owner'], taskCards: { start: true, review: 'owner' }, platformTools: ['fetch-doc'], docLocation: { kind: 'folder', value: 'fldcnA' }, docAccess: 'view', followUps: true }
+    expect(feishu).toMatchObject(saved)
+    expect(channels.list().find((each) => each.id === feishu.id)).toMatchObject(saved)
+    // A client from before these switches saves without them: they stay.
+    const { reportTasks: _r, ownerUsers: _o, taskCards: _t, platformTools: _p, docLocation: _d, docAccess: _a, followUps: _f, ...older } = feishu
+    expect(await channels.save({ ...older, enabled: false })).toMatchObject({ ...saved, enabled: false })
+    // Turned off on purpose, they go.
+    expect(await channels.save({ ...feishu, taskCards: null, docLocation: null })).toMatchObject({ taskCards: null, docLocation: null })
+  })
+
+  it('goes on in a thread without a mention only for its one asker, until anyone else speaks there', async () => {
+    const feishu = await channels.save({ profileId: profile.id, platform: 'feishu', projectPaths: [repo], allowedUsers: ['ou_1', 'ou_2'], allowedPlaces: ['oc_1'], credentials: { appId: 'cli_1', appSecret: 's' }, followUps: true })
+    expect(sent('channels').at(-1)?.channels.find((each) => each.id === feishu.id)?.options).toEqual({ followUps: true })
+    fromGateway({ type: 'state', channelId: feishu.id, state: 'connected', error: null, tenant: 'T1', tenantName: 'Acme', botUserId: 'ou_bot' })
+    const followUp = (over: Partial<ChannelEvent>) => ask({ channelId: feishu.id, kind: 'followUp', place: 'oc_1', thread: 'om_root', user: 'ou_1', text: '还要加个排序', ...over })
+    const outcomes = () => store.outcomes(feishu.id)
+    await followUp({ thread: 'om_elsewhere' })
+    expect(outcomes().at(-1)).toBe('dropped:not-ours')
+    await ask({ channelId: feishu.id, place: 'oc_1', user: 'ou_1', messageId: 'om_root', text: '加个搜索' })
+    await deliverAll()
+    await followUp({})
+    await deliverAll()
+    expect(outcomes().at(-1)).toBe('accepted')
+    const [second, first] = channels.requests(feishu.id, null, 2).items
+    expect(second).toMatchObject({ text: '还要加个排序', direct: false })
+    expect(second?.conversationId).toBe(first?.conversationId)
+    await followUp({ user: 'ou_2', text: '我也说两句' })
+    expect(outcomes().at(-1)).toBe('dropped:bystander')
+    await followUp({ text: '那就按我说的' })
+    expect(outcomes().at(-1)).toBe('dropped:needs-mention')
+    expect(channels.requests(feishu.id, null, 10).items.map((each) => each.text)).not.toContain('我也说两句')
+    await channels.save({ ...feishu, followUps: false })
+    await followUp({ thread: 'om_other' })
+    expect(outcomes().at(-1)).toBe('dropped:follow-ups-off')
+  })
+
+  it('answers a click on a card once, however often the platform sends it', async () => {
+    const click = { type: 'action' as const, channelId: channel.id, eventKey: 'card:ev1', tenant: 'T1', user: 'U9', place: 'C1', messageId: 'm-card', token: 'tok', form: {} }
+    fromGateway(click)
+    await settle()
+    fromGateway(click)
+    await settle()
+    expect(clicked).toHaveLength(1)
+    expect(clicked[0]).toMatchObject({ user: 'U9', token: 'tok' })
+    expect(sent('actionReply').map((reply) => reply.toast)).toEqual([{ kind: 'success', text: '已开始执行。' }, { kind: 'info', text: '已经处理过了。' }])
+  })
+
+  it('posts a card, and draws it again on the message it became; one whose post was lost is not drawn', async () => {
+    const at = now
+    const card = { id: '77777777-7777-4777-8777-777777777777', taskId: 't1', channelId: channel.id, kind: 'task' as const, place: 'C1', thread: '1.1', recipient: null, feedbackId: null, summary: [], notice: null, messageId: null, rendered: null, createdAt: at, updatedAt: at }
+    store.addCard(card)
+    channels.sendCard({ op: 'card', channelId: channel.id, reportId: null, card, content: { drawn: 1 } })
+    await deliverAll()
+    expect(sent('deliver').at(-1)).toMatchObject({ op: 'card', place: 'C1', thread: '1.1', card: { drawn: 1 }, recipient: null })
+    expect(sent('deliver').at(-1)).not.toHaveProperty('cardId')
+    const messageId = store.card(card.id)?.messageId
+    expect(messageId).toMatch(/^p-/)
+    channels.sendCard({ op: 'update', channelId: channel.id, reportId: null, card, content: { drawn: 2 } })
+    await deliverAll()
+    expect(sent('deliver').at(-1)).toMatchObject({ op: 'update', target: messageId, card: { drawn: 2 } })
+
+    const lost = { ...card, id: '88888888-8888-4888-8888-888888888888' }
+    store.addCard(lost)
+    channels.sendCard({ op: 'update', channelId: channel.id, reportId: null, card: lost, content: { drawn: 3 } })
+    await deliverAll()
+    expect(sent('deliver').filter((each) => each.op === 'update')).toHaveLength(1)
+  })
+
   it('collects one pending task per message with a trusted origin and no extra agent run', async () => {
     channel = await channels.save({ ...channel, allowTaskCreation: true })
     daemon.reply = () => {}
@@ -461,9 +711,9 @@ describe('ChannelService', () => {
     expect(retry).toEqual(first)
     expect(tasks.list()).toHaveLength(1)
     expect(tasks.list()[0]).toMatchObject({
-      title: input.title, details: input.details, status: 'pending', autoRun: false, agent: null, conversationId: null,
+      title: input.title, details: input.details, status: 'pending', autoRun: false, agent: 'codex', conversationId: null,
       repos: [{ path: repo, worktreePath: null, branch: null }],
-      channelSource: { channelId: channel.id, requestId: request!.id, conversationId: request!.conversationId, platform: 'slack', asker: 'U1', place: 'C1', messageId: asked.messageId, text: asked.text }
+      channelSource: { channelId: channel.id, requestId: request!.id, conversationId: request!.conversationId, platform: 'slack', asker: 'U1', place: 'C1', messageId: asked.messageId, thread: asked.messageId, direct: false, text: asked.text }
     })
     expect(daemon.spawns).toHaveLength(before)
     expect(channels.toolCalls(request!.id).filter((call) => call.tool === 'task_create')).toHaveLength(2)
@@ -517,19 +767,50 @@ describe('ChannelService', () => {
   it('tries a failed post again, in order, and gives up after a few', async () => {
     await ask()
     const [mark] = sent('deliver')
-    fromGateway({ type: 'delivered', outboxId: mark!.outboxId, ok: false, platformId: null, retryAfterMs: null, error: 'missing_scope' })
+    fromGateway({ type: 'delivered', outboxId: mark!.outboxId, ok: false, platformId: null, retryAfterMs: null, error: 'missing_scope', failure: 'permanent' })
     await settle()
     const [, answer] = sent('deliver')
     expect(answer).toMatchObject({ op: 'post', text: 'echo: 登录在哪实现的？' })
     for (let attempt = 0; attempt < 5; attempt++) {
       const tries = sent('deliver').filter((message) => message.outboxId === answer!.outboxId)
       expect(tries).toHaveLength(attempt + 1)
-      fromGateway({ type: 'delivered', outboxId: answer!.outboxId, ok: false, platformId: null, retryAfterMs: 1000, error: 'ratelimited' })
+      fromGateway({ type: 'delivered', outboxId: answer!.outboxId, ok: false, platformId: null, retryAfterMs: 1000, error: 'ratelimited', failure: 'retry' })
       now += 2000
       await new Promise((resolve) => setTimeout(resolve, 600))
     }
     expect(store.outboxStates()).toEqual([{ op: 'react', state: 'failed', text: null }, { op: 'post', state: 'failed', text: 'echo: 登录在哪实现的？' }])
   }, 15_000)
+
+  it('marks a stalled non-WeCom post unknown, ignores a late receipt and unblocks the next post', async () => {
+    await ask()
+    const mark = sent('deliver')[0]!
+    expect(mark.op).toBe('react')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fromGateway({ type: 'delivered', outboxId: mark.outboxId, ok: true, platformId: null, retryAfterMs: null, error: null })
+      const answer = sent('deliver')[1]!
+      expect(answer.op).toBe('post')
+      await vi.advanceTimersByTimeAsync(75_000)
+      fromGateway({ type: 'delivered', outboxId: answer.outboxId, ok: true, platformId: 'late', retryAfterMs: null, error: null })
+      expect(channels.requests(channel.id, null, 1).items[0]?.delivery).toMatchObject({ state: 'unknown', error: 'channel-delivery-timeout' })
+    } finally {
+      vi.useRealTimers()
+    }
+    now += 2000
+    await ask()
+    expect(sent('deliver').filter((job) => job.outboxId === sent('deliver')[1]?.outboxId)).toHaveLength(1)
+    expect(sent('deliver').at(-1)?.op).toBe('react')
+  })
+
+  it('keeps non-WeCom in-flight posts unconfirmed across a gateway restart', async () => {
+    await ask()
+    const mark = sent('deliver')[0]!
+    fromGateway({ type: 'delivered', outboxId: mark.outboxId, ok: true, platformId: null, retryAfterMs: null, error: null })
+    expect(sent('deliver').at(-1)?.op).toBe('post')
+    gatewayExit()
+    expect(channels.requests(channel.id, null, 1).items[0]?.delivery).toMatchObject({ state: 'unknown', error: 'channel-delivery-unconfirmed' })
+    expect(store.pendingOutbox()).toEqual([])
+  })
 
   it('starts the gateway again when it dies, and tells it the channels again', async () => {
     gatewayExit()

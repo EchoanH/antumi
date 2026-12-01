@@ -1,14 +1,15 @@
 import { t } from '../i18n'
 import { useRef, useState } from 'react'
-import { checkEditAdditionalProjects, MAX_TASK_REPOS, type Conversation, type ProjectChoice } from '@antumi/protocol'
+import { canAddConversationProject, checkEditAdditionalProjects, checkSwitchBranch, MAX_TASK_REPOS, type Conversation, type ProjectChoice } from '@antumi/protocol'
 import { perform, useCore } from '../core-store'
+import { askConfirm } from '../confirm-dialog'
 import { canPickFolder, pickFolder } from '../desktop-bridge'
 import { reasonText } from '../labels'
 import { ContextMenu, type MenuPoint } from './ContextMenu'
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon } from './icons'
 import { ProjectIcon } from './ProjectIcon'
-import { parentDir, projectName, useProjectLocation } from './ProjectPicker'
-import { availableProjects, plainProject, recentProjectChoices, useProjectDescriptions } from '../project-choices'
+import { parentDir, ProjectPicker, projectName, useProjectLocation } from './ProjectPicker'
+import { availableProjects, plainProject, useRecentProjectChoices, useProjectDescriptions } from '../project-choices'
 import { ProjectChoiceLabel, projectChoiceTitle } from './ProjectChoiceLabel'
 
 // Why the additional projects cannot change right now, as the menu says it.
@@ -23,6 +24,37 @@ function sameProjects(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((each) => b.includes(each))
 }
 
+function AddConversationProject({ conversation }: { conversation: Conversation }) {
+  const supported = useCore((s) => s.rpc?.features.includes('conversation-add-project') ?? false)
+  const [adding, setAdding] = useState(false)
+  if (!supported || !canAddConversationProject(conversation)) return null
+  const busy = conversation.starting || checkSwitchBranch(conversation) !== null || Boolean(conversation.delegation?.open)
+
+  const add = async ([project]: string[]) => {
+    if (!project) return
+    if (!await askConfirm({
+      message: t('ChatProjects.addProjectConfirmation', { project: projectName(project), path: conversation.workspacePath }),
+      confirm: t('ProjectPicker.addProject')
+    })) return
+    setAdding(true)
+    try {
+      await perform((rpc) => rpc.call('conversations.addProject', { id: conversation.id, projectPath: project }))
+    } finally {
+      setAdding(false)
+    }
+  }
+  return <>
+    <ProjectPicker
+      projects={[]}
+      maxProjects={1}
+      locked={adding || busy}
+      dock={{ label: t('ChatProjects.addProject'), hint: busy ? t('ChatProjects.addProjectWhenIdle') : undefined }}
+      onChange={(paths) => void add(paths)}
+    />
+    <span className="chat-dock-sep" aria-hidden="true" />
+  </>
+}
+
 // The dock header's first chip: where the conversation works. The primary is the cwd its session
 // began in; the others come and go from the menu, which restarts an idle agent on its session.
 // Ticks wait for the menu to close, so picking several restarts the agent once and the rows hold still.
@@ -31,7 +63,7 @@ export function ChatProjects({ conversation }: { conversation: Conversation }) {
   const location = useProjectLocation()
   const button = useRef<HTMLButtonElement>(null)
   const [at, setAt] = useState<MenuPoint | null>(null)
-  const [recent, setRecent] = useState<readonly ProjectChoice[]>([])
+  const recent = useRecentProjectChoices(at !== null)
   const [copiesOpen, setCopiesOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [ticked, setTicked] = useState<readonly string[]>([])
@@ -39,7 +71,7 @@ export function ChatProjects({ conversation }: { conversation: Conversation }) {
   const pending = useRef<readonly string[] | null>(null)
   const [primary, ...extras] = conversation.projectPaths
   const descriptions = useProjectDescriptions(conversation.projectPaths)
-  if (!primary) return null
+  if (!primary) return <AddConversationProject conversation={conversation} />
   const note = blockerNote(conversation, supported)
   const full = 1 + ticked.length >= MAX_TASK_REPOS
   const available = availableProjects(note ? [] : recent, conversation.projectPaths)
@@ -69,16 +101,12 @@ export function ChatProjects({ conversation }: { conversation: Conversation }) {
     const next = dismiss()
     if (next) void apply(next)
   }
-  const open = async () => {
+  const open = () => {
     const box = button.current?.getBoundingClientRect()
     if (!box) return
     tick(extras)
     setCopiesOpen(false)
-    setRecent([])
     setAt({ x: box.left, y: box.top })
-    if (note) return
-    const found = await perform(recentProjectChoices)
-    setRecent(found ?? [])
   }
   // The dialog takes the focus, which closes the menu anyway; its pick joins the ticks in one apply.
   const browse = async () => {
@@ -112,7 +140,7 @@ export function ChatProjects({ conversation }: { conversation: Conversation }) {
         aria-label={t('ChatProjects.conversationProjects', { value1: conversation.projectPaths.map(projectName).join('、') })}
         title={[t('ChatProjects.primaryProject', { primary: primary }), ...extras].join('\n')}
         disabled={busy}
-        onClick={() => (at ? close() : void open())}
+        onClick={() => (at ? close() : open())}
       >
         <ProjectIcon path={primary} />
         <span className="chat-projects-name">{projectName(primary)}</span>

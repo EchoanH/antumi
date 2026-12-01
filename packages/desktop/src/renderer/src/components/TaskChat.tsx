@@ -5,7 +5,7 @@ import { useHelperSupported } from '../helper-conversations'
 import { useEffect, useMemo, useState } from 'react'
 import { checkChatResume, shortTaskId, type AgentKind, type Squad, type Task } from '@antumi/protocol'
 import { usePlans, type PlanItem } from '../chat-state'
-import { loadConversation, perform, showBrowserPanel, showInspectorFile, showTaskChanges, showTaskPlan, useChatOptionsSupported, useCore, useWireLogShown } from '../core-store'
+import { loadConversation, perform, setTaskStarting, showBrowserPanel, showInspectorFile, showTaskChanges, showTaskPlan, useChatOptionsSupported, useCore, useWireLogShown } from '../core-store'
 import { insideProjects, locateInspectorFile } from '../inspector-file'
 import { agentLabel, reasonText, STATUS_LABEL } from '../labels'
 import { waitingOn } from '../task-waiting'
@@ -17,7 +17,7 @@ import { primaryProjectName } from './ProjectPicker'
 import { DEFAULT_SIDE_PANEL_RATIO } from './side-panel-size'
 import { SourceLink } from './SourceLink'
 import { StatusIcon } from './StatusIcon'
-import { useSquadRuns } from '../squads'
+import { showSquadRun, useSquadRuns } from '../squads'
 import { TaskInspector } from './TaskInspector'
 import { TaskAlerts } from './TaskAlerts'
 import { TaskToolbar } from './TaskActions'
@@ -75,11 +75,17 @@ function taskSurface(task: Task, dependencies: readonly Task[], planOnly: boolea
       ? {
           name: squad.name,
           start: async (item) => {
-            const started = await perform((rpc) => rpc.call('squads.start', {
-              id: task.id, squadId: squad.id, permissionMode: task.launch.permissionMode ?? 'ask', allowBypass: true,
-              plan: { stageId: item.stageId, requestId: item.requestId }
-            }))
-            if (started) useCore.setState({ inspectorOpen: true, taskInspectorTab: 'squad' })
+            if (useCore.getState().startingTasks.includes(task.id)) return
+            setTaskStarting(task.id, true)
+            try {
+              const started = await perform((rpc) => rpc.call('squads.start', {
+                id: task.id, squadId: squad.id, permissionMode: task.launch.permissionMode ?? 'ask', allowBypass: true,
+                plan: { stageId: item.stageId, requestId: item.requestId }
+              }))
+              if (started) showSquadRun(task.id)
+            } finally {
+              setTaskStarting(task.id, false)
+            }
           }
         }
       : undefined,

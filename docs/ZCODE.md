@@ -25,9 +25,10 @@ ZCode Protocol 是它桌面端私有的协议，`@zcode/shared` 没有发布，A
 | 新建会话 | `v4/command` `createSession`（带模式、模型、附加目录和 MCP 服务器） |
 | 恢复会话 | `session/resume`（带 MCP 服务器），再订阅 |
 | 会话内容 | `v4/conversation/subscribe` 订阅 `conversation/<sessionId>`：先收快照，再收行和状态的增量；超大的帧拆成 base64 分片，按 crc32 校验后拼回 |
-| 模型、思考强度、斜杠命令 | `session/read` |
+| 模型、思考强度、斜杠命令 | `session/resume` 的应答；刚新建的会话建立后再 resume 一次，只为读这份列表 |
 | 发消息 | `v4/command` `sendText`；带图片时用旧的 `session/send`，按文件路径传图（V4 只收上传的字节） |
 | 插话 | `sendText` 带 `requestedDelivery: 'guide'`，ZCode 在下一个能插入的地方接住，接不住就在本轮结束后执行 |
+| 编辑最后一条消息 | `v4/command` `editUserQuery`（`target` 是那条用户消息的 `rowId` 和 `entityId`，带 `baseRevision`、`baseLogEpoch`）：截断并以新文本开新一轮；`workspaceMode: 'rewind'` 同时撤回那一轮改过的文件。只认最后一条，更早的消息改走 fork |
 | 停止 | `v4/command` `stop` |
 | 切换模式 / 模型 / 思考强度 | `switchCollaborationMode` / `switchModelConfig`，带当前 `revision`（过期会被拒绝） |
 | 审批 | ZCode 发 `interaction/requestPermission`，Antumi 回所选选项的 `response`（拒绝时回 `{ decision: 'deny', reason }`） |
@@ -37,9 +38,11 @@ ZCode Protocol 是它桌面端私有的协议，`@zcode/shared` 没有发布，A
 
 在 createSession 时给出的 MCP 服务器只活在那个进程里，冷恢复的会话要在 `session/resume` 里再给一次，否则 Antumi 的工具会消失。ZCode 不带模式新建会话时用工作区默认值 `yolo`，所以 Antumi 总是写明模式。
 
+完整的模型列表只在 `session/resume` 的应答里。`session/read`、`session/subscribe` 和状态变更通知带的都是当前运行的那一个模型（ZCode 源码里写明 `modelAvailability: "current"`：完整目录属于应用状态，不随会话快照返回），协议里也没有单独读目录的方法。所以每个会话建立后 Antumi 都发一次 `session/resume`：冷恢复的会话靠它唤醒，刚新建的会话再 resume 一次只为读列表，ZCode 对进程里已有的会话直接返回快照，不重新激活。新建对话前的模型列表探测也是这样读的。
+
 ZCode 还会请求 `session/requestRuntimePreferences`（Antumi 回附加目录，关掉记忆和工具搜索）、官方 MCP 的鉴权头、浏览器等桌面端自己的服务，后者一律回「不支持」。
 
-日志里不记流式增量（`row.delta`，完成的行带全文）、遥测和启动进度，`session/resume`、`session/read` 的历史消息也不记，所以从日志重放和实时得到同样的条目（`zcode-app-server.test.ts` 逐份 fixture 对比两者）。
+日志里不记流式增量（`row.delta`，完成的行带全文）、遥测和启动进度，`session/resume` 应答里的历史消息也不记（模型和命令留下），所以从日志重放和实时得到同样的条目（`zcode-app-server.test.ts` 逐份 fixture 对比两者）。
 
 ## 权限模式
 
@@ -58,7 +61,7 @@ ZCode 运行 MCP 工具前都会问，Antumi 自己那些只读的工具（预�
 
 - 分叉对话用移交，不用 ZCode 的 `forkAssistant`：它以行号分叉，Antumi 没有对应的名字。
 - 技能库不交给 ZCode：它只从自己的设置文件加载技能。
-- 模型列表是 ZCode 报告的可用模型。用模拟服务商测试时它只报当前模型，真实账号下的列表还没有验证。
+- 完整的模型列表靠 `session/resume` 的应答带出来，这是 ZCode 的实现行为而不是协议承诺（运行时 0.17.0、0.18.0 都如此）；它要是也只报当前模型，Antumi 的模型菜单就只剩一个。
 
 ## 服务商
 
@@ -70,4 +73,4 @@ ZCode 能跑在设置里的服务商上（Anthropic、Chat、Responses 三种接
 - 启动后不在选定的那个服务商模型上（地址或 Key 错了时，ZCode 会静默地没有模型），阶段拒绝启动；恢复会话时切不到它也一样。
 - 已验证：三种接口用本机模拟服务实测了请求地址和鉴权头；正常请求、401、服务商文件写错时，Key 都不出现在 Antumi 的 wire 日志、ZCode 的会话库、model-io 日志和运行日志里。ZCode 自己的工具（如 Bash）仍能读到这个文件，和其他 Agent 能读到环境变量里的 Key 一样，挡不住。
 
-已验证的版本：`zcode-app-cli 3.16.2-38`（运行时 0.17.0，对应 ZCode 3.16.2），2026-10-23。
+已验证的版本：`zcode-app-cli 3.16.2-38`（运行时 0.17.0，对应 ZCode 3.16.2），2026-10-23。`session/resume` 读模型列表另在运行时 0.18.0（ZCode 4.0.0）上实测过，2026-12-01。

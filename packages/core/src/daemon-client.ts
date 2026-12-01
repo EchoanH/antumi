@@ -18,6 +18,17 @@ export type SessionHost = {
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void }
 
+// The agent a spawn names, for the methods that start one (spawn, spawnPipe, spawnPipeClean).
+function launchedAgent(params: unknown): string | null {
+  if (typeof params !== 'object' || params === null || !('agent' in params) || !('command' in params)) return null
+  return typeof params.agent === 'string' ? params.agent : null
+}
+
+// zod's refusal of a value outside an enum, at the agent field: what an older daemon answers.
+function refusedAgent(message: string): boolean {
+  return message.includes('"invalid_value"') && /"path":\s*\[\s*"agent"\s*\]/.test(message)
+}
+
 const RECONNECT_DELAY_MS = 1000
 
 // Keeps reconnecting forever: the daemon outlives core, so core may start first.
@@ -53,7 +64,17 @@ export class DaemonClient implements SessionHost {
   }
 
   async request<M extends DaemonMethod>(method: M, params: DaemonParams<M>): Promise<DaemonResult<M>> {
-    return daemonSchemas[method].result.parse(await this.requestRaw(method, params))
+    try {
+      return daemonSchemas[method].result.parse(await this.requestRaw(method, params))
+    } catch (error) {
+      // A daemon from before an agent was added refuses its kind (a closed enum there), which an
+      // app updated in place keeps running until nothing runs on it. The kind only marks a session
+      // for CLI upgrades to wait on, so the launch goes again unmarked rather than failing.
+      const agent = launchedAgent(params)
+      if (!agent || !(error instanceof Rejection) || !refusedAgent(error.message)) throw error
+      const { agent: _unmarked, ...rest } = params as Record<string, unknown>
+      return daemonSchemas[method].result.parse(await this.requestRaw(method, rest))
+    }
   }
 
   assertConnected(): void {

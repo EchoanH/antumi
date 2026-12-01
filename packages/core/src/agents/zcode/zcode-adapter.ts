@@ -21,7 +21,8 @@ export const zcode: AgentAdapter = {
   fallbackMode: 'ask',
   // A session belongs to its workspace folder. Its fork (forkAssistant) is its desktop's, at a row
   // Antumi has no name for: a fork starts from a handoff.
-  session: { preassignedId: false, folderBound: true, nativeFork: 'none' },
+  // editUserQuery: only the latest message, its turn's files put back with workspaceMode rewind.
+  session: { preassignedId: false, folderBound: true, nativeFork: 'none', rewind: { messages: 'latest', files: true } },
   // A first start migrates its session database and starts its own plugins' MCP servers.
   startTimeoutMs: 60_000,
   // It asks before any MCP tool runs, Antumi's among them; the driver lets the read-only ones through.

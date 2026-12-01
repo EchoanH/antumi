@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import { MOBILE_METHODS, MOBILE_NOTIFICATIONS, mobileMayCall } from './mobile-access'
-import { decodePairingCode, encodePairingCode, MOBILE_PROTOCOL_VERSION, MobileBridgeAddress, MobileExtraHost } from './mobile'
-import { isRpcMethod, isRpcNotificationName } from './rpc'
+import { decodeChatLink, decodePairingCode, encodeChatLink, encodePairingCode, MOBILE_PROTOCOL_VERSION, MobileBridgeAddress, MobileExtraHost } from './mobile'
+import { isRpcMethod, isRpcNotificationName, rpcSchemas, type RpcMethod } from './rpc'
 
 describe('the phone allowlist', () => {
   it('names only methods and notifications that exist', () => {
     for (const method of Object.keys(MOBILE_METHODS)) expect(isRpcMethod(method), method).toBe(true)
     for (const name of MOBILE_NOTIFICATIONS) expect(isRpcNotificationName(name), name).toBe(true)
+  })
+
+  it('keeps WeChat settings and pairing notifications off the phone gateway', () => {
+    const methods = Object.keys(rpcSchemas).filter((method): method is RpcMethod => isRpcMethod(method) && method.startsWith('wechatRemote.'))
+    expect(methods).toContain('wechatRemote.confirmPairing')
+    for (const method of methods) expect(mobileMayCall(method, 'operate')).toBe(false)
+    expect(MOBILE_NOTIFICATIONS.has('wechatRemote.changed')).toBe(false)
   })
 
   it('lets a viewing phone read and nothing more, and keeps settings and terminals off every phone', () => {
@@ -15,9 +22,25 @@ describe('the phone allowlist', () => {
     expect(mobileMayCall('conversations.send', 'operate')).toBe(true)
     expect(mobileMayCall('tasks.create', 'view')).toBe(false)
     expect(mobileMayCall('tasks.create', 'operate')).toBe(true)
+    expect(mobileMayCall('tasks.resumeChat', 'view')).toBe(false)
+    expect(mobileMayCall('tasks.resumeChat', 'operate')).toBe(true)
     expect(mobileMayCall('conversations.handoff', 'view')).toBe(false)
     expect(mobileMayCall('conversations.handoff', 'operate')).toBe(true)
-    for (const method of ['terminals.open', 'files.read', 'git.execute', 'mobile.revoke', 'accounts.list', 'conversations.delete', 'tasks.delete', 'modelProviders.previewCcSwitch', 'modelProviders.importCcSwitch'] as const) {
+    expect(mobileMayCall('conversations.translate', 'view')).toBe(false)
+    expect(mobileMayCall('conversations.translate', 'operate')).toBe(true)
+    // What @ and / offer, looked up only by a phone that may send; the general file search stays off.
+    for (const method of ['conversations.searchFiles', 'agentCalls.targets', 'squadCalls.targets', 'chatCommands.list'] as const) {
+      expect(mobileMayCall(method, 'view'), method).toBe(false)
+      expect(mobileMayCall(method, 'operate'), method).toBe(true)
+    }
+    for (const method of ['projects.searchFiles', 'chatCommands.save', 'chatCommands.delete', 'agentCalls.dispatch', 'squadCalls.dispatch'] as const) {
+      expect(mobileMayCall(method, 'operate'), method).toBe(false)
+    }
+    for (const method of ['conversations.setArchived', 'conversations.delete'] as const) {
+      expect(mobileMayCall(method, 'view'), method).toBe(false)
+      expect(mobileMayCall(method, 'operate'), method).toBe(true)
+    }
+    for (const method of ['terminals.open', 'files.read', 'git.execute', 'mobile.revoke', 'accounts.list', 'tasks.delete', 'modelProviders.previewCcSwitch', 'modelProviders.importCcSwitch'] as const) {
       expect(mobileMayCall(method, 'operate'), method).toBe(false)
     }
   })
@@ -32,6 +55,14 @@ describe('pairing codes', () => {
     expect(decodePairingCode('antumi://pair?p=%%%')).toBeNull()
     const bridged = { ...code, bridges: ['ws://8.8.8.8:7830/v1/phone/AAAAAAAAAAAAAAAAAAAAAA'] }
     expect(decodePairingCode(encodePairingCode(bridged))).toEqual(bridged)
+  })
+
+  it('round-trips a chat link, and refuses anything else', () => {
+    const link = { computer: 'Ab-_09', conversation: '11111111-1111-4111-8111-111111111111' }
+    expect(decodeChatLink(encodeChatLink(link))).toEqual(link)
+    expect(decodeChatLink('antumi://chat?c=Ab')).toBeNull()
+    expect(decodeChatLink('antumi://chat?c=Ab&id=%%')).toBeNull()
+    expect(decodeChatLink(encodePairingCode({ v: MOBILE_PROTOCOL_VERSION, name: 'S', key: 'k', pairing: 'p', psk: 'x', port: 1, hosts: [] }))).toBeNull()
   })
 
   it('takes a bridge as a host, with a port when not the default, and nothing more', () => {

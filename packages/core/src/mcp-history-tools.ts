@@ -183,6 +183,13 @@ export function historyToolsOverCore(withCore: WithCore, self: string | null, no
       return { text: [head, ...lines].join('\n') }
     })
   }
+  // What is about to be handed over, said to core first: whose words they are, for core to count
+  // as outside content reaching this conversation where any of them holds text from outside. A
+  // core that cannot be told hands nothing over.
+  const served = async (rpc: RpcConnection, read: { conversations?: string[]; tasks?: string[] }, text: string): Promise<ToolOutcome> => {
+    if (self !== null && rpc.features.includes('agent-memory')) await rpc.call('agentMemories.readHistory', { conversationId: self, ...read })
+    return { text }
+  }
   const read = async (args: z.infer<typeof HISTORY_ARGUMENTS.read>): Promise<ToolOutcome> => {
     const range = window(args.since, args.until)
     if (typeof range === 'string') return { text: range, isError: true }
@@ -201,7 +208,7 @@ export function historyToolsOverCore(withCore: WithCore, self: string | null, no
       if (entry.kind === '会话') {
         const conversation = await rpc.call('conversations.get', { id: entry.id })
         const body = messagesText(await rpc.call('conversations.messages', { id: entry.id }), range.from, range.to)
-        return { text: clipMiddle(`会话「${conversation.title}」· ${agentName(conversation.agent)} · ${folder(conversation.projectPaths)}\n\n${body}`, max) }
+        return served(rpc, { conversations: [entry.id] }, clipMiddle(`会话「${conversation.title}」· ${agentName(conversation.agent)} · ${folder(conversation.projectPaths)}\n\n${body}`, max))
       }
       if (entry.kind === '任务') {
         const task = await rpc.call('tasks.get', { id: entry.id })
@@ -212,11 +219,13 @@ export function historyToolsOverCore(withCore: WithCore, self: string | null, no
           task.status === 'abandoned' && task.abandonReason ? `\n取消的原因：${task.abandonReason}` : ''
         ].join('')
         const body = task.conversationId ? messagesText(await rpc.call('conversations.messages', { id: task.conversationId }), range.from, range.to) : '（还没开始聊天）'
-        return { text: clipMiddle(`${header}\n\n${body}`, max) }
+        return served(rpc, { tasks: [task.id], ...(task.conversationId ? { conversations: [task.conversationId] } : {}) }, clipMiddle(`${header}\n\n${body}`, max))
       }
       const discussion = await rpc.call('discussions.get', { id: entry.id })
       const posts = await rpc.call('discussions.posts', { id: entry.id })
-      return { text: clipMiddle(`群聊「${discussion.title}」· 成员 ${discussion.members.map((member) => member.name).join('、')}\n主题：\n${discussion.topic}\n\n${postsText(discussion, posts, range.from, range.to)}`, max) }
+      // A group chat's posts are its members' words, each said in a conversation of its own. One
+      // removed took its conversation with it, and nothing is known of that any more.
+      return served(rpc, { conversations: discussion.members.map((member) => member.conversationId) },clipMiddle(`群聊「${discussion.title}」· 成员 ${discussion.members.map((member) => member.name).join('、')}\n主题：\n${discussion.topic}\n\n${postsText(discussion, posts, range.from, range.to)}`, max))
     })
   }
   return {

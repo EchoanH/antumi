@@ -34,13 +34,12 @@ export async function copyListed(topLevel: string, worktree: string, paths: Proj
 
 export type ProjectRun = { terminalId: string; exitCode: number | null; tail: string }
 
-type Runner = Pick<TerminalService, 'run' | 'waitForExit' | 'read' | 'kill'>
+type Runner = Pick<TerminalService, 'run' | 'waitForExit' | 'read' | 'kill'> & Partial<Pick<TerminalService, 'stop' | 'list'>>
 
 // A project's setup or check in a tab of the conversation's, so the user can watch or stop it and
 // its agent can read it; resolves once it ends. A run that passed closes its tab: nothing in it
 // needs a look, while a failed one stays for the user and the agent it is reported to.
-// signal: a run called off before its command starts runs nothing; one called off as its tab is
-// made is killed, since a stop by conversation cannot see a tab not yet registered.
+// A stop by conversation cannot see a tab not yet registered, so setup also watches its signal.
 export async function runProjectCommand(
   terminals: Runner,
   conversationId: string,
@@ -52,12 +51,23 @@ export async function runProjectCommand(
   const command = setup.config[purpose]
   if (!command || signal?.aborted) return null
   const env = { ANTUMI_ROOT_PATH: setup.topLevel, ANTUMI_WORKTREE_PATH: worktree }
-  const terminal = await terminals.run(conversationId, worktree, command, { title: `${purpose} · ${path.basename(worktree)}`, env, purpose })
-  if (signal?.aborted) await terminals.kill(terminal.id).catch(() => {})
-  const exitCode = await terminals.waitForExit(terminal.id)
-  const output = await terminals.read(conversationId, terminal.id, FAILURE_TAIL).catch(() => null)
-  if (exitCode === 0) await terminals.kill(terminal.id).catch(() => {})
-  return { terminalId: terminal.id, exitCode, tail: output?.output ?? '' }
+  // One left running when core restarted is still in the daemon: wait on it rather than run twice.
+  const running = terminals.list?.().find((each) => each.conversationId === conversationId && each.purpose === purpose && each.cwd === worktree && each.command === command && !each.exited)
+  const terminal = running ?? await terminals.run(conversationId, worktree, command, { title: `${purpose} · ${path.basename(worktree)}`, env, purpose })
+  const abort = () => {
+    const stopping = terminals.stop ? terminals.stop(conversationId, terminal.id) : terminals.kill(terminal.id)
+    void stopping.catch(() => {})
+  }
+  signal?.addEventListener('abort', abort, { once: true })
+  if (signal?.aborted) abort()
+  try {
+    const exitCode = await terminals.waitForExit(terminal.id)
+    const output = await terminals.read(conversationId, terminal.id, FAILURE_TAIL).catch(() => null)
+    if (exitCode === 0 || signal?.aborted) await terminals.kill(terminal.id).catch(() => {})
+    return { terminalId: terminal.id, exitCode, tail: output?.output ?? '' }
+  } finally {
+    signal?.removeEventListener('abort', abort)
+  }
 }
 
 export function runFailed(run: ProjectRun | null): run is ProjectRun {

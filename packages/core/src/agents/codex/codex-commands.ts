@@ -1,19 +1,19 @@
-import type { ChatCommand } from '@antumi/protocol'
-import { commandOf, offeredCommand } from '../../agent-commands'
+import { CODEX_CHAT_COMMANDS, commandMatches, commandOf, type ChatCommand } from '@antumi/protocol'
+import { offeredCommand } from '../../agent-commands'
 
 // The app server expands no slash command: Antumi offers the TUI's /compact and /review as the
 // methods behind them, and each skill as a message that carries it.
 
 export type CodexSkill = { name: string; description: string; path: string }
 
-const BUILT_IN: readonly ChatCommand[] = [
-  offeredCommand('compact', '总结目前的对话，腾出上下文', null),
-  offeredCommand('review', '审查未提交的改动，或与给定分支之间的改动', '[分支]')
-]
-
 export function codexCommands(skills: readonly CodexSkill[]): ChatCommand[] {
-  const taken = new Set(BUILT_IN.map((command) => command.name))
-  return [...BUILT_IN, ...skills.filter((skill) => !taken.has(skill.name)).map((skill) => offeredCommand(skill.name, skill.description, null))]
+  const builtIn = Object.values(CODEX_CHAT_COMMANDS)
+  const taken = new Set<string>(builtIn.map((command) => command.name))
+  // A skill with the same name can still take arguments that the built-in refuses.
+  return [
+    ...builtIn.map((command): ChatCommand => skills.some((skill) => skill.name === command.name) ? { ...command, argumentMode: 'any' } : command),
+    ...skills.filter((skill) => !taken.has(skill.name)).map((skill) => ({ ...offeredCommand(skill.name, skill.description, null), kind: 'skill' as const }))
+  ]
 }
 
 export type CodexCommand =
@@ -26,8 +26,8 @@ export type CodexCommand =
 export function codexCommand(text: string, skills: readonly CodexSkill[]): CodexCommand | null {
   const command = commandOf(text)
   if (!command) return null
-  if (command.name === 'compact' && !command.args) return { kind: 'compact' }
-  if (command.name === 'review' && !/\s/.test(command.args)) return { kind: 'review', branch: command.args || null }
+  if (commandMatches(CODEX_CHAT_COMMANDS.compact, command)) return { kind: 'compact' }
+  if (commandMatches(CODEX_CHAT_COMMANDS.review, command)) return { kind: 'review', branch: command.args || null }
   const skill = skills.find((each) => each.name === command.name)
   return skill ? { kind: 'skill', skill } : null
 }

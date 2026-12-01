@@ -2,7 +2,7 @@ import { RESERVED_MCP_SERVER_NAME } from '@antumi/protocol'
 import { antumiReadTools, type AgentCommand } from '../../agent-command'
 import { startNote } from '../../agent-prompt'
 import type { AgentLaunch } from '../agent-adapter'
-import { claudeModelId, claudeProviderEnv } from './claude-provider'
+import { claudeLaunchModelId, claudeModelId, claudeProviderEnv } from './claude-provider'
 import { CLAUDE_MODE_NAMES } from './claude-stream'
 
 // Claude splits these lists on commas, so a path with one in it is left out rather than garbled.
@@ -36,14 +36,24 @@ export const GIT_READ_TOOLS = ['Bash(git log:*)', 'Bash(git diff:*)', 'Bash(git 
 // its own folders its edits are denied, elsewhere they still ask, and so do commands that may write.
 export const READ_ANYWHERE_TOOLS = ['Read', 'Glob', 'Grep']
 
+// Auto memory off (AgentLaunch.nativeMemory), as flag settings, which neither the user's nor a
+// project's settings.json outranks. Both keys, and the variable here rather than in the process
+// environment: an `env` block in either file overrides the process's, and a 0 there turns memory
+// back on over autoMemoryEnabled alone (checked on 2.1.310). The only --settings on the command
+// line: a second one replaces the first.
+const NO_AUTO_MEMORY: readonly string[] = ['--settings', JSON.stringify({ autoMemoryEnabled: false, env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } })]
+
 // Locked down: no tool of Claude's own (--tools ""), no settings, MCP, skills or plugins of the
 // user's, only Antumi's server and the tools named on it. --restricted keeps the file tools out
 // should a later CLI add one, and refuses bypass. Nothing of the launch that names a folder or a
-// file is passed on.
+// file is passed on. --restricted alone already starts without auto memory; --setting-sources ""
+// does not, so the switch is passed all the same.
 function lockedCommand(launch: AgentLaunch, lockdown: NonNullable<AgentLaunch['lockdown']>): AgentCommand {
   const { providerSessionId, resume, preferred = {}, mcp, provider } = launch
   const providerDefault = provider?.models.find((model) => model.id === provider.defaultModel)
-  const model = preferred.model ?? (providerDefault ? claudeModelId(providerDefault) : undefined)
+  const model = provider && preferred.model
+    ? claudeLaunchModelId(preferred.model)
+    : preferred.model ?? (providerDefault ? claudeModelId(providerDefault) : undefined)
   const env = provider ? claudeProviderEnv(provider) : launch.account?.env
   const servers = mcp ? { [RESERVED_MCP_SERVER_NAME]: { type: 'stdio', command: mcp.command, args: mcp.args, ...(mcp.env ? { env: mcp.env } : {}) } } : {}
   return { command: 'claude', ...(env ? { env } : {}), args: [
@@ -51,6 +61,7 @@ function lockedCommand(launch: AgentLaunch, lockdown: NonNullable<AgentLaunch['l
     '--include-partial-messages', '--permission-prompt-tool', 'stdio',
     '--permission-mode', 'manual',
     '--restricted', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-chrome',
+    ...(launch.nativeMemory === 'off' ? NO_AUTO_MEMORY : []),
     ...(model ? ['--model', model] : []),
     ...(preferred.effort ? ['--effort', preferred.effort] : []),
     ...(resume && providerSessionId ? ['--resume', providerSessionId] : providerSessionId ? ['--session-id', providerSessionId] : []),
@@ -97,15 +108,19 @@ export function claudeCommand(launch: AgentLaunch): AgentCommand {
   }
   // On a provider its default is named outright: Claude Code's own would be one of Anthropic's.
   const providerDefault = provider?.models.find((model) => model.id === provider.defaultModel)
-  const model = preferred.model ?? (providerDefault ? claudeModelId(providerDefault) : undefined)
-  // A provider is reached with a key, not an account: it takes the place of one.
-  const env = provider ? claudeProviderEnv(provider) : launch.account?.env
-  return { command: 'claude', ...(env ? { env } : {}), args: [
+  const model = provider && preferred.model
+    ? claudeLaunchModelId(preferred.model)
+    : preferred.model ?? (providerDefault ? claudeModelId(providerDefault) : undefined)
+  // A provider is reached with a key, not an account: it takes the place of one. Checkpoints of
+  // the files it edits let an edited message put them back (rewind_files).
+  const env = { ...(provider ? claudeProviderEnv(provider) : launch.account?.env), CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: 'true' }
+  return { command: 'claude', env, args: [
     '-p', '--verbose', '--output-format', 'stream-json', '--input-format', 'stream-json',
     '--include-partial-messages', '--permission-prompt-tool', 'stdio',
     // Makes bypass a mode the user can switch to, without starting in it.
     ...(allowBypass ? ['--allow-dangerously-skip-permissions'] : []),
     ...(wanted ? ['--permission-mode', wanted] : []),
+    ...(launch.nativeMemory === 'off' ? NO_AUTO_MEMORY : []),
     ...(model ? ['--model', model] : []),
     ...(preferred.effort ? ['--effort', preferred.effort] : []),
     ...(resume && providerSessionId ? ['--resume', providerSessionId, ...(forkAt ? ['--resume-session-at', forkAt, '--fork-session'] : [])] : providerSessionId ? ['--session-id', providerSessionId] : []),

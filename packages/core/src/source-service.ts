@@ -1,4 +1,5 @@
 import type { SourceInvestigationService, InvestigationSnapshot } from './source-investigation-service'
+import type { InvestigationRun } from './source-investigation-store'
 import { investigationRef } from './source-investigation-service'
 import { createHash } from 'node:crypto'
 import type { SourceUpdateTarget, SourceCommentImage, SourceCommentOptions } from '@antumi/protocol'
@@ -41,7 +42,7 @@ import {
 } from '@antumi/protocol'
 import type { AttachmentStore } from './attachment-store'
 import type { CredentialStore } from './credential-store'
-import { investigationBrief } from './investigation-brief'
+import { automaticInstructions, investigationBrief } from './investigation-brief'
 import { Rejection } from './rejection'
 import type { SourceConfigStore } from './source-config'
 import { sourceProblem, sourceRejection } from './source-error'
@@ -60,9 +61,10 @@ const IMAGE_GRACE_MS = 8_000
 const MAX_ISSUES = 200
 
 export type SourceTasks = {
-  importedKeys(provider: string, instance: string): Set<string>
+  importedKeys(provider: string, instance: string, excludeTaskId?: string): Set<string>
   importTask(input: { title: string; agent: AgentKind | null; source: TaskSource; snapshot: SourceSnapshot }): Task
   get(id: string): Task
+  taskForInvestigation?(id: string): Task | null
   setSnapshot(id: string, snapshot: SourceSnapshot): Task
 }
 
@@ -385,8 +387,13 @@ export class SourceService {
     const imported = this.tasks.importedKeys(id, instance)
     const dismissed = this.dismissals.dismissedIssues(id, instance)
     const looked = this.conversations?.investigations(id, instance) ?? new Map<string, string>()
-    const waiting = state.found.filter((issue) => !imported.has(issue.key))
-      .map((issue) => ({ ...issue, conversationId: looked.get(issue.key) ?? null, ...(this.automatic ? { autoInvestigation: this.automatic.issue(id, instance, issue.key) } : {}) }))
+    const waiting = state.found.flatMap((issue) => {
+      const autoInvestigation = this.automatic?.issue(id, instance, issue.key)
+      const conversationId = looked.get(issue.key) ?? autoInvestigation?.conversationId ?? null
+      const task = conversationId ? this.tasks.taskForInvestigation?.(conversationId) : null
+      if (imported.has(issue.key) && !task) return []
+      return [{ ...issue, conversationId, investigationTaskId: task?.id, ...(autoInvestigation ? { autoInvestigation } : {}) }]
+    })
     return {
       provider: id,
       instance,
@@ -477,15 +484,34 @@ export class SourceService {
     })
   }
 
-  async fixContext(source: TaskSource): Promise<{ source: TaskSource; snapshot: SourceSnapshot; facts: Transitions; dryRun: boolean }> {
+  // A source that cannot write back says nothing of the issue's state or type: the task goes ahead.
+  async fixContext(source: TaskSource): Promise<{ source: TaskSource; snapshot: SourceSnapshot; facts: Transitions | null; dryRun: boolean }> {
     const check = this.guard(source.provider, source.instance)
-    const writer = this.writer(source)
-    if (!writer) throw new Rejection('source-writeback-unavailable', '来源无法提供事项类型和归属，不能自动修复')
-    const facts = await writer.transitions()
+    const facts = await this.writer(source)?.transitions() ?? null
     const detail = await this.fetch(this.requireReady(source.provider, source.instance), source.key, this.state(source.provider, source.instance).controller.signal)
     check()
-    return { source: { ...source, key: detail.issue.key, url: detail.issue.url }, snapshot: detail.snapshot, facts, dryRun: this.writebackFor(source.provider, source.instance, facts).options.dryRun }
+    return { source: { ...source, key: detail.issue.key, url: detail.issue.url }, snapshot: detail.snapshot, facts, dryRun: this.writebackFor(source.provider, source.instance, facts ?? {}).options.dryRun }
   }
+  async taskDraftContext(run: InvestigationRun, source: TaskSource, taskId?: string) {
+    const { provider, instance } = source
+    const unchanged = this.guard(provider, instance)
+    const checkBinding = () => {
+      unchanged()
+      if (this.sourceBinding(provider, instance, this.requireReady(provider, instance)) !== run.binding) {
+        throw new Rejection('source-changed', '排查事项的来源账号或站点已改变')
+      }
+    }
+    checkBinding()
+    const context = await this.fixContext(source)
+    if (context.facts?.type?.id === 'pull-request') throw new Rejection('source-pull-request', 'PR 类事项不新建任务')
+    const check = () => {
+      checkBinding()
+      for (const key of new Set([run.key, ...run.aliases, source.key, context.source.key])) this.assertNotImported(provider, instance, key, taskId)
+    }
+    check()
+    return { source: context.source, snapshot: context.snapshot, check }
+  }
+
   fixLinked(task: Task): void {
     if (task.source && task.sourceSnapshot) this.updateSink?.({ kind: 'task', id: task.id }, task.source, task.sourceSnapshot)
     if (task.source) this.emitInbox(task.source.provider, task.source.instance)
@@ -516,6 +542,9 @@ export class SourceService {
     this.emitInbox(id, instance)
     return task
   }
+
+  private investigationTask: ((conversation: Conversation, snapshot?: SourceSnapshot) => void) | undefined
+  setInvestigationTask(ensure: (conversation: Conversation, snapshot?: SourceSnapshot) => void): void { this.investigationTask = ensure }
 
   investigate(id: string, instance: string, rawKey: string, options: InvestigateOptions, automaticId?: string): Promise<Conversation> {
     return this.track(id, async () => {
@@ -560,10 +589,10 @@ export class SourceService {
     }
     check()
     // Unless asked otherwise, it only reads: a finding first, then the user decides on a fix.
-    const repairCoordinator = automaticId && this.automatic?.pending(automaticId)?.config?.autoFix?.enabled
-    const permissionMode = repairCoordinator ? agentDescriptor(agent).readOnlyMode : start.permissionMode ?? agentDescriptor(agent).discussionMode
+    const permissionMode = start.permissionMode ?? agentDescriptor(agent).discussionMode
     if (automaticId) this.checkAutomatic(id, instance, automaticId)
-    const conversation = await conversations.openInvestigation(agent, projectPaths, repairCoordinator ? false : allowBypass, { ...start, permissionMode, ...(repairCoordinator ? { readOnly: true } : {}) }, { source, title: known.title.trim() || known.key, ...(automaticId ? { automaticId } : {}) })
+    const conversation = await conversations.openInvestigation(agent, projectPaths, allowBypass, { ...start, ...(automaticId && this.investigationTask ? { worktree: false } : {}), permissionMode }, { source, title: known.title.trim() || known.key, ...(automaticId ? { automaticId } : {}) })
+    if (automaticId) this.investigationTask?.(conversation, first?.snapshot)
     this.investigating.set(conversation.id, { note: note?.trim() || null, ...(references ? { references } : {}), images: imageIds, running: true })
     this.emitInbox(id, instance)
     void this.track(id, () => this.prepare(conversation.id, source, first)).catch(() => {})
@@ -572,6 +601,8 @@ export class SourceService {
 
   // Fetches an issue conversation's issue again, after a failure or a restart cut it off.
   async retryInvestigation(conversationId: string, automatic = false): Promise<Conversation> {
+    const task = this.tasks.taskForInvestigation?.(conversationId)
+    if (task && !task.sourceInvestigationOnly) throw new Rejection('source-chat-taken', '这条排查会话已进入修复')
     if (!automatic && this.automatic?.pending(conversationId) && this.automatic.pending(conversationId)?.status !== 'handed-over') {
       const run = this.automatic.pending(conversationId)
       if (run && (run.status === 'cancelled' || run.status === 'skipped' || !this.automatic.info(run.provider, run.instance).config.enabled)) this.automatic.takeover(conversationId)
@@ -627,12 +658,16 @@ export class SourceService {
       const images = await Promise.all(snapshot.images.map(async (image) => ({ name: image.name, path: await this.attachments.pathOf(image.id) })))
       check()
       if (!manual && auto) this.checkAutomatic(source.provider, source.instance, conversationId)
+      if (auto) {
+        const current = conversations.get(conversationId)
+        this.investigationTask?.({ ...current, title, source: { ...source, key: issue.key, url: issue.url } }, snapshot)
+      }
       this.updateSink?.({ kind: 'conversation', id: conversationId }, source, snapshot)
       await conversations.beginInvestigation(conversationId, {
         title,
         brief: investigationBrief(source, snapshot, images, later ? text.deferred : 0, Boolean(auto && this.automatic?.owns(conversationId))),
         readable: images.flatMap((image) => (image.path ? [image.path] : []))
-      }, [(pending?.note ?? auto?.config?.note.trim()) || `排查 ${source.name} ${source.key}：${title}`, auto?.config?.autoFix?.enabled ? '你是此事项的排查与分流会话，只读项目，不修改代码，不创建或委派任务。先用 source_task_options 查询已登记项目、可用执行 Agent 和服务商，再用 source_task_catalog 查询模型与推理强度。结合事项所属项目、仓库地址和项目文档自行判断处理方式与项目，无须用户配置项目映射。结束前调用 source_report，fix 中提交 decision（repair / needs_input / no_fix）、evidence 和 plan；decision 为 repair 时，task 必须给出你决定的完整任务参数：title、details（任务目标和验收标准，并要求检查、提交和 source_report 交付）、agent、repos（path、可选 reference 和 startRef），以及可选 model、effort、modelProvider、dependsOn。不指定模型等参数表示使用所选执行 Agent 的默认值，不沿用排查配置。core 只校验可执行性，权限按用户策略执行，不要在 task 中设置权限。提交参数被退回时根据具体错误修正再提交。确实缺少必要信息时选择 needs_input，不猜测。' : ''].filter(Boolean).join('\n\n'), pending?.references, pending?.images, auto ? investigationRef(auto.id) : undefined)
+      }, auto ? automaticInstructions(auto.config?.note ?? '', !manual && (this.automatic?.allowsTasks(source.provider, source.instance) ?? false)) : pending?.note || `排查 ${source.name} ${source.key}：${title}`, pending?.references, pending?.images, auto ? investigationRef(auto.id) : undefined)
       if (auto) this.automatic?.submitted(auto.id)
       this.investigating.delete(conversationId)
       this.emitInbox(source.provider, source.instance)
@@ -788,8 +823,8 @@ export class SourceService {
     return key
   }
 
-  private assertNotImported(id: string, instance: string, key: string): void {
-    if (this.tasks.importedKeys(id, instance).has(key)) {
+  private assertNotImported(id: string, instance: string, key: string, excludeTaskId?: string): void {
+    if (this.tasks.importedKeys(id, instance, excludeTaskId).has(key)) {
       throw new Rejection('source-already-imported', `${key} is already a task`)
     }
   }
@@ -882,13 +917,17 @@ export class SourceService {
     this.emitInbox(id, instance)
   }
 
+  private sourceBinding(id: string, instance: string, ready: Ready): string {
+    const sites = ready.provider.settings.filter((field) => field.bindsCredential).map((field) => [field.key, ready.settings[field.key]])
+    const account = this.credential(ready.provider, instance)?.account
+    return createHash('sha256').update(JSON.stringify([id, instance, sites, account ?? ready.credential.payload])).digest('hex')
+  }
+
   automaticSnapshot(id: string, instance: string): InvestigationSnapshot | null {
     const ready = this.ready(id, instance)
     const state = this.state(id, instance)
     if (!ready || state.refreshedAt === null) return null
-    const sites = ready.provider.settings.filter((field) => field.bindsCredential).map((field) => [field.key, ready.settings[field.key]])
-    const account = this.credential(ready.provider, instance)?.account
-    const binding = createHash('sha256').update(JSON.stringify([id, instance, sites, account ?? ready.credential.payload])).digest('hex')
+    const binding = this.sourceBinding(id, instance, ready)
     const scope = createHash('sha256').update(JSON.stringify(Object.entries(ready.settings).sort(([a], [b]) => a.localeCompare(b)))).digest('hex')
     const handled = new Set([...this.tasks.importedKeys(id, instance), ...this.dismissals.dismissedIssues(id, instance), ...this.conversations?.investigations(id, instance).keys() ?? []])
     return { provider: id, instance, binding, scope, issues: state.found, handled, healthy: state.problem === null, refreshedAt: state.refreshedAt }

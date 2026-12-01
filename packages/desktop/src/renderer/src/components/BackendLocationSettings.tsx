@@ -10,9 +10,7 @@ import { CopyButton } from './CopyButton'
 import { WarningIcon } from './icons'
 import { SettingsRow } from './SettingsControls'
 
-// 设置 → 后端位置, on a build that can run its backend on another Linux machine: a WSL distro on
-// Windows (docs/WSL.md), a server over SSH anywhere (docs/REMOTE.md). Where it runs, where it
-// should, and what to do when that machine would not take it.
+// 设置 → 工作区 → 运行位置. See docs/WSL.md and docs/REMOTE.md.
 
 const LOCAL = 'local'
 const WSL_PREFIX = 'wsl:'
@@ -236,6 +234,16 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
   return (
     <>
       <SettingsRow
+        label={t('BackendLocation.running')}
+        description={fellBack ? fellBackText(chosen) : undefined}
+        control={() => (
+          <span className="backend-location-running" data-fell-back={fellBack || undefined}>
+            {fellBack && <WarningIcon />}
+            {state.running !== 'local' ? locationLabel(state.chosen) : t('BackendLocation.local')}
+          </span>
+        )}
+      />
+      <SettingsRow
         label={t('BackendLocation.choose')}
         description={[state.wsl ? t('BackendLocation.chooseDescription') : null, state.ssh ? t('BackendLocation.chooseDescriptionSsh') : null].filter(Boolean).join(' ')}
         control={() => (
@@ -283,16 +291,6 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
           <div>{recheck}</div>
         </div>
       )}
-      <SettingsRow
-        label={t('BackendLocation.running')}
-        description={fellBack ? fellBackText(chosen) : undefined}
-        control={() => (
-          <span className="backend-location-running" data-fell-back={fellBack || undefined}>
-            {fellBack && <WarningIcon />}
-            {state.running !== 'local' ? locationLabel(state.chosen) : t('BackendLocation.local')}
-          </span>
-        )}
-      />
       {state.newerBackend && state.running === 'ssh' && (
         <div className="backend-location-block backend-location-problem" role="status">
           <p className="backend-location-problem-title"><WarningIcon />{t('BackendLocation.newerBackend', { version: state.newerBackend })}</p>

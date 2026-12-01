@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { StyleSheet, Text, TextInput, View } from 'react-native'
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import * as Clipboard from 'expo-clipboard'
@@ -6,7 +6,7 @@ import { Camera, ClipboardPaste, ShieldCheck } from 'lucide-react-native'
 import { decodePairingCode } from '@antumi/protocol'
 import { Button, Card, Screen, confirmTap } from '../components/ui'
 import { t } from '../i18n'
-import { pop, reset } from '../navigation'
+import { pop, useNavigation, type Route } from '../navigation'
 import { pair } from '../session'
 import { mono, radius, space, type, useTheme } from '../theme'
 
@@ -23,39 +23,45 @@ function CodeBoxes({ code }: { code: string }) {
   )
 }
 
-export function PairScreen({ link: opened }: { link?: string | undefined }) {
+export function PairScreen({ route }: { route: Extract<Route, { name: 'pair' }> }) {
+  const opened = route.link
   const theme = useTheme()
   const [permission, requestPermission] = useCameraPermissions()
   const [link, setLink] = useState(opened ?? '')
   const [code, setCode] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const started = useRef(false)
+  const pending = useRef<AbortController | null>(null)
 
   const start = async (text: string) => {
-    if (started.current) return
+    if (pending.current) return
     if (!decodePairingCode(text)) {
       setError(t('notAPairingCode'))
       return
     }
-    started.current = true
+    const attempt = new AbortController()
+    pending.current = attempt
     confirmTap()
     setBusy(true)
     setError(null)
-    const failed = await pair(text, setCode)
+    const failed = await pair(text, setCode, route, attempt.signal)
+    if (pending.current !== attempt || useNavigation.getState().stack.at(-1) !== route) return
     setBusy(false)
-    started.current = false
+    pending.current = null
     if (failed) {
       setCode(null)
       setError(failed)
-      return
     }
-    reset({ name: 'conversations' })
   }
+
+  useLayoutEffect(() => () => {
+    pending.current?.abort()
+    pending.current = null
+  }, [route])
 
   useEffect(() => {
     if (opened) void start(opened)
-  }, [opened])
+  }, [route])
 
   if (code) {
     return (

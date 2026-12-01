@@ -3,12 +3,12 @@
     "name": "Antumi",
     "slug": "antumi",
     "scheme": "antumi",
-    "version": "0.1.6",
+    "version": "0.1.10",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "app.antumi.mobile",
-      "versionCode": 7,
+      "versionCode": 11,
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.USE_BIOMETRIC"
@@ -47,6 +47,7 @@
       ],
       "./plugins/abi-splits",
       "./plugins/release-signing",
+      "./plugins/conversation-notice-intent",
       [
         "expo-camera",
         {

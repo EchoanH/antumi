@@ -51,6 +51,8 @@ core 为每个阶段在自己的会话目录写入启动覆盖层，注入技能
 
 插件通过官方 ACP 的 stream 扩展提供 `_antumi/models`、`_antumi/question`、`_antumi/plan` 和权限配置项；初始化返回桥接协议版本，不兼容时在打开会话前失败。会话、模型选择、MCP 连接、图片处理、取消和持久化继续由官方 ACP 实现。
 
+插件还声明 ACP 的插话扩展（`_meta.steering.supported`）：回合进行中的 `_session/steering` 交给 `agent.steer()`，在下一步的边界接住；没有回合时回 `promptRequired`，不让它自己开一轮。只收文字，带图片的插话被拒后排到回合结束。
+
 core 使用通用 ACP driver，按握手能力调用 `session/resume`。计划映射到共享计划卡；批准时先确认权限切换，再回复批准。取消后仍不退出的进程由 daemon 按宽限期终止。会话绑定目录，没有原生 fork 的场景沿用 Antumi 的移交。
 
 新增 Agent 类型将 core 协议递增到 16，旧客户端会拒绝不匹配的 core；桌面端与远程 core 同步更新即可，数据库无需迁移，daemon 协议不变。

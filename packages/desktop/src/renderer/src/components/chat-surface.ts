@@ -43,6 +43,9 @@ export type ChatSurface = {
   // Forks the conversation at a message into a new one; null where it cannot be (a task's, or
   // a core without forks).
   fork: ((item: ChatItem) => void) | null
+  // Edits one of the user's messages where it is, or forks before it where it cannot be; absent
+  // where neither is offered.
+  edit?: ((item: Extract<ChatItem, { kind: 'user' }>) => void) | null
 }
 
 export const ChatSurfaceContext = createContext<ChatSurface | null>(null)
@@ -54,7 +57,7 @@ export function useChatSurface(): ChatSurface {
 }
 
 // A free conversation: its own inspector, its projects' changes, and chat mode to continue in.
-export function conversationSurface(conversation: Conversation, handoff: ((agent?: AgentKind) => void) | null = null, fork: ((item: ChatItem) => void) | null = null): ChatSurface {
+export function conversationSurface(conversation: Conversation, handoff: ((agent?: AgentKind) => void) | null = null, fork: ((item: ChatItem) => void) | null = null, edit: ChatSurface['edit'] = null): ChatSurface {
   return {
     inspector: 'conversation',
     sourceUpdates: conversation.source ? { kind: 'conversation', id: conversation.id } : undefined,
@@ -73,6 +76,7 @@ export function conversationSurface(conversation: Conversation, handoff: ((agent
     savePlan: null,
     planNote: () => null,
     handoff,
-    fork
+    fork,
+    edit
   }
 }

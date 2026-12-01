@@ -1,9 +1,10 @@
-import { SupportActions } from './ContactAuthor'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { VisualizationReference } from '@antumi/protocol'
 import { useCore } from '../core-store'
 import { getLocale, t } from '../i18n'
 import { askConfirm } from '../confirm-dialog'
+import { previewOutside } from '../agent-preview'
+import { PreviewPermission } from './ChatPreviewSet'
 import { VisualizationMessage, visualizationState, type VisualizationPanel } from '../visualization-bridge'
 import { RefreshIcon } from './icons'
 import './chat-visualization.css'
@@ -21,6 +22,7 @@ export function ChatVisualization({ scope, reference }: { scope: VisualizationSc
   const [generation, setGeneration] = useState(0)
   const [src, setSrc] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [outside, setOutside] = useState(false)
   const [height, setHeight] = useState(280)
   const [panels, setPanels] = useState<VisualizationPanel[]>([])
   const [controls, setControls] = useState(false)
@@ -29,13 +31,14 @@ export function ChatVisualization({ scope, reference }: { scope: VisualizationSc
   const bridge = useMemo(() => crypto.randomUUID(), [scope.conversationId, scope.stageId, reference.path, generation])
   const key = `antumi.visualization:${scope.conversationId}:${scope.stageId}:${reference.path}`
   const supported = Boolean(rpc?.features.includes('inline-visualizations') && window.antumi?.visualizationCreate)
+  const canAuthorize = rpc?.features.includes('scoped-agent-previews') ?? false
   const title = reference.title ?? reference.path.split(/[\\/]/).at(-1) ?? t('ChatVisualization.title')
   useEffect(() => {
     if (!rpc || !supported || !container.current) return
     let canceled = false
     let pageUrl: string | null = null
     let timer: ReturnType<typeof setTimeout> | undefined
-    setSrc(null); setError(null); setPanels([])
+    setSrc(null); setError(null); setOutside(false); setPanels([])
     void rpc.call('visualizations.read', { ...scope, path: reference.path }).then(async (file) => {
       if (canceled || !container.current) return
       if (!file) { setError(t('ChatVisualization.unavailable')); return }
@@ -48,7 +51,11 @@ export function ChatVisualization({ scope, reference }: { scope: VisualizationSc
       pageUrl = url
       setSrc(url)
       timer = setTimeout(() => { if (!canceled) setError(t('ChatVisualization.timeout')) }, 30_000)
-    }).catch(() => { if (!canceled) setError(t('ChatVisualization.unavailable')) })
+    }).catch((error) => {
+      if (canceled) return
+      if (canAuthorize && previewOutside(error)) setOutside(true)
+      else setError(t('ChatVisualization.unavailable'))
+    })
     const post = (data: object) => frame.current?.contentWindow?.postMessage({ antumiVisualization: bridge, ...data }, '*')
     const onMessage = (event: MessageEvent<unknown>) => {
       if (event.source !== frame.current?.contentWindow) return
@@ -88,7 +95,7 @@ export function ChatVisualization({ scope, reference }: { scope: VisualizationSc
     const appearance = window.matchMedia('(prefers-color-scheme: dark)')
     appearance.addEventListener('change', updateTheme)
     return () => { canceled = true; clearTimeout(timer); window.removeEventListener('message', onMessage); observer.disconnect(); appearance.removeEventListener('change', updateTheme); if (pageUrl) void window.antumi?.visualizationRemove?.(pageUrl) }
-  }, [rpc, supported, scope.conversationId, scope.stageId, reference.path, generation, bridge, key, getLocale()])
+  }, [rpc, supported, canAuthorize, scope.conversationId, scope.stageId, reference.path, generation, bridge, key, getLocale()])
   const change = (panel: string, control: string, value: string | number | boolean) => frame.current?.contentWindow?.postMessage({ antumiVisualization: bridge, kind: 'control', panel, control, value }, '*')
   return <div ref={container} className="chat-visualization" data-wide={reference.mode === 'wide' || undefined} data-expanded={expanded || undefined} onPointerEnter={() => setAwake(true)}>
     <div className="chat-preview-head">
@@ -100,8 +107,9 @@ export function ChatVisualization({ scope, reference }: { scope: VisualizationSc
       </span>
     </div>
     {!supported ? <p className="chat-preview-note muted">{t('ChatVisualization.upgrade')}</p> : <>
-      {error && <div className="chat-preview-note muted" role="status">{error}<SupportActions error={error} /></div>}
-      {!src && !error && <p className="chat-preview-note muted">{t('ChatPreviewCard.preparingPreview')}</p>}
+      {error && <div className="chat-preview-note muted" role="status">{error}</div>}
+      {outside ? <PreviewPermission conversationId={scope.conversationId} path={reference.path} refresh={() => setGeneration((n) => n + 1)} />
+        : !src && !error && <p className="chat-preview-note muted">{t('ChatPreviewCard.preparingPreview')}</p>}
       {src && <iframe ref={frame} key={generation} title={title} className="chat-visualization-frame" src={src} sandbox="allow-scripts" referrerPolicy="no-referrer" style={{ height: Math.min(expanded ? 10_000 : 800, height) }} inert={!awake} />}
       {controls && panels.length > 0 && <div className="chat-visualization-controls">
         {panels.map((panel) => <fieldset key={panel.id}><legend>{panel.label || title}</legend>{panel.controls.map((control) => <label key={control.id}>

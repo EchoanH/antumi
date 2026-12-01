@@ -1,8 +1,11 @@
+import { fetchWithAgentProxy } from '../../agent-proxy'
 import { readFile } from 'node:fs/promises'
 import { z } from 'zod'
 import type { UsageWindow } from '@antumi/protocol'
 import { fetchUsageJson, parseJson, UsageFetchError, type UsageReading } from '../../usage-source'
 import { ANTIGRAVITY_VERSION, antigravityTokenFile } from './antigravity-runtime'
+import { activeAntigravityBackend } from './antigravity-backend'
+import { readManagedCredential, readAgyCliCredential, readAntigravityMeta, findOAuthClientTemplate, toManagedToken, refreshHash, refreshAgyCliAccessTokenSilently, clearAgyAccessTokenCache } from './antigravity-credentials'
 
 // What the server's own /usage asks (ccpa_client.retrieve_user_quota_summary in 1.4.1): CCPA's
 // quota summary for the project its sign-in resolved. Free and Pro accounts are served from the
@@ -35,9 +38,9 @@ async function accessToken(credential: Credential, now = Date.now()): Promise<st
   const kept = tokens.get(credential.refresh_token)
   if (kept && kept.until > now) return kept.token
   const body = new URLSearchParams({ client_id: credential.client_id, client_secret: credential.client_secret, refresh_token: credential.refresh_token, grant_type: 'refresh_token' })
-  let response: Response
+  let response: Awaited<ReturnType<typeof fetchWithAgentProxy>>
   try {
-    response = await fetch(credential.token_uri, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body, signal: AbortSignal.timeout(10_000) })
+    response = await fetchWithAgentProxy('antigravity', credential.token_uri, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body, signal: AbortSignal.timeout(10_000) })
   } catch (error) {
     throw new UsageFetchError('request-failed', error instanceof Error ? error.message : String(error))
   }
@@ -86,21 +89,56 @@ export function parseAntigravityQuota(body: unknown): UsageWindow[] {
   }))
 }
 
-export async function readAntigravityUsage(): Promise<UsageReading> {
-  const credential = await readAntigravityCredential()
-  if (!credential) return { signedIn: false }
-  // Saved before its onboarding finished: the server resolves the project at its next start.
-  if (!credential.project_id) return { signedIn: true, windows: [], plan: null }
-  const headers = { Authorization: `Bearer ${await accessToken(credential)}`, 'Content-Type': 'application/json', 'User-Agent': antigravityUserAgent() }
-  const body = JSON.stringify({ project: credential.project_id })
+const projectIds = new Map<string, string>()
+const Project = z.object({ cloudaicompanionProject: z.union([z.string(), z.object({ id: z.string() })]).optional() })
+
+export async function readAntigravityUsage(home?: string): Promise<UsageReading> {
+  const backend = await activeAntigravityBackend()
+  const [managed, agy] = await Promise.all([readManagedCredential(home), readAgyCliCredential(home)])
+  const useAgy = backend === 'agy-cli' ? agy !== null : managed === null && agy !== null
+  const credential = useAgy ? null : managed
+  const refreshToken = credential?.refresh_token ?? agy?.token.refresh_token
+  if (!refreshToken) return { signedIn: false }
+  let bearer: string
+  if (credential) bearer = await accessToken(credential)
+  else if (agy?.token.access_token && Date.parse(agy.token.expiry) > Date.now() + EARLY_MS) bearer = agy.token.access_token
+  else {
+    const template = await findOAuthClientTemplate(home)
+    if (!agy) return { signedIn: false }
+    const cached = tokens.get(refreshToken)
+    bearer = cached && cached.until > Date.now() ? cached.token : template
+      ? await accessToken(toManagedToken(agy, template))
+      : (await refreshAgyCliAccessTokenSilently(agy)).accessToken
+  }
+  const headers = { Authorization: 'Bearer ' + bearer, 'Content-Type': 'application/json', 'User-Agent': antigravityUserAgent() }
+  const meta = await readAntigravityMeta(home)
+  // A stale identity cache must never supply another account's Cloud project.
+  const hash = refreshHash(refreshToken)
+  let project = (managed?.refresh_token === refreshToken ? managed.project_id : '') || (meta?.projectRefreshHash === hash ? meta.projectId : null) || projectIds.get(refreshToken)
+  let loadFailure: unknown = null
+  if (!project) {
+    for (const endpoint of ENDPOINTS) {
+      try {
+        const data = Project.parse(await fetchUsageJson(endpoint + '/v1internal:loadCodeAssist', headers, JSON.stringify({ metadata: { ideType: 'ANTIGRAVITY', platform: 'PLATFORM_UNSPECIFIED', pluginType: 'GEMINI' } }), undefined, 'antigravity'))
+        project = typeof data.cloudaicompanionProject === 'string' ? data.cloudaicompanionProject : data.cloudaicompanionProject?.id
+        if (project) { projectIds.set(refreshToken, project); break }
+      } catch (error) {
+        if (error instanceof UsageFetchError && error.code === 'auth-expired') { tokens.delete(refreshToken); clearAgyAccessTokenCache(refreshToken); throw error }
+        loadFailure = error instanceof UsageFetchError ? error : new UsageFetchError('request-failed', error instanceof Error ? error.message : String(error))
+      }
+    }
+  }
+  if (!project && loadFailure) throw loadFailure
+  if (!project) return { signedIn: true, windows: [], plan: null }
+  const body = JSON.stringify({ project })
   let failure: unknown = null
   for (const endpoint of ENDPOINTS) {
     try {
-      const windows = parseAntigravityQuota(await fetchUsageJson(`${endpoint}/v1internal:retrieveUserQuotaSummary`, headers, body))
+      const windows = parseAntigravityQuota(await fetchUsageJson(endpoint + '/v1internal:retrieveUserQuotaSummary', headers, body, undefined, 'antigravity'))
       if (windows.length) return { signedIn: true, windows, plan: null }
     } catch (error) {
-      if (error instanceof UsageFetchError && error.code === 'auth-expired') tokens.delete(credential.refresh_token)
-      failure = error
+      if (error instanceof UsageFetchError && error.code === 'auth-expired') { tokens.delete(refreshToken); clearAgyAccessTokenCache(refreshToken) }
+      failure = error instanceof UsageFetchError ? error : new UsageFetchError('request-failed', error instanceof Error ? error.message : String(error))
     }
   }
   if (failure) throw failure

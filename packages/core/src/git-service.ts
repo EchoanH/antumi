@@ -1,6 +1,6 @@
 import path from 'node:path'
 import type { AgentKind, GitTarget, GitAction, GitResult, GitStatus, GitHistory, GitDetail, GitComparison, GitOutgoing, GitProject, FileDiff } from '@antumi/protocol'
-import { checkGitOperation } from '@antumi/protocol'
+import { checkGitOperation, PLAN_TOOLS } from '@antumi/protocol'
 import type { TaskService } from './task-service'
 import type { ConversationService } from './conversation-service'
 import { git, gitOrNull } from './git-changes'
@@ -124,9 +124,15 @@ export class GitService {
   }
 
   // Holds the repositories' lock for run, and refuses while an agent works in one of those checkouts.
-  async withRepositories<T>(dirs: readonly string[], run: () => Promise<T>): Promise<T> {
+  async withRepositories<T>(dirs: readonly string[], run: () => Promise<T>, { exceptConversationId, switchTo }: { exceptConversationId?: string; switchTo?: string } = {}): Promise<T> {
     return this.locking(dirs, async () => {
-      for (const dir of dirs) if (await this.busy(dir)) throw new Rejection('chat-busy')
+      for (const dir of dirs) {
+        const blocker = await this.checkoutBlocker(dir, exceptConversationId)
+        if (!blocker) continue
+        if (!switchTo) throw new Rejection('chat-busy')
+        const branch = switchTo.replace(/^refs\/(heads|remotes)\//, '')
+        throw new Rejection('branch-switch-busy', `目标分支「${branch}」。${blocker}`)
+      }
       return run()
     })
   }
@@ -147,19 +153,35 @@ export class GitService {
     } finally { this.unlock(keys) }
   }
 
-  // Whether an agent works, waits or starts in dir's checkout. One in another worktree of the same
+  // Which agent works, waits or starts in dir's checkout. One in another worktree of the same
   // repository is on a branch of its own, so it is no reason to hold git here.
-  private async busy(dir: string): Promise<boolean> {
+  private async checkoutBlocker(dir: string, exceptConversationId?: string): Promise<string | null> {
     const checkout = await checkoutKey(dir)
-    if (!checkout) return false
+    if (!checkout) return null
+    const project = path.basename(dir)
     for (const task of this.tasks.list()) {
-      if (this.tasks.isLaunching(task.id)) for (const repo of task.repos) if (await checkoutKey(repo.worktreePath ?? repo.path) === checkout) return true
+      if (!this.tasks.isLaunching(task.id)) continue
+      for (const repo of task.repos) {
+        if (await checkoutKey(repo.worktreePath ?? repo.path) === checkout) {
+          return `任务「${task.title}」正在使用「${project}」启动。请等该任务的会话空闲后重试。`
+        }
+      }
     }
     for (const conversation of this.conversations.listAll()) {
+      if (conversation.id === exceptConversationId) continue
       if (!conversation.starting && !this.conversations.isGitPending(conversation.id) && (!conversation.sessionId || conversation.chat?.turn === 'idle')) continue
-      for (const project of conversation.projectPaths) if (await checkoutKey(project) === checkout) return true
+      for (const folder of conversation.projectPaths) {
+        if (await checkoutKey(folder) !== checkout) continue
+        const title = `会话「${conversation.title}」`
+        if (conversation.chat?.turn === 'awaiting') {
+          const request = conversation.chat.request
+          const waiting = request?.tool && PLAN_TOOLS.has(request.tool) ? '计划审批' : '你的确认或回复'
+          return `${title}正在使用项目「${project}」，等待${waiting}。请回到该会话处理，等它空闲后重试。`
+        }
+        return `${title}正在使用「${project}」的工作目录。请等该会话空闲后重试。`
+      }
     }
-    return false
+    return null
   }
 
   // Tasks share a few repositories: each folder is asked for its repository once, all at the same time.
@@ -179,7 +201,7 @@ export class GitService {
     const [head, sha, listing, worktrees, remotes, protectedRefs, busy, operation, conflicts, tags, reflog, binding] = await Promise.all([
       projectHead(dir), gitOrNull(dir, ['rev-parse', 'HEAD']),
       git(dir, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:track,nobracket)', 'refs/heads', 'refs/remotes']),
-      gitWorktreeFields(dir), git(dir, ['remote']), this.protectedRefs(key), this.busy(dir), gitOperation(dir), conflictFiles(dir),
+      gitWorktreeFields(dir), git(dir, ['remote']), this.protectedRefs(key), this.checkoutBlocker(dir), gitOperation(dir), conflictFiles(dir),
       git(dir, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(*objectname)%00%(objecttype)%00%(*objecttype)', 'refs/tags']),
       gitOrNull(dir, ['reflog', 'show', '--format=%gs', '--max-count=500', 'HEAD']), this.taskAt(dir)
     ])
@@ -304,7 +326,7 @@ export class GitService {
     this.changed()
     try {
       const status = await this.status(target)
-      const blocker = checkGitOperation(target.kind, action, !ownTurn && await this.busy(dir), status)
+      const blocker = checkGitOperation(target.kind, action, !ownTurn && Boolean(await this.checkoutBlocker(dir)), status)
       if (blocker) throw new Rejection(blocker)
       const binding = await this.taskAt(dir)
       const expectedBranch = target.kind === 'task' ? this.tasks.get(target.id).repos.find((repo) => repo.path === target.project)?.branch : binding?.repo.branch

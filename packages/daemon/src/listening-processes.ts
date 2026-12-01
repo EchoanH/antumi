@@ -103,9 +103,21 @@ export async function readProcessOwners(pids: readonly number[], platform: NodeJ
   return parseProcessOwners(text)
 }
 
+const WINDOWS_PROCESSES = "@(Get-CimInstance Win32_Process | Where-Object {$null -ne $_.CreationDate} | ForEach-Object {@{pid=[int]$_.ProcessId;parentPid=[int]$_.ParentProcessId;startedAt=$_.CreationDate.ToUniversalTime().ToString('o');command=$_.Name}})"
+
+// Every process with its parent, without the listening sockets.
+export async function readProcessTable(platform: NodeJS.Platform = process.platform): Promise<ProcessIdentity[]> {
+  if (platform === 'win32') {
+    const script = `$ErrorActionPreference='Stop'; @{processes=${WINDOWS_PROCESSES}} | ConvertTo-Json -Depth 4 -Compress`
+    return ProcessSnapshotData.pick({ processes: true }).parse(JSON.parse(await output('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script]))).processes
+  }
+  if (platform !== 'darwin' && platform !== 'linux') throw new Error(`unsupported platform: ${platform}`)
+  return parseProcesses(await output('ps', ['-axo', 'pid=,ppid=,lstart=,comm=']))
+}
+
 export async function readListeningProcesses(platform: NodeJS.Platform = process.platform): Promise<ProcessSnapshot> {
   if (platform === 'win32') {
-    const script = "$ErrorActionPreference='Stop'; $procs=@(Get-CimInstance Win32_Process | Where-Object {$null -ne $_.CreationDate} | ForEach-Object {@{pid=[int]$_.ProcessId;parentPid=[int]$_.ParentProcessId;startedAt=$_.CreationDate.ToUniversalTime().ToString('o');command=$_.Name}}); $ports=@(Get-NetTCPConnection -State Listen | ForEach-Object {@{pid=[int]$_.OwningProcess;address=$_.LocalAddress;port=[int]$_.LocalPort}}); @{processes=$procs;listeners=$ports} | ConvertTo-Json -Depth 4 -Compress"
+    const script = `$ErrorActionPreference='Stop'; $procs=${WINDOWS_PROCESSES}; $ports=@(Get-NetTCPConnection -State Listen | ForEach-Object {@{pid=[int]$_.OwningProcess;address=$_.LocalAddress;port=[int]$_.LocalPort}}); @{processes=$procs;listeners=$ports} | ConvertTo-Json -Depth 4 -Compress`
     return ProcessSnapshotData.parse(JSON.parse(await output('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script])))
   }
   if (platform !== 'darwin' && platform !== 'linux') throw new Error(`unsupported platform: ${platform}`)
@@ -114,7 +126,7 @@ export async function readListeningProcesses(platform: NodeJS.Platform = process
     try {
       const [ipv4, ipv6] = await Promise.all([output('ss', ['-H', '-ltnp', '-4']), output('ss', ['-H', '-ltnp', '-6'])])
       listeners = [...parseSs(ipv4, 4), ...parseSs(ipv6, 6)]
-      return { processes: parseProcesses(await output('ps', ['-axo', 'pid=,ppid=,lstart=,comm='])), listeners }
+      return { processes: await readProcessTable(platform), listeners }
     } catch {
       // Minimal Linux installations may have lsof in place of iproute2.
     }
@@ -126,7 +138,7 @@ export async function readListeningProcesses(platform: NodeJS.Platform = process
     if (typeof error === 'object' && error !== null && 'code' in error && error.code === 1 && 'stderr' in error && error.stderr === '') listeners = []
     else throw error
   }
-  return { processes: parseProcesses(await output('ps', ['-axo', 'pid=,ppid=,lstart=,comm='])), listeners }
+  return { processes: await readProcessTable(platform), listeners }
 }
 
 export async function stopListeningProcess(identity: ProcessIdentity): Promise<void> {

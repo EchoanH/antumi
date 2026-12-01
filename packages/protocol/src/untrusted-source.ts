@@ -10,7 +10,10 @@ const INVISIBLE = /[\u0000-\u0008\u000B-\u001F\u007F‪-‮⁦-⁩]/g
 // Where each snapshot image sits on this machine; null once the file is gone.
 export type SnapshotImagePath = { name: string; path: string | null }
 
-const clean = (text: string) => text.replace(INVISIBLE, '').replace(CLOSING_TAG, '<\\/untrusted-source')
+// Text someone else wrote, without what a reader would not see in it.
+export const withoutInvisible = (text: string): string => text.replace(INVISIBLE, '')
+
+const clean = (text: string) => withoutInvisible(text).replace(CLOSING_TAG, '<\\/untrusted-source')
 
 function imageList(images: readonly SnapshotImagePath[]): string | null {
   if (images.length === 0) {

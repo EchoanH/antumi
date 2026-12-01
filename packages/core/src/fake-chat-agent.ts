@@ -6,7 +6,7 @@ type PipeSession = { output: string; exitCode: number | null; stderr: string; io
 // For tests: a daemon whose pipe sessions answer like Claude Code in stream-json mode (its PTY
 // sessions stay silent). Events go to `deliver`, which a test points at whatever handles them.
 // A catalog as Claude Code lists it: the default and two others, one of them without efforts.
-const FAKE_MODELS = [
+const FAKE_MODELS: readonly Record<string, unknown>[] = [
   { value: 'default', resolvedModel: 'claude-sonnet-5', displayName: 'Default', supportedEffortLevels: ['low', 'high'] },
   { value: 'sonnet', resolvedModel: 'claude-sonnet-5', displayName: 'Sonnet', supportedEffortLevels: ['low', 'high'] },
   { value: 'haiku', resolvedModel: 'claude-haiku-4-5', displayName: 'Haiku' }
@@ -23,6 +23,7 @@ export function fakeChatDaemon() {
   const released: string[] = []
 
   const fake = {
+    features: ['agent-cli-maintenance', 'clean-pipe', 'unset-env'],
     assertConnected() {},
     sessions,
     writes,
@@ -34,9 +35,11 @@ export function fakeChatDaemon() {
     deliver: (_event: DaemonEvent) => {},
     // Whether a new session answers the initialize request by itself, and with which models.
     answerInit: true,
-    models: FAKE_MODELS as readonly Record<string, unknown>[],
+    models: FAKE_MODELS,
     // A stubborn process lets stop-sequence tests observe escalation before ending it explicitly.
     exitOnKill: true,
+    // What a session answers rewind_files with.
+    filesRewound: { canRewind: true, filesChanged: ['/work/a.txt'], insertions: 1, deletions: 1 } as Record<string, unknown>,
     // What a session prints for each user message; by default a reply and a finished turn.
     reply: (sessionId: string, text: string) => {
       fake.emit(sessionId, { type: 'assistant', uuid: `uuid-${text}`, message: { id: `msg-${text}`, content: [{ type: 'text', text: `echo: ${text}` }] }, parent_tool_use_id: null })
@@ -68,9 +71,10 @@ export function fakeChatDaemon() {
     spawnCliUpgrade: () => { throw new Error('upgrade not mocked') },
     portsList: () => [],
     portsStop: () => ({ ok: true }),
+    processUnder: () => ({ under: true }),
     awakeSet: () => ({ active: false, supported: true, problem: null }),
     awakeStatus: () => ({ active: false, supported: true, problem: null }),
-    info: () => ({ version: '0.0.0', pid: process.pid }),
+    info: () => ({ version: '0.0.0', pid: process.pid, features: fake.features }),
     retire: () => ({ retired: false, live: 0 }),
     spawn: (params) => {
       ptySpawns.push(params)
@@ -107,6 +111,14 @@ export function fakeChatDaemon() {
             fake.emit(sessionId, { type: 'control_response', response: { subtype: 'success', request_id: requestId, response: { mode } } })
             fake.emit(sessionId, { type: 'system', subtype: 'status', status: null, permissionMode: mode })
           })
+        }
+        // Its checkpoints of the files: put back, or what would be, as Claude answers rewind_files.
+        const rewound = /"request_id":"(antumi-rewind-\d+)","request":\{"subtype":"rewind_files"/.exec(text)
+        if (rewound) {
+          const requestId = rewound[1]
+          // Only a dry run names the files, as Claude Code 2.1.310 answers.
+          const response = text.includes('"dry_run":true') ? fake.filesRewound : { canRewind: true, skippedLinks: 0 }
+          queueMicrotask(() => fake.emit(sessionId, { type: 'control_response', response: { subtype: 'success', request_id: requestId, response } }))
         }
         const user = typeof frame === 'object' && frame !== null && Reflect.get(frame, 'type') === 'user'
         if (user) {

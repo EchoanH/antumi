@@ -1,5 +1,6 @@
 import { ClaudeTokenUsage, claudeMetering, withoutCost } from '../../model-metering'
-import type { ModelMetering } from '@antumi/protocol'
+import type { FileRewind, ModelMetering } from '@antumi/protocol'
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { browserToolKind, ChatPermissionMode, CONTEXT_COMPACTED, RESERVED_MCP_SERVER_NAME, takeImageMarkers, toolImagePath, type ChatCommand, type ChatDiff, type ChatImage, type ChatModel, type ChatOption, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
 import { offeredCommand } from '../../agent-commands'
@@ -13,6 +14,7 @@ import { addedPatch, editPatch } from '../../chat-diff'
 import { ChatQueue } from '../../chat-queue'
 import { StageState } from '../../chat-stage-state'
 import { CLAUDE_TASK_TOOLS, ClaudeTasks } from './claude-tasks'
+import { CLAUDE_1M_CONTEXT, parseClaudeModelId } from '../../provider-request'
 import { Rejection } from '../../rejection'
 import { loggedRefusal, rateLimitReport, refusalResetsAt, usageLimitText } from './claude-usage'
 import { mergeUsageReports, type UsageReport } from '../../usage-source'
@@ -27,6 +29,7 @@ const INTERRUPT_PREFIX = 'antumi-interrupt-'
 const SUGGESTIONS_PREFIX = 'antumi-suggestions-'
 const OPTION_PREFIX = 'antumi-option-'
 const STOP_PREFIX = 'antumi-stop-'
+const REWIND_PREFIX = 'antumi-rewind-'
 const MAX_PATCH = 50_000
 // The API's limit for one image; the store takes twice that.
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -58,7 +61,6 @@ export const CLAUDE_MODE_NAMES: Record<string, string> = {
   auto: 'auto',
   bypass: 'bypassPermissions'
 }
-const ONE_MILLION = 1_000_000
 const CHOSEN: Record<string, string> = { allowed: 'allow', allowedForSession: 'allowForSession', denied: 'deny' }
 
 const Head = z.looseObject({ type: z.string() })
@@ -115,6 +117,7 @@ const TIME_LIMIT = /reaching its background time limit/
 const ModelRow = z.looseObject({
   value: z.string(),
   resolvedModel: z.string().nullish(),
+  defaultValue: z.string().nullish(),
   displayName: z.string().nullish(),
   description: z.string().nullish(),
   supportedEffortLevels: z.array(z.string()).catch([]).optional(),
@@ -220,7 +223,8 @@ const Answered = z.looseObject({
   updatedInput: Input.optional(),
   updatedPermissions: z.array(z.unknown()).optional()
 })
-const OutgoingUser = z.looseObject({ message: z.looseObject({ content: z.string() }) })
+const OutgoingUser = z.looseObject({ message: z.looseObject({ content: z.string() }), uuid: z.string().optional() })
+const FilesRewound = z.looseObject({ canRewind: z.boolean(), filesChanged: z.array(z.string()).optional(), insertions: z.number().optional(), deletions: z.number().optional(), error: z.string().optional() })
 const Questions = z.array(z.looseObject({
   question: z.string(),
   header: z.string().optional(),
@@ -255,9 +259,9 @@ function modelRows(value: unknown): ModelRow[] {
 // A provider's models as catalog rows. The API names a model without the [1m] the CLI is told it
 // by, so that is what a turn reports; the provider's default stands for the CLI's own.
 function providerRows(models: readonly ChatModel[]): ModelRow[] {
-  const rows = models.map((model) => ({ value: model.id, resolvedModel: model.id.replace(/\[1m\]$/, ''), displayName: model.label, description: model.description, supportedEffortLevels: [...model.efforts], supportsAutoMode: false }))
+  const rows = models.map((model) => ({ value: model.id, resolvedModel: parseClaudeModelId(model.id).id, displayName: model.label, description: model.description, supportedEffortLevels: [...model.efforts], supportsAutoMode: false }))
   const fallback = models.find((model) => model.isDefault) ?? models[0]
-  return fallback ? [...rows, { value: 'default', resolvedModel: fallback.id.replace(/\[1m\]$/, '') }] : rows
+  return fallback ? [...rows, { value: 'default', resolvedModel: parseClaudeModelId(fallback.id).id, defaultValue: fallback.id }] : rows
 }
 
 // Names with a leading __ are the CLI's own plumbing, not for a person to type.
@@ -404,6 +408,10 @@ export class ClaudeStream implements ChatDriver {
   // stopped was stopped by them.
   private readonly stopsAsked = new Map<string, string>()
   private stops = 0
+  // The checkpoint each message named as it went out, by its ref, and the answers to rewind_files.
+  private readonly checkpoints = new Map<string, string>()
+  private readonly fileRewinds = new Map<string, FileRewind>()
+  private rewinds = 0
   // What reported back, in order, each opening a turn of the CLI's own.
   private reported: BackgroundKind[] = []
   // Output tokens of the running turn's messages so far, for the working line.
@@ -465,6 +473,8 @@ export class ClaudeStream implements ChatDriver {
   }
 
   apply(record: ChatRecord): void {
+    if (record.dir === 'out' && record.ref) this.items.beginDelivery(record.ref)
+    if (record.dir === 'receipt' || record.dir === 'undelivered') this.items.rememberDelivery(record.ref, record.dir === 'receipt' ? 'submitted' : 'undelivered', record.at)
     if (record.dir === 'out' && record.ref && record.references) this.items.rememberReferences(record.ref, record.references)
     switch (record.dir) {
       case 'in':
@@ -574,8 +584,10 @@ export class ClaudeStream implements ChatDriver {
     return true
   }
 
+  // Each message goes with an id of its own, which names the checkpoint Claude takes of the files
+  // as it goes; never a ref, which a retry sends again and Claude would drop as a repeat.
   private userMessage(text: string, images: readonly ChatImageFile[]): ChatOutgoing {
-    const logged = { type: 'user', message: { role: 'user', content: text } }
+    const logged = { type: 'user', message: { role: 'user', content: text }, uuid: randomUUID() }
     if (images.length === 0) return { wire: logged, logged }
     const blocks = images.map((image) => {
       const bytes = image.read()
@@ -583,7 +595,18 @@ export class ClaudeStream implements ChatDriver {
       return { type: 'image', source: { type: 'base64', media_type: image.mime, data: Buffer.from(bytes).toString('base64') } }
     })
     const content = text ? [...blocks, { type: 'text', text }] : blocks
-    return { wire: { type: 'user', message: { role: 'user', content } }, logged }
+    return { wire: { type: 'user', message: { role: 'user', content }, uuid: logged.uuid }, logged }
+  }
+
+  checkpointOf(ref: string): string | null { return this.checkpoints.get(ref) ?? null }
+
+  rewindFiles(checkpoint: string, dryRun: boolean): unknown {
+    return { type: 'control_request', request_id: `${REWIND_PREFIX}${this.rewinds + 1}`, request: { subtype: 'rewind_files', user_message_id: checkpoint, ...(dryRun ? { dry_run: true } : {}) } }
+  }
+
+  fileRewind(frame: unknown): FileRewind | 'pending' {
+    const id = ControlRequest.safeParse(frame).data?.request_id
+    return (id === undefined ? undefined : this.fileRewinds.get(id)) ?? 'pending'
   }
 
   respond(requestId: string, answer: ChatAnswer): unknown[] {
@@ -712,7 +735,7 @@ export class ClaudeStream implements ChatDriver {
   }
 
   private ownRequest(requestId: string): boolean {
-    return requestId === INIT_ID || requestId === SETTINGS_ID || [INTERRUPT_PREFIX, OPTION_PREFIX, SUGGESTIONS_PREFIX, STOP_PREFIX].some((prefix) => requestId.startsWith(prefix))
+    return requestId === INIT_ID || requestId === SETTINGS_ID || [INTERRUPT_PREFIX, OPTION_PREFIX, SUGGESTIONS_PREFIX, STOP_PREFIX, REWIND_PREFIX].some((prefix) => requestId.startsWith(prefix))
   }
 
   suggestion(): string | null {
@@ -746,12 +769,15 @@ export class ClaudeStream implements ChatDriver {
 
   // The options the stage offers follow from the catalog, the model and the mode reported.
   private refreshOptions(): void {
+    const defaultRow = this.catalog.find((each) => each.value === 'default')
     const models: ChatModel[] = this.catalog.filter((row) => row.value !== 'default').map((row) => ({
       id: row.value,
       label: row.displayName ?? row.value,
       description: row.description ?? null,
       efforts: row.supportedEffortLevels ?? [],
-      isDefault: row.resolvedModel != null && row.resolvedModel === this.catalog.find((each) => each.value === 'default')?.resolvedModel,
+      isDefault: defaultRow?.defaultValue != null
+        ? row.value === defaultRow.defaultValue
+        : row.resolvedModel != null && row.resolvedModel === defaultRow?.resolvedModel,
       ...(row.supportsAutoMode ? { autoMode: true } : {})
     }))
     const current = this.currentModel()
@@ -789,13 +815,24 @@ export class ClaudeStream implements ChatDriver {
   // A listed model with a 1M context (`opus[1m]`, which the CLI reports as `<its id>[1m]`) is that
   // row under the alias that keeps the window, so a restart on it keeps the window too.
   private currentModel(): ModelRow | undefined {
-    const reported = this.reportedModel ?? this.options.preferred?.model ?? this.catalog.find((row) => row.value === 'default')?.resolvedModel
+    const defaultRow = this.catalog.find((row) => row.value === 'default')
+    const reported = this.reportedModel ?? this.options.preferred?.model ?? defaultRow?.defaultValue ?? defaultRow?.resolvedModel
     if (!reported) return undefined
     const rows = this.catalog.filter((row) => row.value !== 'default')
     const listed = (name: string) => rows.find((row) => row.value === name) ?? rows.find((row) => row.resolvedModel === name)
     const found = listed(reported)
-    const base = !found && reported.endsWith('[1m]') ? listed(reported.slice(0, -'[1m]'.length)) : undefined
-    return found ?? (base && { ...base, value: `${base.value}[1m]`, displayName: `${base.displayName ?? base.value} (1M)` })
+    if (found) return found
+    const parsed = parseClaudeModelId(reported)
+    if (parsed.oneMillion) {
+      const sameOneMillion = rows.find((row) => {
+        const model = parseClaudeModelId(row.value)
+        return model.oneMillion && (model.id === parsed.id || row.resolvedModel === parsed.id)
+      })
+      if (sameOneMillion) return sameOneMillion
+    }
+    const base = parsed.oneMillion ? listed(parsed.id) : undefined
+    if (!base || parseClaudeModelId(base.value).oneMillion) return base
+    return { ...base, value: `${base.value}[1m]`, displayName: `${base.displayName ?? base.value} (1M)` }
   }
 
   private reply(requestId: string, response: unknown): unknown {
@@ -881,7 +918,12 @@ export class ClaudeStream implements ChatDriver {
     const { subtype, session_id, model, permissionMode, detail, compact_metadata, mcp_servers } = system.data
     if (subtype === 'init' && session_id) this.sessionId = session_id
     if (subtype === 'init') unreachableMcp(mcp_servers).forEach((server) => this.items.mcpUnreachable(server.name, at))
-    if (subtype === 'init' && model) this.reportedModel = model
+    if (subtype === 'init' && model) {
+      // A provider can report the same API id for both context windows.
+      const selected = this.reportedModel ?? this.options.preferred?.model ?? this.catalog.find((row) => row.value === 'default')?.defaultValue
+      const selectedId = selected && this.options.providerModels ? parseClaudeModelId(selected) : null
+      this.reportedModel = selectedId?.oneMillion && selectedId.id === model ? model + '[1m]' : model
+    }
     // After the first turn, an init with no message before it is the CLI starting a turn of its
     // own: a subagent left working in the background has reported back.
     if (subtype === 'init' && !this.turn && this.turnsSeen > 0) {
@@ -945,10 +987,13 @@ export class ClaudeStream implements ChatDriver {
     // What the latest request sent is what the conversation now fills of the context.
     if (usage) {
       const used = (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0)
-      this.modelRequests.set(message, { model: model ?? this.currentModel()?.resolvedModel ?? this.reportedModel, input: used })
-      this.state.setContext({ used, window: this.contextWindow ?? this.guessedWindow() })
+      // Synthetic messages and providers without input counts do not empty the context.
+      if (used > 0) {
+        this.modelRequests.set(message, { model: model ?? this.currentModel()?.resolvedModel ?? this.reportedModel, input: used })
+        this.state.setContext({ used, window: this.contextWindow ?? this.guessedWindow() })
+      }
       this.turnOutput += usage.output_tokens ?? 0
-      if (this.turn) this.state.set({ turnUsage: { input: used, output: this.turnOutput } })
+      if (this.turn) this.state.set({ turnUsage: { input: used || this.state.current.turnUsage?.input || 0, output: this.turnOutput } })
     }
     for (const block of content) {
       // Each complete frame carries one block, in the order the stream indexed them.
@@ -1181,7 +1226,7 @@ export class ClaudeStream implements ChatDriver {
   // Before the first turn reports it: a 1M model says so in its name.
   private guessedWindow(): number | null {
     const names = [this.reportedModel, this.currentModel()?.value].filter((name): name is string => Boolean(name))
-    return names.some((name) => name.includes('[1m]')) ? ONE_MILLION : null
+    return names.some((name) => parseClaudeModelId(name).oneMillion) ? CLAUDE_1M_CONTEXT : null
   }
 
   // Background subagents the CLI counts as finished beyond those already settled by their own
@@ -1312,6 +1357,13 @@ export class ClaudeStream implements ChatDriver {
       if (subtype !== 'success' && this.stopsAsked.delete(requestId)) this.items.notice('warning', `没能停止后台任务：${error ?? '未知原因'}`, at)
       return
     }
+    if (requestId.startsWith(REWIND_PREFIX)) {
+      const rewound = FilesRewound.safeParse(response).data
+      this.fileRewinds.set(requestId, subtype === 'success' && rewound
+        ? { canRewind: rewound.canRewind, files: rewound.filesChanged ?? [], insertions: rewound.insertions ?? 0, deletions: rewound.deletions ?? 0, error: rewound.error ?? null }
+        : { canRewind: false, files: [], insertions: 0, deletions: 0, error: error ?? rewound?.error ?? '未知原因' })
+      return
+    }
     if (requestId === SETTINGS_ID) {
       const settings = SettingsResponse.safeParse(response)
       // The settings leave out an --effort the stage was started with, which wins over them.
@@ -1339,6 +1391,7 @@ export class ClaudeStream implements ChatDriver {
       const user = OutgoingUser.safeParse(frame)
       if (!user.success || !ref) return
       const text = user.data.message.content
+      if (user.data.uuid) this.checkpoints.set(ref, user.data.uuid)
       this.queue.sent(ref)
       this.suggested = null
       this.messages.push({ role: 'user', text: messageText(text, images), eventKey: `chat:${ref}:user`, complete: false })
@@ -1379,6 +1432,7 @@ export class ClaudeStream implements ChatDriver {
         this.interrupts++
         if (this.turn) this.stopping = true
       }
+      if (request.data?.request_id.startsWith(REWIND_PREFIX)) this.rewinds++
       return
     }
     if (head.data.type !== 'control_response') return

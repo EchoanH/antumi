@@ -1,7 +1,7 @@
 import { useId } from 'react'
 import type { ChatItem, ChatToolStatus } from '@antumi/protocol'
 import { toolIconKind, type ToolIconKind } from '../chat-tools'
-import { BookIcon, GearIcon, GlobeIcon, ImageIcon, ListIcon, PencilIcon, RobotIcon, SearchIcon, TerminalIcon } from './icons'
+import { BookIcon, BookmarkIcon, GearIcon, GlobeIcon, ImageIcon, ListIcon, PencilIcon, RobotIcon, SearchIcon, TerminalIcon } from './icons'
 
 function BrowserControlIcon() {
   return <span className="chat-browser-mark"><span className="chat-browser-mark-cursor" /></span>
@@ -41,6 +41,7 @@ const ICONS = {
   image: ImageIcon,
   agent: RobotIcon,
   list: ListIcon,
+  memory: BookmarkIcon,
   tool: GearIcon
 } satisfies Record<ToolIconKind, () => React.JSX.Element>
 

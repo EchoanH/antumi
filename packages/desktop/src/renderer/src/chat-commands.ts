@@ -1,12 +1,12 @@
 import { t } from './i18n'
-import { CHAT_COMMAND_ARGUMENTS, type ChatCommand, type SavedChatCommand } from '@antumi/protocol'
+import { CHAT_COMMAND_ARGUMENTS, commandMatches, commandOf, type ChatCommand, type SavedChatCommand } from '@antumi/protocol'
 import { isInside } from './terminal-commands'
 
 // A command the composer offers: the user's own, which it expands into the input, or the agent's,
 // which goes to the agent as typed.
 export type CommandEntry =
   | { source: 'antumi'; name: string; description: string; argumentHint: string | null; command: SavedChatCommand }
-  | { source: 'agent'; name: string; description: string; argumentHint: string | null; kind: 'command' | 'skill' }
+  | (ChatCommand & { source: 'agent'; kind: 'command' | 'skill' })
 
 export function antumiEntries(commands: readonly SavedChatCommand[], projectPaths: readonly string[]): CommandEntry[] {
   return commands
@@ -27,8 +27,28 @@ export function pinnedCommands(commands: readonly SavedChatCommand[], projectPat
     .sort((a, b) => (a.pinnedAt ?? 0) - (b.pinnedAt ?? 0))
 }
 
-export function agentEntries(commands: readonly ChatCommand[]): CommandEntry[] {
-  return commands.map((command) => ({ source: 'agent', name: command.name, description: command.description, argumentHint: command.argumentHint, kind: command.kind === 'skill' ? 'skill' : 'command' }))
+export function agentEntries(commands: readonly ChatCommand[], builtIn: readonly ChatCommand[] = []): CommandEntry[] {
+  return commands.map((command) => ({
+    ...command,
+    argumentMode: command.argumentMode ?? builtIn.find((entry) => entry.name === command.name)?.argumentMode,
+    source: 'agent',
+    kind: command.kind ?? 'command'
+  }))
+}
+
+export function isAgentCommand(text: string, entries: readonly CommandEntry[]): boolean {
+  const input = commandOf(text)
+  return input !== null && entries.some((entry) => entry.source === 'agent' && commandMatches(entry, input))
+}
+
+// Drafts only complete names; skills always wait for the user's task before being sent.
+export function commandSelection(entry: CommandEntry, complete: boolean): { text: string; send: boolean } {
+  if (complete || (entry.source === 'antumi' && entry.argumentHint) || (entry.source === 'agent' && entry.kind === 'skill')) {
+    return { text: `/${entry.name} `, send: false }
+  }
+  return entry.source === 'antumi'
+    ? { text: expandPrompt(entry.command.prompt, ''), send: false }
+    : { text: `/${entry.name}`, send: true }
 }
 
 export function takesArguments(command: Pick<SavedChatCommand, 'prompt'>): boolean {
@@ -67,9 +87,9 @@ export function expandPrompt(prompt: string, args: string): string {
 
 // The user's own command a message names, with what follows it: `/name args`.
 export function typedAntumiCommand(text: string, entries: readonly CommandEntry[]): { command: SavedChatCommand; args: string } | null {
-  const match = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim())
-  if (!match) return null
-  const name = match[1]?.toLowerCase()
+  const input = commandOf(text)
+  if (!input) return null
+  const name = input.name.toLowerCase()
   const entry = entries.find((each) => each.source === 'antumi' && each.name.toLowerCase() === name)
-  return entry?.source === 'antumi' ? { command: entry.command, args: match[2] ?? '' } : null
+  return entry?.source === 'antumi' ? { command: entry.command, args: input.args } : null
 }

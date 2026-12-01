@@ -3,9 +3,11 @@ import { agentToolsOverCore } from './mcp-agent-tools'
 import { bookmarkToolsOverCore } from './mcp-bookmark-tools'
 import { squadToolsOverCore, type SquadTools } from './mcp-squad-tools'
 import { todoToolsOverCore } from './mcp-todo-tools'
+import { conversationMemory, memoryToolsOverCore } from './mcp-memory-tools'
 import { sourceToolsOverCore } from './mcp-source-tools'
 import { pullRequestToolsOverCore } from './mcp-pull-request-tools'
 import { managementToolsOverCore } from './mcp-management-tools'
+import { askOwnsProcess, processGate } from './mcp-process-gate'
 import readline from 'node:readline'
 import { readFile, stat } from 'node:fs/promises'
 import { extname, isAbsolute } from 'node:path'
@@ -82,6 +84,7 @@ export type McpTools = {
   // Checks the file may be shown (it exists, and is a page, an SVG or a picture); throws with the reason if not.
   // Checks a file can be shown; a picture may come back stored, for clients that cannot read the path.
   preview: (path: string) => Promise<ChatImage | null | void>
+  previewDirectory?: string
   // The browser tools, there when the server was started for a conversation.
   browser?: BrowserTools
   // The user's bookmarks, there with the browser.
@@ -96,10 +99,14 @@ export type McpTools = {
   management?: Awaited<ReturnType<typeof managementToolsOverCore>>
   // The conversation's to-dos, there when the server was started for one.
   todo?: ReturnType<typeof todoToolsOverCore>
+  // The memory of the saved agent the conversation runs as, there when it runs with one.
+  memory?: ReturnType<typeof memoryToolsOverCore>
   // The task's pull requests, there when core has them and the server serves a conversation.
   pullRequests?: ReturnType<typeof pullRequestToolsOverCore>
   // The issue summary, there when the conversation came from an issue that can be written back to.
   source?: ReturnType<typeof sourceToolsOverCore>
+  // Before each call: why no tool may be called at all, or null (see processGate).
+  gate?: () => Promise<string | null>
 }
 
 export type McpResponse = {
@@ -110,6 +117,7 @@ export type McpResponse = {
 }
 
 type McpResult = { content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }>; isError: boolean }
+type WithCore = <T>(action: (rpc: RpcConnection) => Promise<T>) => Promise<T>
 
 function textResult(text: string, isError = false): McpResult {
   return { content: [{ type: 'text', text }], isError }
@@ -128,10 +136,13 @@ const describe = (error: unknown) => (error instanceof Error ? error.message : S
 // arguments are the model's to fix, so they come back as a tool error it can read.
 type ToolEntry = { spec: object & { name: string }; run(args: Record<string, unknown>): Promise<McpResult> }
 
-function toolTable({ preview, browser, bookmarks, terminal, history, squad, agents, teams, management, todo, pullRequests, source, planOnly }: McpTools): ToolEntry[] {
+function toolTable({ preview, previewDirectory, browser, bookmarks, terminal, history, squad, agents, teams, management, todo, memory, pullRequests, source, planOnly }: McpTools): ToolEntry[] {
   const entries: ToolEntry[] = [
     {
-      spec: PREVIEW_TOOL,
+      spec: previewDirectory ? {
+        ...PREVIEW_TOOL,
+        description: `${PREVIEW_TOOL.description} 预览产物可写入本会话的产物目录 ${previewDirectory}。也可以展示会话内的项目文件。会话外的文件需要用户在预览卡片上明确授权。`
+      } : PREVIEW_TOOL,
       run: async (raw) => {
         const args = PreviewInput.safeParse(raw)
         if (!args.success) return textResult(`path 需要是文件的绝对路径；files 是 1–${PREVIEW_FILES_MAX} 个 { path, title }。`, true)
@@ -205,6 +216,8 @@ function toolTable({ preview, browser, bookmarks, terminal, history, squad, agen
   if (management) entries.push(...management.filter((entry) => !planOnly || entry.spec.annotations.readOnlyHint))
   // Antumi's list, not the checkout: a planning agent writes to it too.
   if (todo) entries.push(...todo)
+  // Likewise what its agent keeps for next time: a read-only member writes to it too.
+  if (memory) entries.push(...memory)
   if (source) entries.push(...source)
   if (pullRequests) entries.push(...pullRequests.filter((entry) => !planOnly || entry.spec.annotations.readOnlyHint))
   return entries
@@ -253,6 +266,8 @@ export function createMcpHandler(tools: McpTools) {
         if (!call.success || !entry) {
           return { jsonrpc: '2.0', id, error: { code: -32602, message: `unknown tool` } }
         }
+        const refused = await tools.gate?.()
+        if (refused) return reply(textResult(refused, true))
         return reply(await entry.run(call.data.arguments ?? {}))
       }
       default:
@@ -286,6 +301,23 @@ export function storingPreview(attachments: Pick<AttachmentStore, 'put'>): (path
   }
 }
 
+function scopedPreview(withCore: WithCore, attachments: Pick<AttachmentStore, 'put'>, conversationId: string) {
+  return (path: string) => withCore(async (rpc) => {
+    if (!isPreviewImage(path)) {
+      await rpc.call('previews.check', { conversationId, path })
+      return null
+    }
+    const file = await rpc.call('previews.read', { conversationId, path })
+    if (!file) throw new Error('找不到可预览的文件')
+    try {
+      const info = await attachments.put(Buffer.from(file.data, 'base64'))
+      return { id: info.id, width: info.width, height: info.height }
+    } catch {
+      return null
+    }
+  })
+}
+
 // A group chat member only talks: like a read-only workspace it gets no tool that acts, and no to-dos,
 // since its findings go to the group's summary, not onto a list of the user's.
 export function conversationToolLimits(conversation: Pick<Conversation, 'workspaceReadOnly' | 'discussionId' | 'parentConversationId'>): { readOnly: boolean; todos: boolean } {
@@ -317,26 +349,35 @@ export async function serveMcp(home: string | undefined, conversationId?: string
       ? await rpc.call('sources.writeback', { target }).catch(() => null)
       : null
     // The summary is drafted to be posted, so a tracker that takes no comments gets no tool for it.
-    const writeback = (view?.supported === true && (view.comments || rpc.features.includes('source-auto-fix'))) || (!!conversation.autoInvestigationId && rpc.features.includes('source-auto-fix'))
-    return { ...conversationToolLimits(conversation), run, features: rpc.features, writeback, delegate: rpc.features.includes('agent-profiles') && canDelegate(conversation, Boolean(run)) }
+    // A task from a chat platform has no issue, but its summary goes back to the thread it came from.
+    const chat = view?.supported !== true && view?.reportable === true
+    const writeback = (view?.supported === true && (view.comments || rpc.features.includes('source-auto-fix'))) || chat || (!!conversation.autoInvestigationId && rpc.features.includes('source-auto-fix'))
+    return { ...conversationToolLimits(conversation), run, features: rpc.features, writeback, audience: chat ? 'chat' as const : 'issue' as const, hubTasks: !!conversation.autoInvestigationId && !conversation.taskId && rpc.features.includes('source-hub-tasks'), delegate: rpc.features.includes('agent-profiles') && canDelegate(conversation, Boolean(run)), memory: await conversationMemory(rpc, conversationId) }
   }) : null
   const attachments = new AttachmentStore(antumiPaths(home).attachments)
+  const previewDirectory = conversationId && scope?.features.includes('scoped-agent-previews')
+    ? await withCore((rpc) => rpc.call('previews.directory', { conversationId }))
+    : null
   const handle = createMcpHandler({
     planOnly: planOnly || scope?.readOnly,
+    ...(conversationId ? { gate: processGate(() => withCore((rpc) => askOwnsProcess(rpc, conversationId, process.pid))) } : {}),
     ...(conversationId ? { management: await managementToolsOverCore(withCore, conversationId, planOnly) } : {}),
     ...(conversationId && scope?.run ? { squad: squadToolsOverCore(withCore, conversationId, scope.run) } : {}),
     ...(conversationId && scope?.delegate && scope.features.includes('squad-calls') ? { teams: teamToolsOverCore(withCore, conversationId) } : {}),
     ...(conversationId && scope?.delegate ? { agents: agentToolsOverCore(withCore, conversationId, scope.features) } : {}),
     initialized,
     ...(listed ? { listed } : {}),
-    preview: storingPreview(attachments),
+    ...(conversationId && previewDirectory
+      ? { preview: scopedPreview(withCore, attachments, conversationId), previewDirectory: previewDirectory.path }
+      : { preview: storingPreview(attachments) }),
     ...(conversationId ? {
       browser: browserToolsOverCore(withCore, conversationId, attachments),
       bookmarks: bookmarkToolsOverCore(withCore),
       terminal: terminalToolsOverCore(withCore, conversationId),
       ...(todos && scope?.todos !== false ? { todo: todoToolsOverCore(withCore, conversationId) } : {}),
+      ...(scope?.memory ? { memory: memoryToolsOverCore(withCore, conversationId) } : {}),
       ...(scope?.features.includes('pull-requests') ? { pullRequests: pullRequestToolsOverCore(withCore, conversationId) } : {}),
-      ...(scope?.writeback ? { source: sourceToolsOverCore(withCore, conversationId) } : {})
+      ...(scope?.writeback ? { source: sourceToolsOverCore(withCore, conversationId, { tasks: scope.hubTasks, audience: scope.audience }) } : {})
     } : {}),
     ...(history ? { history: historyToolsOverCore(withCore, conversationId ?? null) } : {})
   })

@@ -1,12 +1,12 @@
 import { stripAnsi } from '../../ansi-text'
-import type { ModelTokens } from '@antumi/protocol'
+import type { ModelTokens, WorkFailureReason } from '@antumi/protocol'
 import { z } from 'zod'
-import { browserToolKind, ChatPermissionMode, CODEX_IMAGE_GENERATION, CODEX_IMAGE_VIEW, CONTEXT_COMPACTED, takeImageMarkers, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatQuestion, type ChatTodo, type ChatToolStatus, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
+import { browserToolKind, ChatPermissionMode, CODEX_IMAGE_GENERATION, CODEX_IMAGE_VIEW, CONTEXT_COMPACTED, hasLeadingChatReference, takeImageMarkers, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatQuestion, type ChatReference, type ChatTodo, type ChatToolStatus, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
 import { choiceDecisions, codexAnswerAllows, codexChoiceOf, codexChoices, type CodexChoice } from '../../approval-choices'
 import { describeBrowserTool, showBrowserInput } from '../../browser-tools'
 import { keepImageBlocks, markKeptImages, stripImageBytes } from '../../image-frames'
 import { AntumiRequests } from '../../antumi-requests'
-import { messageText, type ChatAnswer, type ChatDriver, type ChatImageFile, type ChatOutgoing, type ChatPreferences, type ChatRecord, type ChatStageOptions, type StageMessage } from '../../chat-driver'
+import { messageText, steerRefusedText, type ChatAnswer, type ChatDriver, type ChatImageFile, type ChatOutgoing, type ChatPreferences, type ChatRecord, type ChatStageOptions, type StageMessage } from '../../chat-driver'
 import { ChatItems, clip, type UsageLimitHit } from '../../chat-items'
 import { ChatQueue } from '../../chat-queue'
 import { StageState } from '../../chat-stage-state'
@@ -193,10 +193,44 @@ const TerminalList = z.looseObject({ data: z.array(z.looseObject({ itemId: z.str
 const ConfigRead = z.looseObject({ config: z.looseObject({ model: z.string().nullish() }) })
 const ErrorEvent = z.looseObject({
   error: z.looseObject({ message: z.string().optional(), codexErrorInfo: z.unknown().optional() }).catch({}),
-  willRetry: z.boolean().optional()
+  willRetry: z.boolean().optional(),
+  turnId: z.string().optional()
 })
 // The plan's usage limit, as against rateLimitExceeded, a short burst the server throttles.
 const isUsageLimit = (info: unknown) => info === 'usageLimitExceeded'
+const HttpError = z.object({ httpStatusCode: z.number() })
+const ProviderError = z.object({
+  error: z.object({ code: z.string().nullish(), type: z.string().nullish(), message: z.string().optional() })
+})
+const httpErrors = ['httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts']
+const rejectedCredentials = new Set(['invalid_api_key', 'expired_api_key', 'api_key_expired', 'invalid_token', 'expired_token', 'token_expired', 'authentication_error'])
+const openCircuits = /^(?:all channels (?:are |is )?(?:(?:in (?:a )?)?circuit[- ]breaker(?: state)?|circuit[- ]broken)(?: or (?:not available|unavailable))?|所有渠道(?:均|都|已)?(?:被)?熔断)[.!。]?$/i
+
+// Codex may wrap a response in a terminal error. Only inspect the provider status and body,
+// never the chat's output, arbitrary substrings in the error, or the URL Codex appends.
+function providerFailure(error: { codexErrorInfo?: unknown; message?: string } | null | undefined): WorkFailureReason | undefined {
+  if (!error) return
+  const info = error.codexErrorInfo
+  if (isUsageLimit(info) || info === 'rateLimitExceeded') return
+  const response = /^(?:unexpected status |exceeded retry limit, last status: )(\d{3})\b[^:\n]*(?::\s*([\s\S]*))?$/i.exec(error.message ?? '')
+  const status = typeof info === 'object' && info !== null
+    ? httpErrors.map((name) => HttpError.safeParse(Reflect.get(info, name)).data?.httpStatusCode).find((code) => code !== undefined)
+    : undefined
+  const httpStatus = status ?? (response ? Number(response[1]) : undefined)
+  if (httpStatus === 503) return 'model-unavailable'
+  if (httpStatus !== undefined && httpStatus !== 401 && httpStatus < 500) return
+  if (info === 'unauthorized' && (httpStatus === undefined || httpStatus === 401)) return 'credentials-invalid'
+  const body = response?.[2]?.split(/, (?:url|request id|cf-ray): /i, 1)[0]?.trim()
+  if (!body) return
+  const provider = readProviderError(body)
+  if ((httpStatus === 401 || httpStatus === undefined) &&
+    (rejectedCredentials.has(provider?.code ?? '') || rejectedCredentials.has(provider?.type ?? ''))) return 'credentials-invalid'
+  if (openCircuits.test(provider?.message ?? body) || provider?.code === 'all_channels_circuit_open') return 'model-unavailable'
+}
+
+function readProviderError(body: string) {
+  try { return ProviderError.safeParse(JSON.parse(body)).data?.error } catch { return undefined }
+}
 const Resolved = z.looseObject({ requestId: Id })
 const CommandApproval = z.looseObject({
   itemId: z.string().optional(),
@@ -476,10 +510,11 @@ export class CodexAppServer implements ChatDriver {
   private startError: string | null = null
   private exited = false
   // steerable: started by a message; a review or a compaction takes none into it.
-  private turn: { ref: string; turnId: string | null; assistant: string | null; steerable?: boolean } | null = null
+  private turn: { ref: string; turnId: string | null; assistant: string | null; steerable?: boolean; failureReason?: WorkFailureReason | undefined } | null = null
+  private readonly endedTurns = new Set<string>()
   // Messages sent into the running turn, by request, until Codex takes or refuses them: one taken
   // shows as sent then; one refused waits in the queue for the turn to end instead.
-  private readonly steering = new Map<string, { text: string; images: ChatImage[]; ref: string }>()
+  private readonly steering = new Map<string, { text: string; images: ChatImage[]; ref: string; strict: boolean }>()
   // Questions asked in passing and not yet answered, by request id, oldest first.
   private readonly asks = new Map<string, string>()
   private steers = 0
@@ -547,6 +582,8 @@ export class CodexAppServer implements ChatDriver {
   }
 
   apply(record: ChatRecord): void {
+    if (record.dir === 'out' && record.ref) this.items.beginDelivery(record.ref)
+    if (record.dir === 'receipt' || record.dir === 'undelivered') this.items.rememberDelivery(record.ref, record.dir === 'receipt' ? 'submitted' : 'undelivered', record.at)
     if (record.dir === 'out' && record.ref && record.references) this.items.rememberReferences(record.ref, record.references)
     switch (record.dir) {
       case 'in': {
@@ -556,7 +593,7 @@ export class CodexAppServer implements ChatDriver {
       }
       case 'out': {
         const frame = Frame.safeParse(record.frame)
-        if (frame.success) this.sent(frame.data, record.at, record.ref, record.images ?? [])
+        if (frame.success) this.sent(frame.data, record.at, record.ref, record.images ?? [], record.strict === true)
         break
       }
       case 'note':
@@ -637,6 +674,10 @@ export class CodexAppServer implements ChatDriver {
     return this.exited && this.threadId === null ? 'exited' : null
   }
 
+  sessionLost(): boolean {
+    return this.options.resume !== null && /\bno rollout found for thread id\b/i.test(this.startError ?? '')
+  }
+
   activeTurnRef(): string | null { return this.turn?.ref ?? null }
 
   // Between turns, a command left running in its session keeps the stage busy, so it is neither
@@ -667,10 +708,10 @@ export class CodexAppServer implements ChatDriver {
 
   // A message while a plan waits carries on planning, in plan mode as before. Codex reads an
   // image from its path itself, so the frame is what the log keeps.
-  send(text: string, images: readonly ChatImageFile[] = []): ChatOutgoing {
+  send(text: string, images: readonly ChatImageFile[] = [], references?: readonly ChatReference[]): ChatOutgoing {
     if (!this.ready() || !this.threadId) throw new Rejection('chat-starting', 'the agent is still starting')
     if (this.turn) throw new Rejection('chat-busy', 'the agent is still working on the last message')
-    const command = this.options.lockdown ? null : codexCommand(text, this.skills)
+    const command = this.options.lockdown || hasLeadingChatReference(text, references) ? null : codexCommand(text, this.skills)
     if (command && command.kind !== 'skill') {
       if (images.length > 0) throw new Rejection('chat-command-images', `/${command.kind} takes no images`)
       const frame = commandRequest(command, `antumi-turn-${this.turns + 1}`, this.threadId)
@@ -787,7 +828,7 @@ export class CodexAppServer implements ChatDriver {
 
   interrupt(): unknown[] {
     if (!this.turn || !this.threadId) throw new Rejection('chat-idle', 'no turn is running')
-    if (!this.turn.turnId) throw new Rejection('chat-busy', 'the turn has not started yet')
+    if (!this.turn.turnId) throw new Rejection('chat-turn-not-started', 'the turn has not started yet')
     const cancels = [...this.pending.values()].filter((pending) => pending.kind !== 'plan').map((pending) => ({
       id: pending.rawId,
       result: pending.kind === 'question' ? { answers: {} } : { decision: 'cancel' }
@@ -1077,7 +1118,7 @@ export class CodexAppServer implements ChatDriver {
       if (!error) this.skills = this.skillEntries(frame.result)
     } else if (method && TURN_METHODS.has(method)) {
       const turn = TurnEvent.safeParse(frame.result)
-      if (turn.success && this.turn && !this.turn.turnId) this.turn.turnId = turn.data.turn.id
+      if (turn.success && this.turn && !this.turn.turnId && !this.endedTurns.has(turn.data.turn.id)) this.turn.turnId = turn.data.turn.id
       if (error) this.endTurn('failed', error, null, at)
     }
   }
@@ -1126,18 +1167,25 @@ export class CodexAppServer implements ChatDriver {
       }
       case 'turn/started': {
         const turn = TurnEvent.safeParse(params)
-        if (turn.success && this.turn && !this.turn.turnId) this.turn.turnId = turn.data.turn.id
+        if (turn.success && this.turn && !this.turn.turnId && !this.endedTurns.has(turn.data.turn.id)) this.turn.turnId = turn.data.turn.id
         return
       }
       case 'turn/completed': {
         const turn = TurnEvent.safeParse(params)
-        if (!turn.success) return
+        if (!turn.success || this.endedTurns.has(turn.data.turn.id)) return
+        if (this.turn?.turnId && this.turn.turnId !== turn.data.turn.id) return
+        // A late completion must not settle the next locally recorded prompt, even before its id arrives.
+        this.endedTurns.add(turn.data.turn.id)
         const { status, error, durationMs } = turn.data.turn
         const state: ChatTurnState = status === 'interrupted' ? 'interrupted' : status === 'failed' ? 'failed' : 'completed'
         const message = state === 'failed' ? (error?.message ?? null) : null
         // Codex says nothing of when the limit lifts; core's usage reading does.
         const limited = state === 'failed' && (this.limited !== null || isUsageLimit(error?.codexErrorInfo))
-        return this.endTurn(state, message, durationMs ?? null, at, limited ? { message: message ?? this.limited, resetsAt: null } : null)
+        // Codex can report the provider details before a generic terminal error.
+        const reason = state === 'failed' && !limited && error?.codexErrorInfo !== 'rateLimitExceeded'
+          ? providerFailure(error) ?? this.turn?.failureReason
+          : undefined
+        return this.endTurn(state, message, durationMs ?? null, at, limited ? { message: message ?? this.limited, resetsAt: null } : null, reason)
       }
       case 'item/started':
       case 'item/completed': {
@@ -1238,6 +1286,10 @@ export class CodexAppServer implements ChatDriver {
       case 'error': {
         const event = ErrorEvent.safeParse(params)
         if (!event.success) return
+        const { turnId, willRetry } = event.data
+        if (this.turn && turnId && this.turn.turnId === turnId) {
+          this.turn.failureReason = willRetry === false ? providerFailure(event.data.error) : undefined
+        }
         const message = event.data.error.message ?? 'Codex reported an error'
         // The turn's own end shows a usage limit, once, with what is done about it.
         if (isUsageLimit(event.data.error.codexErrorInfo) && !event.data.willRetry) {
@@ -1529,7 +1581,7 @@ export class CodexAppServer implements ChatDriver {
     this.asks.set(requestId, itemId)
   }
 
-  private sent(frame: Frame, at: number, ref: string | undefined, images: readonly ChatImage[]): void {
+  private sent(frame: Frame, at: number, ref: string | undefined, images: readonly ChatImage[], strict = false): void {
     // Whatever the user says next answers, or passes over, what was asked in passing.
     if (frame.method === 'turn/start' || frame.method === 'turn/steer') {
       for (const requestId of [...this.asks.keys()]) this.closeAsk(requestId, null, at)
@@ -1559,7 +1611,7 @@ export class CodexAppServer implements ChatDriver {
       if (TURN_METHODS.has(frame.method)) this.startTurn(frame, at, ref, images)
       if (frame.method === 'turn/steer') {
         this.steers++
-        this.steering.set(String(frame.id), { text: inputText(frame.params), images: [...images], ref: ref ?? `steer-${this.steers}` })
+        this.steering.set(String(frame.id), { text: inputText(frame.params), images: [...images], ref: ref ?? `steer-${this.steers}`, strict })
       }
       return
     }
@@ -1602,14 +1654,19 @@ export class CodexAppServer implements ChatDriver {
   }
 
   // Codex's answer to a message sent into the turn: taken, it shows as the user's; refused (the
-  // turn ended, or takes none), it waits for the turn's end, saying why.
+  // turn ended, or takes none), it waits for the turn's end, saying why. One meant for that turn
+  // alone is dropped instead.
   private steered(requestId: string, error: string | null, at: number): void {
     const message = this.steering.get(requestId)
     if (!message) return
     this.steering.delete(requestId)
     if (error) {
-      this.queue.add(message.text, message.ref, message.images)
       const why = /no active turn/i.test(error) ? '这一轮刚好结束了' : error
+      if (message.strict) {
+        this.items.notice('warning', steerRefusedText(message.text, why), at, { id: `steer-refused:${message.ref}` })
+        return
+      }
+      this.queue.add(message.text, message.ref, message.images)
       this.items.notice('info', `没能插进正在进行的这一轮（${why}），已排到回合结束后发送`, at)
       return
     }
@@ -1658,7 +1715,7 @@ export class CodexAppServer implements ChatDriver {
     return status === 'failed' && this.stopping ? 'interrupted' : status
   }
 
-  private endTurn(state: ChatTurnState, error: string | null, durationMs: number | null, at: number, limit: UsageLimitHit | null = null): void {
+  private endTurn(state: ChatTurnState, error: string | null, durationMs: number | null, at: number, limit: UsageLimitHit | null = null, failureReason?: WorkFailureReason): void {
     if (state !== 'completed') this.items.settleTools(state, at)
     this.stopping = false
     this.state.endTurn()
@@ -1672,8 +1729,9 @@ export class CodexAppServer implements ChatDriver {
       if (pending.kind !== 'plan') this.resolve(requestId, 'cancelled', null, at)
     }
     const turn = this.turn
+    if (turn?.turnId) this.endedTurns.add(turn.turnId)
     const id = turn ? `turn:${turn.ref}` : `turn:result-${++this.results}`
-    this.items.put({ id, kind: 'turn', state, error, durationMs, usage: this.turnUsage, ...(this.meteredRequests.length ? { metering: { models: this.meteredRequests, calls: this.meteredRequests.length, callsEstimated: true, reportedCostUsd: null } } : {}), providerRef: turn?.turnId ?? null }, at)
+    this.items.put({ id, kind: 'turn', state, error, durationMs, usage: this.turnUsage, ...(failureReason && { failureReason }), ...(this.meteredRequests.length ? { metering: { models: this.meteredRequests, calls: this.meteredRequests.length, callsEstimated: true, reportedCostUsd: null } } : {}), providerRef: turn?.turnId ?? null }, at)
     if (limit) this.items.usageLimit(id, limit, at)
     this.limited = null
     this.turnUsage = null

@@ -16,7 +16,8 @@ export const CommandAck = z.looseObject({
   status: z.string(),
   reasonCode: z.string().optional(),
   message: z.string().optional(),
-  result: z.looseObject({ type: z.string().optional(), sessionId: z.string().optional() }).optional()
+  // disposition: an accepted command may still be blocked by one of its guards (reasonCode).
+  result: z.looseObject({ type: z.string().optional(), sessionId: z.string().optional(), disposition: z.string().optional(), reasonCode: z.string().optional() }).optional()
 })
 
 // A topic frame as it comes over the wire: whole, or one fragment of a frame too large for one line.
@@ -84,6 +85,8 @@ export const TurnHeaderRow = z.looseObject({
 export const UserInputRow = z.looseObject({
   ...base,
   kind: z.literal('userInput'),
+  // The entity a command names the row by, with its rowId (editUserQuery's target).
+  entityId: z.string().optional(),
   text: z.string(),
   origin: z.string().optional(),
   guided: z.boolean().optional(),
@@ -155,7 +158,7 @@ export const UserInputRequest = z.looseObject({
 })
 export type UserInputRequest = z.infer<typeof UserInputRequest>
 
-// session/read's settings: the models the session may switch to, and its thinking levels.
+// A session's settings: the models it may switch to, and its thinking levels.
 export const SessionSettings = z.looseObject({
   model: z.looseObject({
     available: z.array(z.looseObject({
@@ -171,7 +174,9 @@ export const SessionSettings = z.looseObject({
   thoughtLevel: z.looseObject({ current: z.string().optional() }).optional()
 })
 export type SessionSettings = z.infer<typeof SessionSettings>
-export const SessionRead = z.looseObject({
+// What session/resume's answer is read for. Its settings list every model of the catalog; the answer
+// of session/read, of the same shape, only the one the session runs.
+export const ResumedSession = z.looseObject({
   settings: SessionSettings.optional(),
   slashCommands: z.array(z.looseObject({ name: z.string(), description: z.string().optional(), inputHint: z.string().optional() })).catch([]).optional()
 })

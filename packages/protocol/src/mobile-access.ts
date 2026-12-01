@@ -15,22 +15,44 @@ export const MOBILE_METHODS: Partial<Record<RpcMethod, MobileAccess>> = {
   'conversations.search': 'view',
   'conversations.chatCatalog': 'view',
   'conversations.configuration': 'view',
+  'modelProviders.list': 'view',
   'attachments.stat': 'view',
   'attachments.read': 'view',
   'tasks.list': 'view',
   'usage.list': 'view',
   'projects.recent': 'view',
   'system.environment': 'view',
+  // A conversation's to-dos, as its inspector shows them on the computer.
+  'todos.list': 'view',
+  // A phone that only views is told of conversations too.
+  'mobile.pushKey': 'view',
+  'mobile.setPush': 'view',
   'conversations.respond': 'operate',
   'conversations.send': 'operate',
   'conversations.cancelQueued': 'operate',
   'conversations.sendQueued': 'operate',
   'conversations.retryTurn': 'operate',
   'conversations.interrupt': 'operate',
+  // One piece of background work, apart from the turn, as from the computer's working line.
+  'conversations.stopBackground': 'operate',
+  // Ticking a to-do off, or back on; adding, editing and removing stay on the computer.
+  'todos.check': 'operate',
   'conversations.continue': 'operate',
   'conversations.setOption': 'operate',
+  'conversations.setModelProvider': 'operate',
   // A free conversation only, as on the computer (core refuses a task's chat).
   'conversations.handoff': 'operate',
+  'conversations.setArchived': 'operate',
+  'conversations.delete': 'operate',
+  // A reply put into the user's language by the conversation's agent: it runs a model, so not
+  // on a phone that only views.
+  'conversations.translate': 'operate',
+  // What an @ or a / in the input offers, looked up while writing a message (mobile-mentions): the
+  // conversation's own files only, the agents and teams it may call, the user's own commands.
+  'conversations.searchFiles': 'operate',
+  'agentCalls.targets': 'operate',
+  'squadCalls.targets': 'operate',
+  'chatCommands.list': 'operate',
   // Only in projects already among the recent ones (core checks the paths), as is the next.
   'conversations.create': 'operate',
   // Whether a project is a git repo, for offering a worktree.
@@ -39,6 +61,7 @@ export const MOBILE_METHODS: Partial<Record<RpcMethod, MobileAccess>> = {
   'tasks.create': 'operate',
   // In the mode the task keeps, as a start from its details on the computer.
   'tasks.start': 'operate',
+  'tasks.resumeChat': 'operate',
   // Only ever to done (manualMoves).
   'tasks.move': 'operate',
   'tasks.cancel': 'operate',
@@ -48,13 +71,17 @@ export const MOBILE_METHODS: Partial<Record<RpcMethod, MobileAccess>> = {
 }
 
 export const MOBILE_NOTIFICATIONS: ReadonlySet<RpcNotificationName> = new Set<RpcNotificationName>([
+  'modelProviders.changed',
   'conversations.changed',
+  'conversations.workFailed',
   'conversations.deleted',
   'conversations.chatItems',
   'conversations.chatDelta',
   'tasks.changed',
+  'tasks.reviewReady',
   'tasks.deleted',
-  'usage.changed'
+  'usage.changed',
+  'todos.changed'
 ])
 
 // Whether a device with this access may call the method.

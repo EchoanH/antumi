@@ -80,6 +80,9 @@ describe('ACP without a dialect of its own', () => {
     ask(10, { toolCallId: 'write', title: 'Run write_to_file?', kind: 'edit', locations: [{ path: '/refs/docs/new.md' }], rawInput: { TargetFile: '/refs/docs/new.md' } })
     expect(due(driver)).toEqual([{ jsonrpc: '2.0', id: 10, result: { outcome: { outcome: 'selected', optionId: 'no' } } }])
     expect(driver.activity()).not.toBe('awaiting')
+    // Rejecting for good would bar edits of the project itself too.
+    receive(driver, { id: 11, method: 'session/request_permission', params: { sessionId: 'session', toolCall: { toolCallId: 'again', title: 'Edit', kind: 'edit', rawInput: { path: '/refs/docs/README.md' } }, options: [options[0], { optionId: 'never', name: 'Always reject', kind: 'reject_always' }] } })
+    expect(due(driver)).toEqual([{ jsonrpc: '2.0', id: 11, result: { outcome: { outcome: 'cancelled' } } }])
     // Reading there, editing elsewhere, or a folder that only shares the name, is the user's to answer.
     ask(8, { toolCallId: 'read', title: 'Read', kind: 'read', locations: [{ path: '/refs/docs/README.md' }] })
     ask(9, { toolCallId: 'other', title: 'Edit', kind: 'edit', rawInput: { filePath: '/refs/docs-v2/README.md' } })
@@ -127,6 +130,30 @@ describe('ACP without a dialect of its own', () => {
     due(reading)
     receive(reading, { id: 'plain-init', result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { additionalDirectories: true } } } })
     expect(JSON.stringify(due(reading))).not.toContain('additionalDirectories')
+  })
+
+  it('sends a command as it is, its start note going with the next message, as the log retells', () => {
+    const options = { ...OPTIONS, instructions: '以审稿人的身份回答。' }
+    const wire = (sent: { wire: unknown }) => z.object({ prompt: z.array(z.object({ text: z.string() })) }).parse(Request.parse(sent.wire).params).prompt[0]?.text
+    const turn = (driver: AcpDriver, text: string, n: number) => {
+      const sent = driver.send(text)
+      driver.apply({ dir: 'out', at: 3, frame: sent.logged })
+      receive(driver, { id: `plain-prompt-${n}`, result: { stopReason: 'end_turn' } })
+      return sent
+    }
+    const driver = opened(options)
+    expect(wire(turn(driver, ' /compact', 1))).toBe(' /compact')
+    expect(wire(turn(driver, 'hello', 2))).toBe('以审稿人的身份回答。\n\nhello')
+    expect(wire(turn(driver, 'again', 3))).toBe('again')
+
+    // A stage rebuilt from its log knows what went: the note still owed after the command alone.
+    const rebuilt = opened(options)
+    rebuilt.apply({ dir: 'out', at: 3, frame: rebuilt.send('/compact').logged })
+    receive(rebuilt, { id: 'plain-prompt-1', result: { stopReason: 'end_turn' } })
+    expect(wire(rebuilt.send('hello'))).toBe('以审稿人的身份回答。\n\nhello')
+    rebuilt.apply({ dir: 'out', at: 4, frame: rebuilt.send('hello').logged })
+    receive(rebuilt, { id: 'plain-prompt-2', result: { stopReason: 'end_turn' } })
+    expect(wire(rebuilt.send('again'))).toBe('again')
   })
 
   it('gives extra folders to an agent that names the capability with an object, as the protocol now does', () => {
@@ -250,6 +277,52 @@ describe('ACP agents that run a little off the standard', () => {
     expect(items(driver, 'state').at(-1)).toMatchObject({ permissionMode: 'ask', permissionModes: ['ask', 'plan'] })
   })
 
+  it('asks a form (elicitation/create) only for a dialect that takes forms, one question per field with choices', () => {
+    const form = (id: number) => ({ id, method: 'elicitation/create', params: { mode: 'form', sessionId: 'session', message: 'Pick the stack', requestedSchema: { type: 'object', properties: {
+      db: { type: 'string', title: 'Database', description: 'Which database?', oneOf: [{ const: 'pg', title: 'Postgres' }, { const: 'sqlite', title: 'SQLite' }] },
+      tools: { type: 'array', title: 'Tools', description: 'Which tools?', items: { anyOf: [{ const: 'lint', title: 'Lint' }, { const: 'test', title: 'Test' }] } },
+      note: { type: 'string', title: 'Other' }
+    } } } })
+    const plainDriver = openedWith(plain)
+    prompt(plainDriver)
+    receive(plainDriver, form(8))
+    expect(items(plainDriver, 'question')).toEqual([])
+    expect(due(plainDriver)).toContainEqual(expect.objectContaining({ id: 8, error: expect.objectContaining({ code: -32601 }) }))
+    const dialect: AcpDialect = { ...plain, formQuestions: true }
+    const fresh = new AcpDriver(dialect, 'stage', OPTIONS)
+    expect(due(fresh)[0]).toMatchObject({ method: 'initialize', params: { clientCapabilities: { elicitation: { form: {} } } } })
+    const driver = openedWith(dialect)
+    prompt(driver)
+    receive(driver, form(9))
+    const asked = items(driver, 'question')[0]!
+    expect(asked.questions).toEqual([
+      { id: 'db', header: 'Database', question: 'Which database?', options: [{ id: 'pg', label: 'Postgres', description: null }, { id: 'sqlite', label: 'SQLite', description: null }], multiSelect: false },
+      { id: 'tools', header: 'Tools', question: 'Which tools?', options: [{ id: 'lint', label: 'Lint', description: null }, { id: 'test', label: 'Test', description: null }], multiSelect: true }
+    ])
+    expect(() => driver.respond(asked.requestId, { decision: 'allow', answers: { db: ['pg', 'sqlite'], tools: [] } })).toThrow()
+    const answer = driver.respond(asked.requestId, { decision: 'allow', answers: { db: ['sqlite'], tools: ['lint', 'test'] } })
+    expect(answer).toEqual([{ jsonrpc: '2.0', id: 9, result: { action: 'accept', content: { db: 'sqlite', tools: ['lint', 'test'] } } }])
+    answer.forEach((frame) => driver.apply({ dir: 'out', at: 4, frame }))
+    expect(items(driver, 'question')[0]).toMatchObject({ resolution: 'answered', answers: { db: ['sqlite'], tools: ['lint', 'test'] } })
+    // A form with nothing to choose from is declined rather than left waiting.
+    receive(driver, { id: 10, method: 'elicitation/create', params: { mode: 'form', sessionId: 'session', message: 'Your name?', requestedSchema: { type: 'object', properties: { name: { type: 'string' } } } } })
+    expect(due(driver)).toContainEqual({ jsonrpc: '2.0', id: 10, result: { action: 'decline' } })
+  })
+  it('lets a dialect read a call\'s result and its input, for the card and the approval', () => {
+    const dialect: AcpDialect = {
+      ...plain,
+      toolInput: (raw) => z.looseObject({ command: z.string(), threadId: z.string() }).safeParse(raw).success ? { command: z.looseObject({ command: z.string() }).parse(raw).command, description: 'why' } : raw,
+      toolOutput: (raw) => { const out = z.looseObject({ code: z.number(), text: z.string() }).safeParse(raw).data; return out ? { text: out.text, exitCode: out.code } : undefined }
+    }
+    const driver = openedWith(dialect)
+    prompt(driver)
+    update(driver, { sessionUpdate: 'tool_call', toolCallId: 'run', title: 'make', kind: 'execute', rawInput: { command: 'make', threadId: 't' } })
+    receive(driver, { id: 6, method: 'session/request_permission', params: { sessionId: 'session', toolCall: { toolCallId: 'run', title: 'make', kind: 'execute', content: [{ type: 'content', content: { type: 'text', text: 'why\nProposed Amendment: make' } }], rawInput: { command: 'make', threadId: 't' } }, options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }] } })
+    expect(items(driver, 'approval')[0]).toMatchObject({ title: 'make', detail: 'why' })
+    update(driver, { sessionUpdate: 'tool_call_update', toolCallId: 'run', status: 'failed', rawOutput: { code: 2, text: '' } })
+    // The approval's words it showed while waiting give way to what the call reported: nothing.
+    expect(items(driver, 'tool')[0]).toMatchObject({ output: null, execution: { status: 'failed', exitCode: 2 } })
+  })
   it('says to sign in when opening a session needs one', () => {
     const driver = new AcpDriver(plain, 'stage', OPTIONS)
     due(driver)
@@ -302,5 +375,241 @@ describe('ACP agents that run a little off the standard', () => {
     const driver = openedWith({ ...plain, maxLineBytes: 1024 })
     expect(() => driver.send('x'.repeat(2048))).toThrow(expect.objectContaining({ reason: 'chat-prompt-too-large' }))
     expect(driver.send('short').wire).toMatchObject({ method: 'session/prompt' })
+  })
+
+  it('refuses read-only stages when a dialect declares neither a native readOnly mode nor a readOnlyMode fallback', () => {
+    const driver = new AcpDriver(plain, 'stage', { ...OPTIONS, readOnly: true })
+    due(driver)
+    receive(driver, { id: 'plain-init', result: { protocolVersion: 1 } })
+    due(driver)
+    receive(driver, { id: 'plain-session', result: { sessionId: 'session', modes } })
+    expect(driver.ready()).toBe(false)
+    expect(driver.failure()).toContain('readOnly')
+  })
+})
+
+
+describe('ACP takeover edge cases', () => {
+  const takeover: AcpDialect = { ...plain, steer: { method: 'session/prompt', key: 'prompt', mode: 'takeover', outcome: () => null } }
+  function steeringDriver(dialect = takeover) {
+    const driver = new AcpDriver(dialect, 'stage', OPTIONS)
+    due(driver)
+    receive(driver, { id: 'plain-init', result: { protocolVersion: 1 } })
+    due(driver)
+    receive(driver, { id: 'plain-session', result: { sessionId: 'session', modes } })
+    driver.apply({ dir: 'out', at: 3, frame: driver.send('work').logged, ref: 'r1' })
+    return driver
+  }
+  const steer = (driver: AcpDriver, ref: string, strict = false) => {
+    const outgoing = driver.steer(ref)
+    driver.apply({ dir: 'out', at: 4, frame: outgoing.logged, ref, strict })
+    return Request.parse(outgoing.logged).id
+  }
+
+  it('classifies a normal prompt before and after initialize, and a takeover response as turn activity', () => {
+    const driver = new AcpDriver(takeover, 'stage', OPTIONS)
+    expect(driver.turnSignal({ method: 'session/prompt', id: 'plain-prompt-1' }, 'out')).toBe('prompt')
+    expect(driver.turnSignal({ method: 'session/prompt' }, 'out')).toBe('prompt')
+    expect(driver.turnSignal({ method: 'session/prompt', id: 'plain-steer-1' }, 'out')).toBeNull()
+    expect(driver.turnSignal({ id: 'plain-steer-1', result: {} }, 'in')).toBe('turn')
+    expect(driver.turnSignal({ id: 'another-steer-1', result: {} }, 'in')).toBeNull()
+    const active = steeringDriver()
+    expect(active.activeTurnRef()).toBe('r1')
+    expect(items(active, 'user')).toMatchObject([{ id: 'u:r1', text: 'work' }])
+  })
+
+  it.each([false, true])('ignores a stale prompt response with error=%s while a different prompt owns the turn', (error) => {
+    const driver = steeringDriver()
+    // A replay can contain a later prompt while an earlier request is still unanswered.
+    driver.apply({ dir: 'out', at: 5, frame: { id: 'plain-prompt-2', method: 'session/prompt', params: { sessionId: 'session', prompt: [{ type: 'text', text: 'next' }] } }, ref: 'r2' })
+    receive(driver, { id: 'plain-prompt-1', ...(error ? { error: { code: -32603, message: 'stale failure' } } : { result: { stopReason: 'end_turn', usage: { inputTokens: 999, outputTokens: 999 } } }) })
+    expect(driver.activeTurnRef()).toBe('r2')
+    expect(driver.activity()).toBe('running')
+    expect(items(driver, 'turn')).toEqual([])
+    receive(driver, { id: 'plain-prompt-2', result: { stopReason: 'end_turn', usage: { inputTokens: 2, outputTokens: 3 } } })
+    expect(items(driver, 'turn')).toMatchObject([{ id: 'turn:r2', state: 'completed', usage: { input: 2, output: 3 } }])
+  })
+
+  it('ignores duplicate previous-owner responses after a handover', () => {
+    const driver = steeringDriver()
+    const id = steer(driver, 's1')
+    receive(driver, { id: 'plain-prompt-1', result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 1 } } })
+    receive(driver, { id: 'plain-prompt-1', error: { code: -32603, message: 'late' } })
+    receive(driver, { id: 'plain-prompt-1', result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 1 } } })
+    expect(driver.activity()).toBe('running')
+    expect(items(driver, 'turn')).toEqual([])
+    receive(driver, { id, result: { stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 2 } } })
+    expect(items(driver, 'turn')[0]?.usage).toEqual({ input: 15, output: 3 })
+  })
+
+  it('settles pending strict and ordinary steers on process exit, holding ordinary messages', () => {
+    const driver = steeringDriver()
+    steer(driver, 'ordinary')
+    steer(driver, 'strict', true)
+    driver.apply({ dir: 'exit', at: 10, code: 1, stderr: '' })
+    expect(driver.items.get('steer-refused:strict')).toMatchObject({ kind: 'notice', level: 'warning', text: expect.stringContaining('Plain 进程已退出') })
+    expect(driver.items.get('u:ordinary')).toBeUndefined()
+    expect(driver.items.get('u:strict')).toBeUndefined()
+    expect(items(driver, 'state').at(-1)?.queue).toMatchObject([{ ref: 'ordinary', held: true }])
+    expect(items(driver, 'turn')).toMatchObject([{ state: 'failed' }])
+    expect(driver.queuedToSend()).toBeNull()
+  })
+
+  it.each(['failed', 'interrupted'] as const)('holds an ordinary steer rejected after its turn already %s', (state) => {
+    const driver = steeringDriver({ ...plain, steer: { method: 'session/steer', key: 'prompt', outcome: () => null } })
+    const id = steer(driver, 'late')
+    if (state === 'interrupted') for (const frame of driver.interrupt()) driver.apply({ dir: 'out', at: 5, frame })
+    receive(driver, { id: 'plain-prompt-1', error: { code: -32603, message: 'ended before steering' } })
+    receive(driver, { id, error: { code: -32603, message: 'cannot steer' } })
+    expect(items(driver, 'turn')[0]?.state).toBe(state)
+    expect(items(driver, 'state').at(-1)?.queue).toMatchObject([{ ref: 'late', held: true }])
+    expect(driver.queuedToSend()).toBeNull()
+  })
+
+  it('keeps each in-flight steer interpreter after another steer disables the method', () => {
+    const outcome = (result: unknown) => z.looseObject({ accepted: z.boolean() }).parse(result).accepted ? null : 'not accepted'
+    const driver = steeringDriver({ ...plain, steer: { method: 'session/steer', key: 'prompt', outcome } })
+    const first = steer(driver, 'unknown')
+    const second = steer(driver, 'refused', true)
+    receive(driver, { id: first, error: { code: -32601, message: 'Method not found' } })
+    expect(driver.canSteer()).toBe(false)
+    receive(driver, { id: second, result: { accepted: false } })
+    expect(driver.items.get('u:refused')).toBeUndefined()
+    expect(driver.items.get('steer-refused:refused')).toMatchObject({ text: expect.stringContaining('not accepted') })
+    expect(items(driver, 'state').at(-1)?.queue).toMatchObject([{ ref: 'unknown' }])
+    receive(driver, { id: 'plain-prompt-1', result: { stopReason: 'end_turn' } })
+    expect(items(driver, 'turn')[0]?.state).toBe('completed')
+  })
+
+  it('retains usage from a takeover response received before the original prompt response', () => {
+    const driver = steeringDriver()
+    const id = steer(driver, 's1')
+    receive(driver, { id, result: { stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 2, thoughtTokens: 1 } } })
+    expect(items(driver, 'turn')).toEqual([])
+    receive(driver, { id: 'plain-prompt-1', result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 3 } } })
+    expect(items(driver, 'turn')[0]?.usage).toEqual({ input: 15, output: 6 })
+  })
+
+  it('keeps a failed prompt open until its takeover finishes, without leaking into the next turn', () => {
+    const driver = steeringDriver()
+    const id = steer(driver, 's1')
+    receive(driver, { id: 'plain-prompt-1', error: { code: -32603, message: 'prompt failed' } })
+    expect(driver.activeTurnRef()).toBe('r1')
+    expect(driver.activity()).toBe('running')
+    expect(items(driver, 'turn')).toEqual([])
+    expect(driver.items.get('u:s1')).toMatchObject({ kind: 'user', steer: true })
+    expect(() => driver.send('next')).toThrow(expect.objectContaining({ reason: 'chat-busy' }))
+    receive(driver, { method: 'session/update', params: { sessionId: 'session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'takeover reply' } } } })
+    receive(driver, { id, result: { stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 2 } } })
+    expect(items(driver, 'turn')).toMatchObject([{ id: 'turn:r1', state: 'failed', error: 'prompt failed', usage: { input: 5, output: 2 } }])
+    expect(driver.takeMessages()).toContainEqual(expect.objectContaining({ role: 'assistant', text: 'takeover reply', complete: false }))
+    driver.apply({ dir: 'out', at: 5, frame: driver.send('next').logged, ref: 'r2' })
+    receive(driver, { id: 'plain-prompt-2', result: { stopReason: 'end_turn' } })
+    expect(driver.activeTurnRef()).toBeNull()
+    expect(items(driver, 'turn')[1]).toMatchObject({ id: 'turn:r2', state: 'completed', error: null })
+  })
+
+  it('does not merge an orphaned takeover response into a different turn', () => {
+    const driver = steeringDriver()
+    const id = steer(driver, 'old')
+    // Replay may start a later turn before an old steer answers.
+    driver.apply({ dir: 'out', at: 5, frame: { id: 'plain-prompt-2', method: 'session/prompt', params: { sessionId: 'session', prompt: [{ type: 'text', text: 'next' }] } }, ref: 'r2' })
+    receive(driver, { id, result: { stopReason: 'end_turn', usage: { inputTokens: 999, outputTokens: 999 } } })
+    receive(driver, { id: 'plain-prompt-2', result: { stopReason: 'end_turn', usage: { inputTokens: 2, outputTokens: 3 } } })
+    expect(items(driver, 'turn')).toMatchObject([{ id: 'turn:r2', state: 'completed', usage: { input: 2, output: 3 } }])
+  })
+
+  it.each([
+    { stop: 'cancelled', state: 'interrupted', error: null },
+    { stop: 'refusal', state: 'failed', error: 'Plain 拒绝了请求' }
+  ])('preserves $stop when the takeover later completes', ({ stop, state, error }) => {
+    const driver = steeringDriver()
+    const id = steer(driver, 's1')
+    receive(driver, { id: 'plain-prompt-1', result: { stopReason: stop, usage: { inputTokens: 10, outputTokens: 3 } } })
+    expect(driver.activity()).toBe('running')
+    expect(items(driver, 'turn')).toEqual([])
+    receive(driver, { id, result: { stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 2 } } })
+    expect(items(driver, 'turn')).toMatchObject([{ state, error, usage: { input: 15, output: 5 } }])
+  })
+
+  it('preserves early takeover cancellation and refusal when the original prompt later completes', () => {
+    for (const [stop, state, error] of [['cancelled', 'interrupted', null], ['refusal', 'failed', 'Plain 拒绝了请求']] as const) {
+      const driver = steeringDriver()
+      const id = steer(driver, 's1')
+      receive(driver, { id, result: { stopReason: stop, usage: { inputTokens: 5, outputTokens: 2 } } })
+      expect(driver.activeTurnRef()).toBe('r1')
+      expect(items(driver, 'turn')).toEqual([])
+      receive(driver, { id: 'plain-prompt-1', result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 3 } } })
+      expect(items(driver, 'turn')).toMatchObject([{ state, error, usage: { input: 15, output: 5 } }])
+    }
+  })
+
+  it('finishes a replayed later turn without adopting an orphaned takeover', () => {
+    const driver = steeringDriver()
+    const id = steer(driver, 'old')
+    driver.apply({ dir: 'out', at: 5, frame: { id: 'plain-prompt-2', method: 'session/prompt', params: { sessionId: 'session', prompt: [{ type: 'text', text: 'next' }] } }, ref: 'r2' })
+    receive(driver, { id: 'plain-prompt-2', result: { stopReason: 'end_turn', usage: { inputTokens: 2, outputTokens: 3 } } })
+    expect(driver.activeTurnRef()).toBeNull()
+    expect(items(driver, 'turn')).toMatchObject([{ id: 'turn:r2', state: 'completed', usage: { input: 2, output: 3 } }])
+    receive(driver, { id, result: { stopReason: 'cancelled', usage: { inputTokens: 999, outputTokens: 999 } } })
+    expect(driver.activeTurnRef()).toBeNull()
+    expect(items(driver, 'turn')).toMatchObject([{ id: 'turn:r2', state: 'completed', usage: { input: 2, output: 3 } }])
+  })
+
+  it('preserves provider cancellation and usage on process exit after a handover', () => {
+    const driver = steeringDriver()
+    steer(driver, 's1')
+    receive(driver, { id: 'plain-prompt-1', result: { stopReason: 'cancelled', usage: { inputTokens: 10, outputTokens: 3, cachedReadTokens: 4, thoughtTokens: 2 } } })
+    expect(driver.activeTurnRef()).toBe('r1')
+    expect(driver.items.get('u:s1')).toMatchObject({ kind: 'user', steer: true })
+    driver.apply({ dir: 'exit', at: 10, code: 1, stderr: '' })
+    expect(items(driver, 'turn')).toMatchObject([{
+      state: 'interrupted', usage: { input: 14, output: 5 },
+      metering: { models: [{ input: 14, output: 5, cacheRead: 4 }] }
+    }])
+  })
+
+  it.each([false, true])('retains takeover usage on process exit with cancellation=%s', (cancelled) => {
+    const driver = steeringDriver()
+    steer(driver, 's1')
+    receive(driver, { id: 'plain-prompt-1', result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 3, cachedReadTokens: 4, thoughtTokens: 2 } } })
+    if (cancelled) for (const frame of driver.interrupt()) driver.apply({ dir: 'out', at: 5, frame })
+    driver.apply({ dir: 'exit', at: 10, code: 1, stderr: '' })
+    expect(items(driver, 'turn')).toMatchObject([{
+      state: cancelled ? 'interrupted' : 'failed', usage: { input: 14, output: 5 },
+      metering: { models: [{ input: 14, output: 5, cacheRead: 4 }] }
+    }])
+  })
+
+  it.each([
+    { chunk: null, expected: 'answer' },
+    { chunk: '', expected: 'answer' },
+    { chunk: 'next', expected: 'answer\n\nnext' },
+    { chunk: '\n\nnext', expected: 'answer\n\nnext' }
+  ])('adds a steer separator only for subsequent text: $chunk', ({ chunk, expected }) => {
+    const driver = steeringDriver()
+    const text = (value: string) => receive(driver, { method: 'session/update', params: { sessionId: 'session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value } } } })
+    text('answer')
+    const id = steer(driver, 's1')
+    receive(driver, { id: 'plain-prompt-1', result: { stopReason: 'end_turn' } })
+    if (chunk !== null) text(chunk)
+    receive(driver, { id, result: { stopReason: 'end_turn' } })
+    expect(driver.takeMessages().filter((message) => message.role === 'assistant')).toEqual([
+      { role: 'assistant', text: expected, eventKey: 'chat:r1:assistant', complete: true }
+    ])
+  })
+
+  it('enforces the serialized wire size limit on steering, including images', () => {
+    const driver = new AcpDriver({ ...takeover, maxLineBytes: 1024 }, 'stage', OPTIONS)
+    due(driver)
+    receive(driver, { id: 'plain-init', result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: true } } } })
+    due(driver)
+    receive(driver, { id: 'plain-session', result: { sessionId: 'session', modes } })
+    expect(() => driver.send('x'.repeat(2048))).toThrow(expect.objectContaining({ reason: 'chat-prompt-too-large' }))
+    driver.apply({ dir: 'out', at: 3, frame: driver.send('work').logged, ref: 'r1' })
+    expect(() => driver.steer('x'.repeat(2048))).toThrow(expect.objectContaining({ reason: 'chat-prompt-too-large' }))
+    const image = { id: 'image', mime: 'image/png' as const, name: 'pixel.png', width: 1, height: 1, path: '/pixel.png', read: () => Buffer.alloc(2048) }
+    expect(() => driver.steer('look', [image])).toThrow(expect.objectContaining({ reason: 'chat-prompt-too-large' }))
+    expect(driver.steer('short').wire).toMatchObject({ id: 'plain-steer-1', method: 'session/prompt' })
   })
 })

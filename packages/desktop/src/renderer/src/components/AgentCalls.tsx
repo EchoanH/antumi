@@ -1,13 +1,14 @@
-import { SupportActions } from './ContactAuthor'
 import { TeamCalls } from './TeamCalls'
 import { useEffect, useRef, useState } from 'react'
 import { agentCallOpen, type AgentCall, type Conversation } from '@antumi/protocol'
 import { openGit, perform, showError, useCore } from '../core-store'
 import { callModelText, worktreeStatusText } from '../delegation-worktree'
+import { scopeDirs } from '../delegation-scope'
 import { t } from '../i18n'
 import { chatDayAndTime } from '../labels'
 import { ProfileAvatar } from './AgentAvatar'
 import { openAgentCall, useAgentCalls } from '../agent-calls'
+import { AgentCallMemoryCount, AgentCallMemoryNote } from './AgentCallMemory'
 import './agent-calls.css'
 
 export function AgentCalls({ conversation }: { conversation: Conversation }) {
@@ -33,9 +34,9 @@ export function AgentCalls({ conversation }: { conversation: Conversation }) {
   }, [focus, calls?.length])
   const working = calls?.filter(agentCallOpen).length ?? 0
   const ordered = [...(calls ?? [])].sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
-  return <><TeamCalls conversationId={conversation.id} /><section className="delegation-panel" aria-label={t('AgentProfiles.calls')}>
-    <header className="delegation-panel-header"><strong>{t('AgentProfiles.history')}</strong><span className="muted">{calls?.length ?? 0}{working > 0 && ` · ${t('AgentProfiles.running')} ${working}`}</span></header>
-    {error && <p className="inspector-empty" role="alert">{error}<SupportActions error={error} /></p>}
+  return <><TeamCalls conversationId={conversation.id} /><section aria-label={t('AgentProfiles.calls')}>
+    <header className="delegation-panel-header"><h3>{t('AgentProfiles.history')}</h3><span className="muted">{calls?.length ?? 0}{working > 0 && ` · ${t('AgentProfiles.running')} ${working}`}</span></header>
+    {error && <p className="inspector-empty" role="alert">{error}</p>}
     {!error && calls === null && <p className="inspector-empty muted">{t('AgentProfiles.loadingCalls')}</p>}
     {calls?.length === 0 && <p className="inspector-empty muted">{t('AgentProfiles.noCalls')}</p>}
     {ordered.length > 0 && <ol ref={list} className="delegation-list" aria-label={t('AgentProfiles.history')}>
@@ -45,13 +46,16 @@ export function AgentCalls({ conversation }: { conversation: Conversation }) {
       <time className="muted" dateTime={new Date(call.createdAt).toISOString()}>{chatDayAndTime(call.createdAt)}</time>
       <details className="delegation-instruction"><summary title={call.instruction}>{call.instruction.split('\n').filter((line) => line.trim()).slice(0, 2).join(' · ')}</summary><p>{call.instruction}</p></details>
       {(() => { const worktree = worktreeStatusText(call); return worktree && <p className="delegation-worktree" data-warn={worktree.warn || undefined}><span className="delegation-badge">{t('AgentProfiles.worktreeBadge')}</span>{call.worktree && <span className="mono" title={call.worktree.dir}>{call.worktree.branch}</span>}{worktree.text && <span>{worktree.text}</span>}</p> })()}
+      {(() => { const scope = scopeDirs(call, conversation.projectPaths); return scope && <p className="delegation-worktree"><span className="delegation-badge">{t('AgentProfiles.scopeBadge')}</span><span className="mono" title={call.scope?.join('\n')}>{scope.join(' · ')}</span></p> })()}
       {call.result && <details key={`result:${call.id === focus}`} className="delegation-result" open={call.id === focus || undefined}><summary>{t('AgentProfiles.result')}</summary><p>{call.result}</p></details>}
-      {call.error && <p className="modal-error" role="status">{call.error}<SupportActions error={call.error} /></p>}
+      {call.error && <p className="modal-error" role="status">{call.error}</p>}
       <footer className="delegation-record-actions">
         {call.state !== 'queued' && call.state !== 'starting' && <button type="button" className="link-button" onClick={() => void openAgentCall(call)}>{t('AgentProfiles.openConversation')}</button>}
         {call.worktree && <button type="button" className="link-button" onClick={() => void copyBranch(call)}>{copied === call.id ? t('AgentProfiles.branchCopied') : t('AgentProfiles.copyBranch')}</button>}
         {call.worktree && gitProjects && <button type="button" className="link-button" onClick={() => openGit(call.worktree?.source)}>{t('GitPage.openInGit')}</button>}
         {agentCallOpen(call) && <button type="button" className="link-button" disabled={cancelling.includes(call.id)} onClick={() => void cancel(call)}>{t('AgentProfiles.cancelCall')}</button>}
+        <AgentCallMemoryCount call={call} />
+        <AgentCallMemoryNote call={call} />
       </footer>
       </article>
     </li>)}

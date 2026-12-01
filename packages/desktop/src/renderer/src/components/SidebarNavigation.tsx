@@ -1,7 +1,11 @@
 import { useCore } from '../core-store'
+import { attentionSummaryMode } from '../attention-summaries'
+import { taskArchived } from '../conversation-list-items'
 import { t } from '../i18n'
 import { setPreference, usePreferences } from '../preferences'
+import { isListedConversation } from '../search-palette'
 import { ChatIcon, ConversationListIcon } from './icons'
+import { CountBadge } from './CountBadge'
 import { InboxEntry } from './InboxEntry'
 import { OverviewEntry } from './OverviewEntry'
 import { RoutinesEntry } from './RoutinesEntry'
@@ -36,6 +40,17 @@ export function useConversationListHidden(): boolean {
 export function SidebarNavigation() {
   const open = useConversationsOpen()
   const hidden = useConversationListHidden()
+  const unread = useCore(({ unseen, conversations, tasks, rpc }) => {
+    const tasksListed = rpc && attentionSummaryMode(rpc) === 'complete'
+    return Object.keys(unseen).filter((id) => {
+      const conversation = conversations[id]
+      if (!conversation || conversation.archivedAt != null) return false
+      if (isListedConversation(conversation)) return true
+      const task = tasksListed && conversation.taskId ? tasks[conversation.taskId] : undefined
+      return task?.conversationId === id && !taskArchived(task)
+    }).length
+  })
+  const conversationLabel = unread > 0 ? t('sidebar.conversationsUnread', { count: unread }) : t('sidebar.conversations')
   const listLabel = t(hidden ? 'Sidebar.showConversations' : 'Sidebar.hideConversations')
   return <nav id="sidebar-navigation" className="sidebar-navigation" aria-label={t('Sidebar.mainMenu')}>
     <div className="sidebar-navigation-items">
@@ -46,8 +61,9 @@ export function SidebarNavigation() {
       <SquadsEntry />
       <div className="sidebar-navigation-separator" role="separator" />
       <SidebarTasks />
-      <button type="button" className="inbox-entry" aria-current={open} aria-label={t('sidebar.conversations')} data-tooltip={t('sidebar.conversations')} data-tooltip-side="right" onClick={openSidebarConversations}>
+      <button type="button" className="inbox-entry" aria-current={open} aria-label={conversationLabel} title={conversationLabel} onClick={openSidebarConversations}>
         <ChatIcon /><span className="sidebar-navigation-label">{t('sidebar.conversations')}</span>
+        <CountBadge count={unread} data-fresh aria-hidden="true" />
       </button>
     </div>
     <div className="sidebar-navigation-footer">

@@ -13,9 +13,3 @@ export function offeredCommand(name: string, description: string | null | undefi
     argumentHint: hint ? hint : null
   }
 }
-
-// The command a message names, when it starts with one: `/name rest`.
-export function commandOf(text: string): { name: string; args: string } | null {
-  const match = /^\/([^\s/][^\s]*)(?:\s+([\s\S]*))?$/.exec(text.trim())
-  return match?.[1] ? { name: match[1], args: (match[2] ?? '').trim() } : null
-}
