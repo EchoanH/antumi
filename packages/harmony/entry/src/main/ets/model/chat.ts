@@ -131,6 +131,15 @@ export interface Queued {
   images: number
 }
 
+// A slash command the agent offers in its chat, or one of its skills.
+export interface AgentCommand {
+  name: string
+  description: string
+  // What it takes after its name, or null when it takes nothing.
+  argumentHint: string | null
+  skill: boolean
+}
+
 export interface StageState {
   permissionMode: string | null
   permissionModes: string[]
@@ -144,6 +153,8 @@ export interface StageState {
   steerable: boolean
   // The agent's own checklist as the stage last reported it, for the dock while a turn runs.
   todos: Todo[]
+  // What a / in the input offers of the agent's own; older cores send none.
+  commands: AgentCommand[]
 }
 
 export interface ChatItem {
@@ -294,6 +305,16 @@ function turnOf(record: JsonRecord): TurnEnd {
   }
 }
 
+function commandsOf(value: JsonValue | undefined): AgentCommand[] {
+  const out: AgentCommand[] = []
+  for (const command of recordsOf(value)) {
+    const name = textOrNull(command['name'])
+    if (name === null) continue
+    out.push({ name: name, description: textOf(command['description'], ''), argumentHint: textOrNull(command['argumentHint']), skill: command['kind'] === 'skill' })
+  }
+  return out
+}
+
 function stateOf(record: JsonRecord): StageState {
   const models: ChatModel[] = []
   for (const model of recordsOf(record['models'])) {
@@ -316,7 +337,8 @@ function stateOf(record: JsonRecord): StageState {
     activity: textOrNull(record['activity']),
     queue: queue,
     steerable: flagOf(record['steerable']),
-    todos: todosOf(record['todos'])
+    todos: todosOf(record['todos']),
+    commands: commandsOf(record['commands'])
   }
 }
 
@@ -446,6 +468,29 @@ export function latestState(items: ChatItem[]): StageState | null {
     if (items[i].kind === 'state' && state !== null) return state
   }
   return null
+}
+
+// What the options show, as the desktop's bar: a running agent's own; with none running, what
+// the next start takes, picked since or as the last stage left it. A model picked since takes its
+// own default effort unless one was picked for it too.
+export interface ShownOptions {
+  permissionMode: string | null
+  model: string | null
+  effort: string | null
+}
+
+export interface NextStart {
+  running: boolean
+  permissionMode: string | null
+  model: string | null
+  effort: string | null
+}
+
+export function shownOptions(state: StageState, next: NextStart): ShownOptions {
+  if (next.running) return { permissionMode: state.permissionMode, model: state.model, effort: state.effort }
+  const model = next.model ?? state.model
+  const effort = next.effort ?? (next.model !== null && next.model !== state.model ? null : state.effort)
+  return { permissionMode: next.permissionMode ?? state.permissionMode, model: model, effort: effort }
 }
 
 // The request the chat waits on, newest first: an approval, or a question that holds the turn.

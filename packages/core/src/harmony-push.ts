@@ -49,8 +49,9 @@ export function readHarmonyPushAccount(file: string): HarmonyPushAccount | null 
 }
 
 // title and body are shown as they are; open is the chat link handed to the app when tapped; a
-// newer notice with the same replaces the older one on the phone.
-export type HarmonyNotice = { title: string; body: string; open: string | null; replaces: number }
+// newer notice with the same replaces the older one on the phone. badge: what the app's icon
+// counts once it arrives, the conversations waiting on the user; Push Kit takes 0 to 99.
+export type HarmonyNotice = { title: string; body: string; open: string | null; replaces: number; badge?: number }
 
 // 'gone': Huawei will never deliver to this token again (the app was removed or got a new one).
 export type HarmonyPushSender = (token: string, notice: HarmonyNotice) => Promise<'sent' | 'gone'>
@@ -86,7 +87,8 @@ export function harmonyPushSender(account: HarmonyPushAccount, options: { now?: 
             notifyId: notice.replaces,
             // The app shows the computer's conversations live while in front.
             foregroundShow: false,
-            clickAction: notice.open ? { actionType: 0, data: { open: notice.open } } : { actionType: 0 }
+            clickAction: notice.open ? { actionType: 0, data: { open: notice.open } } : { actionType: 0 },
+            ...(notice.badge !== undefined ? { badge: { setNum: Math.max(0, Math.min(99, Math.floor(notice.badge))) } } : {})
           }
         },
         target: { token: [phone] },

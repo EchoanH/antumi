@@ -34,7 +34,7 @@ describe('TRAE CLI', () => {
   it('offers the official installer where it runs and starts ACP with no shell or prompt', () => {
     expect(traeInstallation('darwin')).toEqual({ agent: 'trae', shell: 'bash', command: 'sh -c "$(curl -fsSL https://trae.cn/trae-cli/install_v2.sh)"' })
     expect(traeInstallation('linux')?.shell).toBe('bash')
-    expect(traeInstallation('win32')).toBeNull()
+    expect(traeInstallation('win32')).toEqual({ agent: 'trae', shell: 'powershell', command: 'irm https://trae.cn/trae-cli/install_v2.ps1 | iex' })
     expect(trae.command({ providerSessionId: null, resume: false, handoffPath: null, extraProjects: [] })).toEqual({ command: 'traecli', args: ['acp', 'serve'] })
     expect(trae.session.nativeFork).toBe('none')
   })

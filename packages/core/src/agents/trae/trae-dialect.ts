@@ -13,6 +13,14 @@ const PlanExit = z.looseObject({ toolCall: z.looseObject({ kind: z.string().opti
 const CommandInput = z.looseObject({ command: z.string(), reason: z.string().nullish(), cwd: z.string().optional(), threadId: z.string() })
 const CommandOutput = z.looseObject({ exit_code: z.number().int().nullish(), aggregated_output: z.string().nullish(), formatted_output: z.string().nullish(), stderr: z.string().nullish() })
 
+// How TRAE CLI 0.218.0 words a turn stopped by the account's allowance (its binary's own messages):
+// the quota ones, not a rate limit ("too many requests", which lifts in seconds) nor a billing one
+// an administrator must change ("Pay-as-you-go billing is not enabled"), which no wait or other
+// account of the user's would fix. It gives no reset time.
+const QUOTA_STOPPED = /exceeded your usage quota|model quota exceeded|daily model quota|^\s*quota exceeded\b|\busage quota\b.*\b(?:exceeded|used up|exhausted)/i
+export function traeUsageLimit(message: string): { resetsAt: number | null } | null {
+  return QUOTA_STOPPED.test(message) ? { resetsAt: null } : null
+}
 // TRAE CLI 2.0's ACP (`traecli acp serve`, its app-server under ACP). Its modes are its sessions'
 // permission modes; a question comes as a form (elicitation/create) and a plan as the review that
 // ends a Plan turn, which approved puts the session back in Workspace Edit unannounced.
@@ -45,6 +53,7 @@ export const traeDialect: AcpDialect = {
     if (plan) return { kind: 'plan', text: plan, runMode: 'acceptEdits' }
     return PlanExit.safeParse(request).success ? { kind: 'plan', text: '（没有写出计划，批准后切回工作区编辑继续）', runMode: 'acceptEdits' } : null
   },
+  usageLimit: traeUsageLimit,
   planApprovalSetsMode: true,
   formQuestions: true,
   startNote: (options) => options.extraDirs.length ? `此会话还包含以下项目，请按绝对路径访问；命令分别指定各项目的工作目录：\n${options.extraDirs.map((dir) => `- ${dir}`).join('\n')}` : null

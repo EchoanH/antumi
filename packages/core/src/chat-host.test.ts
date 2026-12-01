@@ -208,6 +208,34 @@ describe('ChatHost', () => {
     expect(recorded.activity()).toBeGreaterThan(told)
   })
 
+  it('quotes the last thing said in a turn, not what was said on the way or in a turn before', async () => {
+    const { host } = await started()
+    const said = (id: string, text: string) => ({ type: 'assistant', uuid: `uuid-${id}`, message: { id, content: [{ type: 'text', text }] }, parent_tool_use_id: null })
+    const toolUse = (id: string) => ({ type: 'assistant', message: { id: `m-${id}`, content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'ls' } }] }, parent_tool_use_id: null })
+    const result = { type: 'result', subtype: 'success', is_error: false, result: '', terminal_reason: 'completed', duration_ms: 5 }
+    await host.send(STAGE.conversationId, 'hello')
+    await flushMicrotasks()
+    const first = host.lastTurn(STAGE.conversationId)!
+    daemon.reply = (id) => {
+      daemon.emit(id, said('m1', 'Looking at the files.'))
+      daemon.emit(id, toolUse('toolu_1'))
+      daemon.emit(id, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'a.ts' }] }, parent_tool_use_id: null })
+      daemon.emit(id, said('m2', 'Done: **a.ts** is fixed.'))
+      daemon.emit(id, result)
+    }
+    await host.send(STAGE.conversationId, 'fix it')
+    await flushMicrotasks()
+    const second = host.lastTurn(STAGE.conversationId)!
+    expect(host.turnReply(STAGE.conversationId, second)).toBe('Done: **a.ts** is fixed.')
+    expect(host.turnReply(STAGE.conversationId, first)).toBe('echo: hello')
+    daemon.reply = (id) => daemon.emit(id, result)
+    await host.send(STAGE.conversationId, 'quiet')
+    await flushMicrotasks()
+    expect(host.turnReply(STAGE.conversationId, host.lastTurn(STAGE.conversationId)!)).toBe('')
+    expect(host.turnReply(STAGE.conversationId, { ...second, stageId: 'another-stage' })).toBe('')
+    expect(host.turnReply('another-conversation', second)).toBe('')
+  })
+
   it('holds output that arrives while it reads the buffer, and feeds it once, in order', async () => {
     const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
     const { sessionId } = await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: '/work/repo', env: {} })

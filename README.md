@@ -202,7 +202,7 @@ xattr -dr com.apple.quarantine /Applications/Antumi.app
 | [**Gemini CLI**](docs/GEMINI.md)（0.66.0+） | Default · Auto Edit · Plan | ✓ | — | ✓ | — |
 | [**CodeBuddy**](docs/CODEBUDDY.md) | 每次询问 · 自动接受编辑 · 规划 · 自动审查 | ✓ | — | ✓ | ✓ |
 | [**CodeArts**](docs/CODEARTS.md) | Build · 自动 · 规划 · 只读 | — | ✓ | ✓ | — |
-| [**TRAE CLI**](docs/TRAE.md)（2.0，0.217.0+） | 工作区编辑 · 规划 · 自动审查 | ✓ | — | ✓ | — |
+| [**TRAE CLI**](docs/TRAE.md)（2.0，0.217.0+） | 工作区编辑 · 规划 · 自动审查 | ✓ | — | ✓ | ✓ |
 | [**omp**](docs/OMP.md)（18.12.6+） | 默认 · 自动 · 规划 · 只读 | ✓ | ✓ | ✓ | — |
 
 - 「只读委派」为 — 的，只能以可改代码的方式被委派。

@@ -166,7 +166,8 @@ const mobile = new MobileService(mobileStore, {
   dir: path.join(paths.home, 'mobile'),
   connections: () => server?.connections ?? [],
   changed: (status) => server?.broadcast('mobile.changed', { status }),
-  harmonyPush: harmonyAccount ? harmonyPushSender(harmonyAccount) : null
+  harmonyPush: harmonyAccount ? harmonyPushSender(harmonyAccount) : null,
+  turnReply: (conversationId, turn) => conversations.turnReply(conversationId, turn)
 })
 let awake: ComputerAwakeService | null = null
 // Built with the RPC handlers, which own the Git service it reads branches through.
@@ -757,6 +758,7 @@ const accounts = new AgentAccountStore(paths.agentAccounts, paths.agentAccountHo
     void environment.check(true).catch(() => {})
   },
   changed: (list) => server?.broadcast('accounts.changed', { accounts: list }),
+  duplicate: (agent, same) => server?.broadcast('accounts.notice', { kind: 'duplicate', agent, same }),
   credentials
 })
 channels = new ChannelService(channelStore, {

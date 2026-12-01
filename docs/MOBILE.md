@@ -204,7 +204,7 @@ Noise 的一条传输消息最多 65535 字节，而一个附件块是 512 KiB�
 - 每台设备最多 2 个并发连接（第三个连上时关掉最早的）、16 个未完成请求（超出的直接回 `mobile-busy`）；全局最多 8 台设备同时在线。
 - 网关按 WebSocket 的发送缓冲做背压：手机读得慢、缓冲超过 4 MiB 时暂停从 core 读取，而不是无限堆积。
 
-聊天记录一页原本就是一整个阶段（stage），没有条目数上限。`watchChat` / `chatItems` 加了可选的 `limit`（手机用 200）：整段放不下的旧阶段留到下一页；最旧那个阶段被截断时结果带 `truncated`，它前面被截掉的部分没法再往前翻到，手机提示「更早的内容较长，请在电脑上查看」。这是分页游标以阶段为单位决定的。
+聊天记录一页原本就是一整个阶段（stage），没有条目数上限。`watchChat` / `chatItems` 加了可选的 `limit`（手机用 200）：整段放不下的旧阶段留到下一页；最旧那个阶段被截断时结果带 `truncated`，它前面被截掉的部分没法再往前翻到，手机提示「更早的内容较长，请在电脑上查看」。这是分页游标以阶段为单位决定的。被截断的阶段仍保留它的 `state` 条目（排在阶段最前，记着这一阶段能选的模式、模型、推理强度和排队消息）：早先它跟着被截掉，一个超过 200 条的长会话在手机上就没有选项按钮、换不了模型。
 
 ## 手机能调用什么
 
@@ -214,6 +214,7 @@ Noise 的一条传输消息最多 65535 字节，而一个附件块是 512 KiB�
 | 读其他 | `attachments.stat` `read`、`tasks.list`、`usage.list`、`projects.recent`、`system.environment`、`todos.list`（会话的待办，core 说 `mobile-todos` 时才有） | ✓ | ✓ |
 | 回答请求 | `conversations.respond`（全部参数，和电脑上一样） | ✓ | |
 | 发消息 | `conversations.send` `cancelQueued` `sendQueued` `retryTurn`、`attachments.begin` `append` `commit` | ✓ | |
+| @ 和 / | `conversations.searchFiles`（只搜这个会话自己的项目目录）、`agentCalls.targets` `squadCalls.targets`、`chatCommands.list`（只读，不能保存或删除），core 说 `mobile-mentions` 时才有 | ✓ | |
 | 会话控制 | `conversations.interrupt`（结束本轮）、`continue`、`setOption`、`handoff`（只限独立会话）、`create`（只能用最近项目）、`projects.branches`（同样只限最近项目）、`translate`（用会话 Agent 的小模型翻译回复，core 说 `mobile-translate` 时才有）、`stopBackground`（单独停下一项后台工作，core 说 `mobile-background` 时才有）、`todos.check`（勾掉或改回一项待办，增删改留在电脑上） | ✓ | |
 | 会话管理 | `conversations.setArchived`、`delete`（任务会话仍由任务管理） | ✓ | |
 | 任务 | `tasks.create`（只能用最近项目）、`start`、`resumeChat`（core 声明 `mobile-task-chat-resume` 时）、`move`（只到完成）、`cancel` | ✓ | |
@@ -293,6 +294,10 @@ Noise 的一条传输消息最多 65535 字节，而一个附件块是 512 KiB�
 `packages/harmony` 是 HarmonyOS NEXT 上的原生 App（ArkTS，stage 模型，API 26）。纯血鸿蒙不能装 APK（要经卓易通这类兼容层），所以另写了一个。它连同一个网关、走同一套配对和授权，电脑上把它当成又一部手机。
 
 - **功能**：配对（扫码或粘贴配对链接）、会话列表、聊天、回答请求、发文字和图片、新建会话和移交、任务看板、额度、多台电脑、App 锁和离线缓存；另有和桌面端一样的配色、深浅色、自定义背景、Markdown 主题和回复翻译。界面照 Android 版的组件和桌面端的 `DESIGN.md` 画，颜色取所选配色。
+- **@ 和 /**：输入 `@` 列出这个会话能叫的智能体和团队，以及它项目里名字对得上的文件和文件夹（`conversations.searchFiles`，手机不能用可搜任意目录的 `projects.searchFiles`）；开头输入 `/` 列出你自己的命令、Agent 自带的命令和技能（阶段 `state` 的 `commands`）。点一项就把它按 Agent 读得懂的写法放进输入框：能直接读 `@path` 的 Agent（Claude Code、Gemini）写 `@路径`，其余写路径本身；团队写成 `antumi://squad/<id>` 链接；你自己的命令发出时展开成它的提示词，要参数的先只放名字。手机的输入框是纯文本，不像电脑那样显示成小标签。规则照电脑端 `chat-mentions.ts` / `chat-commands.ts`，在 `model/mentions.ts`。
+- **立刻插入**：Agent 正在工作、而且能接收插话（阶段的 `steerable`，如 Claude Code）时，输入框里有字就在发送键旁多一个「立刻插入」，用 `conversations.send` 的 `steer` 直接交给正在进行的这一轮；排队中的消息也可以「立刻插入」（`sendQueued` 带 `now`）。不能插话的 Agent 照旧排到回合结束后发送，和电脑端一样。
+- **动效**：照 `DESIGN.md`，只给进行中和等你处理的：在跑的 Agent 头像外一圈运行色缓慢呼吸，列表里等你确认或回答的卡片底色缓慢呼吸；新出现的行和卡片、确认和提问卡片用弹簧轻轻升起，按钮按下有回弹，清单里打勾的那一步跳一下。动效集中在 `common/Motion.ets`；系统打开「减少动画」（辅助功能）时全部停下，状态仍由颜色和文字表达。贴了自定义背景时，聊天输入框用系统的模糊材质（`backgroundBlurStyle`），透出背后的画面。
+- **桌面角标**：App 图标上的数字是等你确认或回答的会话数，就是列表第一段的条数。App 开着时手机自己按列表更新（`platform/Badge.ets`，`notificationManager.setBadgeNumber`，不用权限），只在连上电脑时更新，离线缓存可能是旧的；App 关着时，电脑每发一条华为推送都带上当前数（见「鸿蒙推送」）。两边按同一规则数：protocol 的 `waitingCount` 和手机 `model/conversation.ts` 的 `waitingCount`，测试里核对两者一致。
 - **代码**：ArkTS 编译器不打包 npm 代码，所以 Noise 和它用的 BLAKE2s、ChaCha20-Poly1305、X25519 用 ArkTS 接受的普通 TypeScript 重写（`entry/src/main/ets/link/`），配对、会话、聊天合并等逻辑也在普通 `.ts` 里（`session/`、`model/`）。这些文件在 Node 里由 `packages/harmony/test` 测：对 RFC 和 cacophony 测试向量、和 @noble 逐字节对照、和 protocol 的 Noise 互相握手，会话对着真的网关和 core 跑。界面（`.ets`）只在手机上验证。根目录的 `pnpm typecheck` 和 `pnpm test` 包含这些。
 - **华为的 Kit**：扫码（Scan Kit）和推送（Push Kit）在手机上有，开放的 SDK 里没有，所以运行时按名字加载（`platform/HmsKits.ets`），类型手写；手机上没有时，配对页只给粘贴链接。
 - **构建**：用 HarmonyOS 命令行工具里的 hvigor 在 `packages/harmony` 里跑 `assembleHap -p product=default`，SDK 的位置写在 `local.properties` 的 `sdk.dir`（git 忽略）。打出的是未签名的 HAP，发布步骤见 `docs/RELEASING.md` 的「鸿蒙手机端」。
@@ -358,10 +363,11 @@ Android 的「会话通知」默认关闭，可在手机设置里单独开启。
 
 - **准备**：在 AppGallery Connect 为 App 开通推送服务，在 API Console 建「服务账号密钥」。建密钥时把公钥以**不带页头页尾的一行 base64** 交给华为：带 `-----BEGIN PUBLIC KEY-----` 页头的 PEM 会被华为存坏，此后签的令牌都报 80200001 认证错误。把下载的 JSON 补上私钥（`private_key`），存成 `<home>/mobile/harmony-push.json`（0600）。core 启动时读一次；没有这个文件或读不出时，welcome 里不带 `mobile-push-harmony`，手机不交令牌。
 - **登记**：手机每次连上电脑都调 `pushService.getToken()`，再经同一个 `mobile.setPush` 交给电脑，订阅是 `{ harmony: <token> }`，和 Android 的 `{ endpoint, p256dh, auth }` 并列存在 `mobile_settings.subscriptions`。令牌可能变，所以每次都交。core 没有服务账号时拒绝这种订阅（`mobile-push-unsupported`）。
-- **发送**：和 Web Push 同一时刻、同一组提醒（`conversationAlert`）。Huawei 替 App 显示通知，所以通知带文字：标题是会话标题，正文按提醒种类用中文写，和 ntfy 的说法一致。`notifyId` 取自会话 ID，同一会话新的提醒替换旧的；`foregroundShow: false`，App 在前台时不弹；`clickAction.data.open` 带 `encodeChatLink` 的链接，点开时 `EntryAbility`（`launchType: singleton`）从 want 里取出，连上那台电脑并打开会话。华为能看到标题，和经它推送的任何 App 一样。华为答 80300007 且令牌格式不对时删掉这个订阅，手机下次连上会再交。
+- **发送**：和 Web Push 同一时刻、同一组提醒（`conversationAlert`）。Huawei 替 App 显示通知，所以通知带文字：标题是会话标题，正文像聊天 App 的通知那样引用内容：本轮结束时是 Agent 这一轮最后说的那段话，等你回答或留了问题时是那个问题（前面加「等你回答：」「留了一个问题：」）。等你确认的操作不写命令和路径，只说「在等你确认或回答」；Agent 什么都没说、意外退出，或者 core 读不到那段话时，也按提醒种类写，和 ntfy 的说法一致。引用的文字去掉 Markdown 记号和代码块，合成一行，最多 200 个字符（`core/src/notice-excerpt.ts`）；先像频道回复那样遮掉看着像密钥的字串、把项目路径换成项目名、主目录换成 `~`（`redact`、`withoutMachinePaths`）。「最后说的那段话」取自正在运行的阶段的聊天记录（`ChatHost.turnReply`）：从这一轮的结束项往回找最近的一段 Agent 正文，碰到用户消息就停，所以中途说的「先看看文件」不算；不用存下来的消息，因为有的 Agent 存的是整轮拼在一起的文字。`notifyId` 取自会话 ID，同一会话新的提醒替换旧的；`foregroundShow: false`，App 在前台时不弹；`clickAction.data.open` 带 `encodeChatLink` 的链接，点开时 `EntryAbility`（`launchType: singleton`）从 want 里取出，连上那台电脑并打开会话。华为能看到标题和这段文字，和经它推送的任何 App 一样；不想让它看到，就不放 `harmony-push.json`，电脑不发华为推送。华为答 80300007 且令牌格式不对时删掉这个订阅，手机下次连上会再交。
 - **通知类别**：没开「通知消息自分类权益」的 App，所有通知都按资讯营销类（`MARKETING`）处理：静默，只在通知中心的「更多通知」里，每台手机每天 2 到 5 条。所以默认发**测试消息**（`testMessage: true`，整个项目每天 1000 条，不受这个限制）。在 AGC 申请到「工作事项提醒」后，在 `harmony-push.json` 里加 `"category": "WORK"`，通知就会响铃、弹横幅，测试消息随之关闭；`"test_message"` 可以单独指定。
+- **角标**：每条通知带 `badge.setNum`，是此刻等你确认或回答的会话数（protocol 的 `waitingCount`，最多 99），手机收到后桌面图标显示这个数。华为另有单独的「角标刷新消息」，只给开了「即时聊天」自分类权益的 App，这里不用：角标跟着已有的通知一起走，等的会话被别处回答了，图标上的数要等下一条通知或打开 App 时才更新。
 - **撤销与停用**：电脑上撤销设备时删掉它的令牌；手机忘掉电脑前先发 `mobile.setPush(null)`，最多等 3 秒。
-- **验证**：服务账号签名、请求体和失效令牌的处理有单测（`core/src/harmony-push.test.ts`），推送的文字和链接、令牌失效后删掉订阅、没有服务账号时拒绝令牌在 `core/src/mobile-service.test.ts` 里；手机交令牌、忘掉电脑时撤回、点开链接打开会话在 `packages/harmony/test/session.test.ts` 里对着真的网关和 core 测。鸿蒙真机上用调试证书的 App：Push Kit 返回 80000000，通知出现在「更多通知」里。
+- **验证**：服务账号签名、请求体和失效令牌的处理有单测（`core/src/harmony-push.test.ts`），推送的文字和链接、引用回复和问题时遮掉密钥和路径、不写待确认的命令、令牌失效后删掉订阅、没有服务账号时拒绝令牌在 `core/src/mobile-service.test.ts` 里，取这一轮最后一段话在 `core/src/chat-host.test.ts`，去掉 Markdown 在 `core/src/notice-excerpt.test.ts`；手机交令牌、忘掉电脑时撤回、点开链接打开会话在 `packages/harmony/test/session.test.ts` 里对着真的网关和 core 测。鸿蒙真机上用调试证书的 App：Push Kit 返回 80000000，通知出现在「更多通知」里。
 
 ## 分阶段
 

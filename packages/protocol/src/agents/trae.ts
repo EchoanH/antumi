@@ -14,15 +14,17 @@ export const trae: AgentDescriptor = {
     },
     environment: {
       role: 'Runs with `traecli acp serve` in chat. Requires TRAE CLI 2.0.',
-      install: 'sh -c "$(curl -fsSL https://trae.cn/trae-cli/install_v2.sh)"',
+      install: 'macOS / Linux: sh -c "$(curl -fsSL https://trae.cn/trae-cli/install_v2.sh)"  ·  Windows (PowerShell): irm https://trae.cn/trae-cli/install_v2.ps1 | iex',
       signIn: 'Run traecli login in a terminal',
       outdated: { status: 'Requires TRAE CLI 2.0', hint: ', version 0.217.0 or later; TRAE CLI 1.0 does not speak ACP' }
     },
-    usageWhere: 'Check in your TRAE account'
+    usageWhere: 'Check in your TRAE account',
+    accountSites: [{ id: 'cn', label: 'China (trae.cn)' }, { id: 'intl', label: 'International (trae.ai)' }]
   } },
   label: 'TRAE CLI',
   cli: 'traecli',
   setup: 'account',
+  accountSites: [{ id: 'cn', label: '国内版（trae.cn）' }, { id: 'intl', label: '国际版（trae.ai）' }],
   modes: {
     acceptEdits: { label: '工作区编辑', description: '在项目里自由修改，越界时才问' },
     plan: { label: '规划', description: '只读代码、给出计划，你确认后才动手' },
@@ -36,10 +38,10 @@ export const trae: AgentDescriptor = {
   discussionMode: 'plan',
   readOnlyMode: 'plan',
   unattendedModes: ['auto'],
-  capabilities: { readOnly: false, unattended: true, bypass: true, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: [], accounts: false },
+  capabilities: { readOnly: false, unattended: true, bypass: true, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: [], accounts: true },
   environment: {
     role: '聊天界面以 `traecli acp serve` 运行它，需要 TRAE CLI 2.0。',
-    install: 'sh -c "$(curl -fsSL https://trae.cn/trae-cli/install_v2.sh)"',
+    install: 'macOS / Linux：sh -c "$(curl -fsSL https://trae.cn/trae-cli/install_v2.sh)"  ·  Windows（PowerShell）：irm https://trae.cn/trae-cli/install_v2.ps1 | iex',
     signIn: '在终端里运行 traecli login',
     outdated: { status: '需要 TRAE CLI 2.0', hint: '，并使用 0.217.0 以上版本；TRAE CLI 1.0 不支持 ACP' }
   },

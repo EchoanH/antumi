@@ -6,7 +6,7 @@ import type { Terminal } from '@antumi/protocol'
 import type { DaemonMethod, DaemonParams, DaemonResult } from '@antumi/protocol/node'
 import type { SessionHost } from './daemon-client'
 import { TaskStore } from './task-store'
-import { commandShell, plainOutput, TerminalService, userShell } from './terminal-service'
+import { commandShell, plainOutput, TerminalService, userShell, webAddressIn } from './terminal-service'
 
 type Handlers = { [M in DaemonMethod]: (params: DaemonParams<M>) => DaemonResult<M> }
 
@@ -238,6 +238,27 @@ describe('TerminalService', () => {
 
   it('reads output as plain text, a redrawn line as it last stood', () => {
     expect(plainOutput('\x1b]0;title\x07\x1b[1mbold\x1b[22m\r\nstep 1\rstep 2\rdone\n')).toBe('bold\ndone\n')
+  })
+
+  it('takes the first web address a terminal printed whole, with Unix or Windows line endings and colour codes around it', () => {
+    const url = 'https://www.trae.ai/authorization?login_version=1&auth_from=trae&client_id=abc&redirect=0&state=xyz'
+    // macOS and Linux: lines end in \n.
+    expect(webAddressIn(`Opening personal sign-in in your browser. If it did not open, visit:\n\n${url}\n\nAfter signing in...\n`)).toBe(url)
+    // Windows: ConPTY ends lines in \r\n, and the address is not part of a line wrapped at the terminal's width.
+    expect(webAddressIn(`Opening personal sign-in...\r\n\r\n${url}\r\n\r\nAfter signing in\r\n`)).toBe(url)
+    // A colour or a link-escape around it is not part of it.
+    expect(webAddressIn(`\x1b[36m${url}\x1b[0m\r\n`)).toBe(url)
+    expect(webAddressIn(`\x1b]8;;${url}\x07${url}\x1b]8;;\x07\r\n`)).toBe(url)
+  })
+
+  it('leaves a sentence\'s end off an address, takes the first of several, and gives none where there is none', () => {
+    expect(webAddressIn('see https://a.test/x. Then https://b.test/y')).toBe('https://a.test/x')
+    // A bracket around the address is not its own; one the address opened is.
+    expect(webAddressIn('(https://a.test/x)\n')).toBe('https://a.test/x')
+    expect(webAddressIn('https://a.test/wiki/Foo_(bar)\n')).toBe('https://a.test/wiki/Foo_(bar)')
+    expect(webAddressIn('<https://a.test/x> and "https://b.test/y"')).toBe('https://a.test/x')
+    expect(webAddressIn('')).toBeNull()
+    expect(webAddressIn('no address here\r\nftp://x.test is not web\r\nhttps:// alone')).toBeNull()
   })
 
   it('starts a login shell, falling back to sh', () => {

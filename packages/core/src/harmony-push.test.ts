@@ -62,6 +62,11 @@ describe('HarmonyOS push', () => {
       pushOptions: { testMessage: true, ttl: 86400 }
     })
     expect(JSON.parse(String(calls[1]!.init.body)).payload.notification.clickAction).toEqual({ actionType: 0 })
+    // The app icon's number, within what Push Kit takes; none without one.
+    expect(JSON.parse(String(calls[1]!.init.body)).payload.notification.badge).toBeUndefined()
+    await send('token-a', { ...NOTICE, badge: 3 })
+    await send('token-a', { ...NOTICE, badge: 250 })
+    expect(calls.slice(2).map((call) => JSON.parse(String(call.init.body)).payload.notification.badge)).toEqual([{ setNum: 3 }, { setNum: 99 }])
     const jwt = headers.Authorization!.replace(/^Bearer /, '')
     const [head, claims, signature] = jwt.split('.')
     expect(JSON.parse(Buffer.from(head!, 'base64url').toString())).toEqual({ alg: 'PS256', typ: 'JWT', kid: 'key-1' })

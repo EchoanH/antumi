@@ -45,6 +45,12 @@ export interface ChatView {
   truncated: boolean
 }
 
+// What the computer says a conversation may call, as each lookup answered (null: no answer).
+export interface CallTargets {
+  agents: JsonValue | null
+  squads: JsonValue | null
+}
+
 // A message sent from this phone, shown until the chat holds it.
 export interface Delivery {
   ref: string
@@ -773,6 +779,49 @@ export class Session {
   async releaseQueued(id: string, ref: string): Promise<void> {
     await this.call('conversations.sendQueued', { id: id, ref: ref })
   }
+  // A waiting message into the turn running now, for an agent that takes it.
+  async insertQueued(id: string, ref: string): Promise<void> {
+    await this.call('conversations.sendQueued', { id: id, ref: ref, now: true })
+  }
+
+  // Whether the computer tells a phone what an @ or a / in the input offers (mobile-mentions).
+  mentionsSupported(): boolean {
+    return this.welcome !== null && this.welcome.features.indexOf('mobile-mentions') >= 0 && this.canOperate()
+  }
+
+  // A lookup for the @ and / menus: quiet when it fails, the menu then showing less. null where the
+  // computer cannot be asked.
+  private async look(method: string, params: JsonRecord): Promise<JsonValue | null> {
+    const rpc = this.rpc
+    if (rpc === null || !this.mentionsSupported()) return null
+    try {
+      return await rpc.call(method, params)
+    } catch (error) {
+      console.info(`[antumi] ${method} unanswered: ${String(error)}`)
+      return null
+    }
+  }
+
+  // The conversation's files and folders whose names match, for @.
+  searchFiles(id: string, query: string): Promise<JsonValue | null> {
+    return this.look('conversations.searchFiles', { id: id, query: query })
+  }
+
+  // The agents and teams the conversation may call, for @.
+  async callTargets(id: string): Promise<CallTargets> {
+    const agents = this.hasFeature('direct-agent-calls') ? await this.look('agentCalls.targets', { id: id }) : null
+    const squads = this.hasFeature('squad-calls') ? await this.look('squadCalls.targets', { id: id }) : null
+    return { agents: agents, squads: squads }
+  }
+
+  // The user's own commands, for /.
+  savedCommands(): Promise<JsonValue | null> {
+    return this.look('chatCommands.list', {})
+  }
+
+  private hasFeature(name: string): boolean {
+    return this.welcome !== null && this.welcome.features.indexOf(name) >= 0
+  }
 
   // A picked image into core's attachment store, as the desktop uploads one; what to send it as.
   async uploadImage(bytes: Uint8Array, width: number, height: number): Promise<ChatImage | null> {
@@ -1088,7 +1137,9 @@ export class Session {
   }
 
   // Kept in order per chat, starting a stopped conversation first, without holding the input.
-  submit(id: string, text: string, images: ChatImage[] = []): void {
+  // steer: into the turn running now, for an agent that takes it (the stage's steerable), rather
+  // than waiting in the queue for the turn's end.
+  submit(id: string, text: string, images: ChatImage[] = [], steer: boolean = false): void {
     const trimmed = text.trim()
     if (trimmed.length === 0 && images.length === 0) return
     const message: Delivery = { ref: uuidV4(this.platform.random), text: trimmed, images: images, at: this.platform.now(), phase: 'sending', error: null }
@@ -1126,8 +1177,12 @@ export class Session {
           }
         }
         if (this.rpc !== rpc) throw new Error(say('offline'))
+        // The task's chat is ready: from here a failure is a failed send, not a task that was not prepared.
         preparingTask = false
-        await rpc.call('conversations.send', { id: id, ref: message.ref, text: message.text, images: message.images.map((image: ChatImage) => image.id), queue: true })
+        const params: JsonRecord = { id: id, ref: message.ref, text: message.text, images: message.images.map((image: ChatImage) => image.id) }
+        if (steer) params['steer'] = true
+        else params['queue'] = true
+        await rpc.call('conversations.send', params)
         update('sent', null)
       } catch (error) {
         update(preparingTask ? 'notSent' : 'failed', failureText(asError(error), preparingTask))

@@ -47,6 +47,25 @@ export function plainOutput(raw: string): string {
   return stripped.split('\n').map((line) => line.slice(line.lastIndexOf('\r') + 1)).join('\n')
 }
 
+// The first http(s) address in what a terminal printed, as one string: up to a space, a quote, an angle bracket
+// or the line's end, a sentence's closing punctuation left off. Windows ends lines with \r\n and a progress
+// line is drawn over with \r: plainOutput takes both away first.
+export function webAddressIn(raw: string): string | null {
+  const match = /https?:\/\/[^\s"'<>`\\]+/i.exec(plainOutput(raw))
+  if (!match) return null
+  // What ends a sentence is left off, and so is a closing bracket the address did not open.
+  let end = match[0].length
+  while (end > 0) {
+    const last = match[0][end - 1]!
+    if ('.,;:!?'.includes(last)) { end--; continue }
+    const open = last === ')' ? '(' : last === ']' ? '[' : last === '}' ? '{' : null
+    if (open && match[0].slice(0, end).split(last).length > match[0].slice(0, end).split(open).length) { end--; continue }
+    break
+  }
+  const url = match[0].slice(0, end)
+  return url.length > 'https://'.length ? url : null
+}
+
 const DEFAULT_TAIL = 8000
 
 type Row = { id: string; sessionId: string; cwd: string; title: string; createdAt: number; conversationId: string | null; command: string | null; exited: number; exitCode: number | null; purpose: TerminalPurpose | null }
@@ -224,6 +243,16 @@ export class TerminalService {
       running: !exited && attached !== null,
       exitCode: row.exitCode ?? attached?.exitCode ?? null
     }
+  }
+
+  // The first web address a terminal printed, from what it printed rather than from its screen: the screen
+  // wraps a long one at the terminal's width (and a Windows terminal need not say it did), what was written
+  // does not. Null where it has printed none, or the terminal is gone.
+  async firstWebAddress(id: string): Promise<string | null> {
+    const row = this.rows().find((each) => each.id === id)
+    if (!row) return null
+    const attached = await this.daemon.request('attach', { sessionId: row.sessionId }).catch(() => null)
+    return webAddressIn(attached?.buffer ?? '')
   }
 
   // Closing is scoped too: an agent cannot remove another conversation's tab, even once it ended.

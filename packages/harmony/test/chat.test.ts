@@ -1,11 +1,12 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import { AGENT_KINDS, ChatItem as ProtocolChatItem, agentDescriptor, appendChatText as protocolAppend, mergeChatItems as protocolMerge, prependChatItems as protocolPrepend, replaceChatStage as protocolReplace } from '@antumi/protocol'
-import { appendChatText, chatItemKey, mergeChatItems, openRequest, parseChatItems, prependChatItems, replaceChatStage } from '../entry/src/main/ets/model/chat'
+import { AGENT_KINDS, ChatItem as ProtocolChatItem, Conversation as ProtocolConversation, agentDescriptor, waitingCount as protocolWaitingCount, appendChatText as protocolAppend, mergeChatItems as protocolMerge, prependChatItems as protocolPrepend, replaceChatStage as protocolReplace } from '@antumi/protocol'
+import { appendChatText, chatItemKey, latestState, mergeChatItems, openRequest, parseChatItems, prependChatItems, replaceChatStage, shownOptions } from '../entry/src/main/ets/model/chat'
 import { chatRows } from '../entry/src/main/ets/model/chat-rows'
 import { diffCounts, modeName, runSummary, toolLabel, toolStatus, turnText, usageLimitText } from '../entry/src/main/ets/model/chat-text'
 import { backgroundCount, backgroundLabel, backgroundWork, bareCommand, canStop, limitText } from '../entry/src/main/ets/model/background'
 import { checklistDone, checklistOpen, currentStep, doneTodoCount, openTodoCount, parseTodoGroups, todoGroupDone, todoView } from '../entry/src/main/ets/model/todos'
-import { listed, parseConversation, where } from '../entry/src/main/ets/model/conversation'
+import { listed, parseConversation, waitingCount, where } from '../entry/src/main/ets/model/conversation'
+import type { JsonRecord } from '../entry/src/main/ets/link/json'
 import { useResourceWords } from './words'
 
 // The HarmonyOS app reads chat items without zod; what it keeps must match protocol's own rules.
@@ -137,5 +138,43 @@ describe('the HarmonyOS chat model', () => {
     expect(listed({ ...waiting, parentId: 'p' })).toBe(true)
     expect(parseConversation({ ...base, chat: { turn: 'dancing' } })!.turn).toBe('idle')
     expect(parseConversation({ title: 'no id' })).toBeNull()
+  })
+
+  it('counts for the app icon what the computer\'s pushes count', () => {
+    const base = { title: 't', titleLocked: false, agent: 'claude', workspacePath: '/w', projectPaths: ['/w'], managedWorkspace: false, sessionId: 's', createdAt: 1, updatedAt: 5 }
+    const question = (requestId: string, async = false) => ({ requestId, kind: 'question', tool: null, title: 'Which?', decisions: [], open: 1, ...(async ? { async: true } : {}) })
+    const id = (n: number) => `${n}${n}${n}${n}${n}${n}${n}${n}-${n}${n}${n}${n}-4${n}${n}${n}-8${n}${n}${n}-${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}`
+    const all: JsonRecord[] = [
+      { ...base, id: id(1), chat: { turn: 'awaiting', request: question('a') } },
+      { ...base, id: id(2), chat: { turn: 'idle', request: question('b', true) } },
+      { ...base, id: id(3), chat: { turn: 'running', request: null } },
+      { ...base, id: id(4), chat: { turn: 'idle', request: null } },
+      { ...base, id: id(5), parentConversationId: id(1), chat: { turn: 'awaiting', request: question('c') } },
+      { ...base, id: id(6), helperOf: id(1), chat: { turn: 'awaiting', request: question('d') } },
+      { ...base, id: id(7), archivedAt: 3, chat: { turn: 'awaiting', request: question('e') } },
+      { ...base, id: id(8), sessionId: null, chat: { turn: 'awaiting', request: question('f') } }
+    ]
+    const phone = all.map((each) => parseConversation(each)!)
+    expect(waitingCount(phone)).toBe(3)
+    expect(waitingCount(phone)).toBe(protocolWaitingCount(all.map((each) => ProtocolConversation.parse(each))))
+  })
+
+  it('shows the options a stopped agent starts with next, as the desktop does', () => {
+    const base = { id: 'c', title: 't', agent: 'claude', projectPaths: [], sessionId: null, updatedAt: 5 }
+    const stage = latestState(parseChatItems([{ ...at, id: 'state', kind: 'state', permissionMode: 'default', permissionModes: ['default', 'plan'], model: 'opus',
+      models: [{ id: 'opus', label: 'Opus', description: null, efforts: ['high', 'max'] }, { id: 'sonnet', label: 'Sonnet', description: null, efforts: [] }],
+      effort: 'max', queue: [], context: null, activity: null }]))!
+    const next = (conversation: Record<string, unknown>) => {
+      const read = parseConversation({ ...base, ...conversation })!
+      return shownOptions(stage, { running: read.sessionId !== null, permissionMode: read.permissionMode, model: read.nextModel, effort: read.nextEffort })
+    }
+    // Stopped, a model picked on the phone is the one shown; its effort is its own default until one is picked.
+    expect(next({ chatOptions: { permissionMode: 'plan', model: 'sonnet', effort: null } })).toEqual({ permissionMode: 'plan', model: 'sonnet', effort: null })
+    expect(next({ chatOptions: { permissionMode: null, model: 'opus', effort: 'high' } })).toEqual({ permissionMode: 'default', model: 'opus', effort: 'high' })
+    // Nothing picked since: as the last stage left it. An older core sends no choices at all.
+    expect(next({ chatOptions: { permissionMode: null, model: null, effort: null } })).toEqual({ permissionMode: 'default', model: 'opus', effort: 'max' })
+    expect(next({})).toEqual({ permissionMode: 'default', model: 'opus', effort: 'max' })
+    // Running, the agent's own report wins.
+    expect(next({ sessionId: 's', chatOptions: { permissionMode: 'plan', model: 'sonnet', effort: null } })).toEqual({ permissionMode: 'default', model: 'opus', effort: 'max' })
   })
 })

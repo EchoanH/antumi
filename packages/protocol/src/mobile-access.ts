@@ -47,6 +47,12 @@ export const MOBILE_METHODS: Partial<Record<RpcMethod, MobileAccess>> = {
   // A reply put into the user's language by the conversation's agent: it runs a model, so not
   // on a phone that only views.
   'conversations.translate': 'operate',
+  // What an @ or a / in the input offers, looked up while writing a message (mobile-mentions): the
+  // conversation's own files only, the agents and teams it may call, the user's own commands.
+  'conversations.searchFiles': 'operate',
+  'agentCalls.targets': 'operate',
+  'squadCalls.targets': 'operate',
+  'chatCommands.list': 'operate',
   // Only in projects already among the recent ones (core checks the paths), as is the next.
   'conversations.create': 'operate',
   // Whether a project is a git repo, for offering a worktree.

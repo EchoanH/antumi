@@ -53,7 +53,9 @@ export async function writeGit(dir: string, args: string[]): Promise<string> {
   try {
     const { stdout } = await execFileAsync('git', ['-C', dir, ...args], {
       timeout: 120_000, maxBuffer: 16 * 1024 * 1024,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_MERGE_AUTOEDIT: 'no' }
+      // Git's editor.c treats ':' as a no-op on every platform: no shell or 'true' on PATH.
+      // Override inherited editors and config (including VISUAL/EDITOR) for non-interactive writes.
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_MERGE_AUTOEDIT: 'no', GIT_EDITOR: ':', GIT_SEQUENCE_EDITOR: ':' }
     })
     return stdout.trim()
   } catch (error) {

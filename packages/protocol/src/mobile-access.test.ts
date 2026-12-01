@@ -28,6 +28,14 @@ describe('the phone allowlist', () => {
     expect(mobileMayCall('conversations.handoff', 'operate')).toBe(true)
     expect(mobileMayCall('conversations.translate', 'view')).toBe(false)
     expect(mobileMayCall('conversations.translate', 'operate')).toBe(true)
+    // What @ and / offer, looked up only by a phone that may send; the general file search stays off.
+    for (const method of ['conversations.searchFiles', 'agentCalls.targets', 'squadCalls.targets', 'chatCommands.list'] as const) {
+      expect(mobileMayCall(method, 'view'), method).toBe(false)
+      expect(mobileMayCall(method, 'operate'), method).toBe(true)
+    }
+    for (const method of ['projects.searchFiles', 'chatCommands.save', 'chatCommands.delete', 'agentCalls.dispatch', 'squadCalls.dispatch'] as const) {
+      expect(mobileMayCall(method, 'operate'), method).toBe(false)
+    }
     for (const method of ['conversations.setArchived', 'conversations.delete'] as const) {
       expect(mobileMayCall(method, 'view'), method).toBe(false)
       expect(mobileMayCall(method, 'operate'), method).toBe(true)

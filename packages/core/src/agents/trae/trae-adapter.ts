@@ -2,6 +2,7 @@ import type { AgentAdapter } from '../agent-adapter'
 import { AcpDriver } from '../acp/acp-driver'
 import { parseCodexQuick } from '../../model-metering'
 import { traeDialect } from './trae-dialect'
+import { traeAccounts, hasTraeCredentials } from './trae-account'
 import { detectTrae, requireTrae, traeAcpArgs, traeCatalog, traeInstallation, traeQuickCommand } from './trae-cli'
 
 export const trae: AgentAdapter = {
@@ -9,7 +10,7 @@ export const trae: AgentAdapter = {
   // Its installer keeps each release under ~/.local/share/traecli, which `traecli update` replaces;
   // the latest stable public release is in the installer's own metadata.
   maintenance: { native: {
-    roots: { darwin: ['.local/share/traecli'], linux: ['.local/share/traecli'] },
+    roots: { darwin: ['.local/share/traecli'], linux: ['.local/share/traecli'], win32: ['AppData/Local/TraeCLI'] },
     args: ['update'],
     latestUrl: 'https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/v2/public/stable/latest.json'
   } },
@@ -25,6 +26,8 @@ export const trae: AgentAdapter = {
   mcpApproval: 'antumi',
   catalog: traeCatalog,
   detect: detectTrae,
+  accounts: traeAccounts,
+  signedIn: hasTraeCredentials,
   installation: traeInstallation,
   installWithoutApplication: true,
   launch: {

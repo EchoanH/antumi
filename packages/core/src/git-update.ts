@@ -95,8 +95,8 @@ async function settled(dir: string): Promise<GitResult> {
 export async function continueOperation(dir: string, status: GitStatus): Promise<GitResult> {
   if (status.conflicts.length) throw new Rejection('git-conflicts', '仍有未解决的冲突文件。')
   try {
-    // No editor to wait on: each commit keeps the message it had.
-    await writeGit(dir, status.rebase ? ['-c', 'core.editor=true', 'rebase', '--continue'] : ['commit', '--no-edit'])
+    // writeGit disables editors, so rebase --continue keeps the original message without waiting.
+    await writeGit(dir, status.rebase ? ['rebase', '--continue'] : ['commit', '--no-edit'])
   } catch (error) {
     if (status.rebase && (await conflictFiles(dir)).length) return { state: 'conflicts' }
     throw error

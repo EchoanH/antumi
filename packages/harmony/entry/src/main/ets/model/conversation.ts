@@ -46,6 +46,9 @@ export interface Conversation {
   taskId: string | null
   // The mode the next stage starts with, as chosen or as the last stage left it.
   permissionMode: string | null
+  // The model and effort picked for the next start while no agent runs; null where none was.
+  nextModel: string | null
+  nextEffort: string | null
 }
 
 function requestOf(value: JsonValue | undefined): ConversationRequest | null {
@@ -100,7 +103,9 @@ export function parseConversation(value: JsonValue | undefined): Conversation | 
     starting: flagOf(record['starting']),
     providerChangePending: flagOf(record['providerChangePending']),
     taskId: textOrNull(record['taskId']),
-    permissionMode: chatOptions === null ? null : textOrNull(chatOptions['permissionMode'])
+    permissionMode: chatOptions === null ? null : textOrNull(chatOptions['permissionMode']),
+    nextModel: chatOptions === null ? null : textOrNull(chatOptions['model']),
+    nextEffort: chatOptions === null ? null : textOrNull(chatOptions['effort'])
   }
 }
 
@@ -181,6 +186,16 @@ export function ago(at: number, now: number): string {
 export function listed(conversation: Conversation): boolean {
   if (conversation.helper || conversation.archived) return false
   return conversation.parentId === null || conversationWaiting(conversation) || conversationAsking(conversation)
+}
+
+// What the app's icon counts: the list's first section, those waiting on the user; the computer's
+// pushes count the same (protocol's waitingCount) while the app is closed.
+export function waitingCount(conversations: Iterable<Conversation>): number {
+  let count = 0
+  for (const conversation of conversations) {
+    if (listed(conversation) && (conversationWaiting(conversation) || conversationAsking(conversation))) count += 1
+  }
+  return count
 }
 
 // Whether a conversation's agent is the user's to change, as on the computer: saved agents, group

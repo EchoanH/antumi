@@ -1,4 +1,5 @@
 import { PALETTE_KEY, Radius, Space, currentColors } from './Theme';
+import { MOTION_KEY } from './Motion';
 import { PaletteColors } from '../model/palettes';
 import { tap } from '../platform/Haptics';
 
@@ -51,13 +52,16 @@ export function colouredMark(agent: string): boolean {
 }
 
 // An agent's mark on a soft disc, with a corner dot for what it is doing: waiting, running, failed
-// or nothing ('').
+// or nothing (''). While it runs, a ring in the running colour breathes around the disc, the one
+// loop DESIGN.md keeps for work in progress; with motion off the ring stays, still.
 @Component
 export struct AgentAvatar {
   @StorageProp(PALETTE_KEY) colors: PaletteColors = currentColors();
+  @StorageProp(MOTION_KEY) @Watch('breathe') motion: boolean = true;
   @Prop agent: string = '';
   @Prop side: number = 40;
-  @Prop status: string = '';
+  @Prop @Watch('breathe') status: string = '';
+  @State private breath: number = 0;
 
   private dot(): string {
     if (this.status === 'waiting') return this.colors.waiting;
@@ -66,8 +70,33 @@ export struct AgentAvatar {
     return '';
   }
 
+  // A zero-length animation to 0 takes over from the loop and ends it.
+  breathe(): void {
+    if (this.status !== 'running' || !this.motion) {
+      this.getUIContext().animateTo({ duration: 0 }, () => {
+        this.breath = 0;
+      });
+      return;
+    }
+    this.breath = 0;
+    this.getUIContext().animateTo({ duration: 1400, curve: Curve.EaseInOut, iterations: -1, playMode: PlayMode.Alternate }, () => {
+      this.breath = 1;
+    });
+  }
+
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
+      if (this.status === 'running') {
+        Column()
+          .width(this.side + 6)
+          .height(this.side + 6)
+          .borderRadius((this.side + 6) / 2)
+          .border({ width: 1.5, color: this.colors.running })
+          .opacity(this.motion ? 0.25 + 0.45 * this.breath : 0.5)
+          .scale({ x: 1 + 0.06 * this.breath, y: 1 + 0.06 * this.breath })
+          .position({ x: -3, y: -3 })
+          .onAppear(() => this.breathe())
+      }
       Column() {
         if (hasAgentMark(this.agent)) {
           Image(agentMark(this.agent))
@@ -174,6 +203,7 @@ export struct StatusPill {
 @Component
 export struct IconButton {
   @StorageProp(PALETTE_KEY) colors: PaletteColors = currentColors();
+  @StorageProp(MOTION_KEY) motion: boolean = true;
   icon: Resource = $r('sys.symbol.plus');
   label: string = '';
   // plain or accent
@@ -189,6 +219,7 @@ export struct IconButton {
     .width(40)
     .height(40)
     .backgroundColor(this.tone === 'accent' ? this.colors.accent : this.colors.raised)
+    .clickEffect(this.motion ? { level: ClickEffectLevel.LIGHT } : null)
     .accessibilityText(this.label)
     .onClick(() => {
       tap();
@@ -201,6 +232,7 @@ export struct IconButton {
 @Component
 export struct FloatingButton {
   @StorageProp(PALETTE_KEY) colors: PaletteColors = currentColors();
+  @StorageProp(MOTION_KEY) motion: boolean = true;
   icon: Resource = $r('sys.symbol.plus');
   label: string = '';
   onTap: () => void = () => {};
@@ -222,6 +254,7 @@ export struct FloatingButton {
     .borderRadius(Radius.pill)
     .backgroundColor(this.colors.accent)
     .shadow({ radius: 16, color: '#29000000', offsetY: 4 })
+    .clickEffect(this.motion ? { level: ClickEffectLevel.MIDDLE } : null)
     .onClick(() => {
       tap();
       this.onTap();

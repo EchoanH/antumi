@@ -68,7 +68,8 @@ import { focusBrowserConversation, focusBrowserTab, receiveBrowserTabs } from '.
 import type { InspectorTab } from './components/Inspector'
 import type { ChatEdit, InspectorFile } from './inspector-file'
 import { resolveCoreEndpoint } from './core-endpoint'
-import { reasonText } from './labels'
+import { agentLabel, reasonText } from './labels'
+import { accountName } from './agent-accounts'
 import { askProjectTrust } from './project-trust'
 import { receiveTodos } from './conversation-todos'
 import { openUtilityPanel, visibleUtilityPanelOrder, type UtilityPanelKind, type UtilityPanelsOpen } from './utility-panel-order'
@@ -1285,10 +1286,27 @@ export async function refreshUsage(): Promise<void> {
 
 // Signs in to a new account in the terminal panel, which opens on it.
 // With a key, signed in with it at once; without, in the terminal panel, which opens on it.
-export async function addAccount(agent: AgentKind, label: string | null, key?: AccountKey): Promise<boolean> {
-  const added = await perform((rpc) => rpc.call('accounts.add', { agent, label, ...(key ? { key } : {}) }))
+export async function addAccount(agent: AgentKind, label: string | null, key?: AccountKey, site?: string): Promise<{ id: string; signingIn: boolean } | null> {
+  const added = await perform((rpc) => rpc.call('accounts.add', { agent, label, ...(key ? { key } : {}), ...(site ? { site } : {}) }))
   if (added?.terminal) showTerminalOf(added.terminal)
-  return added !== null
+  return added ? { id: added.account.id, signingIn: Boolean(added.terminal) } : null
+}
+
+// Whether core says the address an account's sign-in printed (accounts.signInLink).
+export function useSignInLinkSupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('account-sign-in-link') ?? false)
+}
+
+// The address an account's running sign-in printed for the user to open, or null before it has printed one
+// or once it is over. Asked quietly: a failure is not an error to show, the next ask tries again.
+export async function signInLink(agent: AgentKind, id: string): Promise<string | null> {
+  const { rpc } = useCore.getState()
+  if (!rpc) return null
+  try {
+    return (await rpc.call('accounts.signInLink', { agent, id })).url
+  } catch {
+    return null
+  }
 }
 
 export async function setAccountKey(agent: AgentKind, id: string, key: AccountKey): Promise<boolean> {
@@ -1792,6 +1810,12 @@ export function startCoreConnection(scope: 'app' | 'requests' = 'app'): void {
           // A reading of an account removed goes with it.
           ...withUsage(s.accountUsage.filter((entry) => !accountsSupported(entry.agent) || accounts.accounts.some((each) => each.agent === entry.agent && each.id === usageAccount(entry))), accounts)
         })))
+        // A sign-in meant to add an account signed in as one already there and was dropped: say why, by the
+        // other account's name, since the new one is gone from the list before anyone could read a mark on it.
+        rpc.on('accounts.notice', ({ agent, same }) => {
+          const other = useCore.getState().accounts?.accounts.find((each) => each.agent === agent && each.id === same)
+          showError(t('AgentAccounts.duplicate', { value1: other ? accountName(other) : same, value2: agentLabel(agent) }))
+        })
         rpc.on('sources.listChanged', ({ sources }) => useCore.setState({ sources }))
         rpc.on('sources.autoInvestigationChanged', ({ provider, instance, info }) => useCore.setState((s) => ({
           sources: s.sources?.map((source) => source.provider === provider ? { ...source, instances: source.instances.map((entry) => entry.instance === instance ? { ...entry, autoInvestigation: info } : entry) } : source) ?? null

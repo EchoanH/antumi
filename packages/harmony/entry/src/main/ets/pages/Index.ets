@@ -11,6 +11,9 @@ import { QuotaStrip } from '../common/QuotaView';
 import { askToUnlock } from '../platform/AppLock';
 import { AgentAvatar, FloatingButton, IconButton, SectionLabel, StatusPill, TypeSize } from '../common/Ui';
 import { confirmTap, tap } from '../platform/Haptics';
+import { MOTION_KEY, arrival } from '../common/Motion';
+import { barGlass } from '../common/Glass';
+import { withAlpha } from '../model/backdrops';
 
 interface Groups {
   waiting: Conversation[];
@@ -25,7 +28,11 @@ interface Groups {
 @Component
 struct Index {
   @StorageProp(PALETTE_KEY) colors: PaletteColors = currentColors();
+  @StorageProp(MOTION_KEY) @Watch('breatheWaiting') motion: boolean = true;
   @State version: number = 0;
+  // How far the waiting cards' slow breath is in, 0 to 1 and back (DESIGN.md: what waits on the
+  // user breathes in the list); one loop for every card, still with motion off.
+  @State waitingBreath: number = 0;
   @State now: number = Date.now();
   @State busy: string = '';
   private pathStack: NavPathStack = new NavPathStack();
@@ -43,11 +50,24 @@ struct Index {
     this.version = session.version;
     // A push tapped with the app closed: its chat once the list is up.
     setTimeout(() => this.openTapped(), 0);
+    setTimeout(() => this.breatheWaiting(), 0);
     this.clockTimer = setInterval(() => {
       this.now = Date.now();
     }, 60000);
   }
 
+  breatheWaiting(): void {
+    if (!this.motion) {
+      this.getUIContext().animateTo({ duration: 0 }, () => {
+        this.waitingBreath = 0;
+      });
+      return;
+    }
+    this.waitingBreath = 0;
+    this.getUIContext().animateTo({ duration: 2400, curve: Curve.EaseInOut, iterations: -1, playMode: PlayMode.Alternate }, () => {
+      this.waitingBreath = 1;
+    });
+  }
   // The session, read through the change counter so that whatever shows it redraws on a change:
   // ArkUI redraws only what read a state that changed.
   private live(): Session {
@@ -186,6 +206,8 @@ struct Index {
       .padding(Space.md)
       .borderRadius(Radius.md)
       .backgroundColor(this.colors.waitingSoft)
+      // The tint deepens and fades as the card breathes, behind words that stay put.
+      .background(this.Breath(), { align: Alignment.Center })
       if (this.quickAnswer(conversation)) {
         Row({ space: Space.sm }) {
           Button($r('app.string.deny'))
@@ -215,9 +237,22 @@ struct Index {
     .borderRadius(Radius.lg)
     .backgroundColor(this.colors.surface)
     .border({ width: 0.5, color: this.colors.border })
+    .clickEffect(this.motion ? { level: ClickEffectLevel.LIGHT, scale: 0.98 } : null)
+    .transition(arrival())
     .onClick(() => this.open(conversation))
   }
 
+  // A second layer of the waiting tint over the first, its strength the breath's.
+  @Builder
+  Breath() {
+    Column()
+      .width('100%')
+      .height('100%')
+      .borderRadius(Radius.md)
+      .backgroundColor(this.colors.waitingSoft)
+      .opacity(this.motion ? this.waitingBreath : 0)
+      .hitTestBehavior(HitTestMode.Transparent)
+  }
   @Builder
   Line(conversation: Conversation, running: boolean, first: boolean) {
     Column() {
@@ -257,6 +292,7 @@ struct Index {
     }
     .width('100%')
     .stateStyles({ pressed: { .backgroundColor(this.colors.raised) }, normal: { .backgroundColor(Color.Transparent) } })
+    .transition(arrival())
     .onClick(() => this.open(conversation))
   }
 
@@ -504,6 +540,7 @@ struct Index {
         .height('100%')
       }
       .titleMode(NavigationTitleMode.Mini)
+      .title('', { barStyle: BarStyle.SAFE_AREA_PADDING, backgroundColor: withAlpha(this.colors.bg, 0.6), backgroundBlurStyle: BlurStyle.COMPONENT_THICK, systemMaterial: barGlass() })
       .menus(this.Menu())
       .mode(NavigationMode.Auto)
       .backgroundColor(this.colors.bg)

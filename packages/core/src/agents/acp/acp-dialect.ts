@@ -34,6 +34,10 @@ export interface AcpDialect {
   readonly preferResume?: boolean
   // Backend-specific restore failures that require a handoff.
   isSessionLostError?(message: string): boolean
+  // A failed turn's error that says the account's usage limit stopped it, as the agent words it:
+  // the turn then ends as a usage limit (core can wait for the reset or move to another account),
+  // not as a plain failure. resetsAt: epoch ms, or null where the agent does not say.
+  usageLimit?(message: string): { resetsAt: number | null } | null
   // The session mode the agent offers for each of Antumi's permission modes it has.
   readonly modes: Partial<Record<ChatPermissionMode, string>>
   // When an agent has no native readOnly mode, lock read-only stages to this mode (typically

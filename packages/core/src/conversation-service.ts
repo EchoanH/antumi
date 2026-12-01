@@ -2450,6 +2450,7 @@ export class ConversationService {
 
   // Whether such a message may still change which of the conversation's turns is its last.
   steerUnsettled(id: string): boolean { return this.chats.steerUnsettled(id) }
+  turnReply(id: string, turn: { stageId: string; id: string }): string { return this.chats.turnReply(id, turn) }
 
   // strict: into the running turn or not at all. writing: the members editing the directories it
   // shares, which the message tells its agent of.
@@ -3017,7 +3018,7 @@ export class ConversationService {
       count += items.length
     }
     if (limit === undefined || count <= limit) return { items: pages.flat(), before: index > 0 ? stages[index]!.id : null }
-    const cut = limitChatPage(pages, index, limit)
+    const cut = limitChatPage(pages, index, limit, (item) => item.kind === 'state')
     return { items: cut.items, before: cut.first > 0 ? stages[cut.first]!.id : null, ...(cut.truncated ? { truncated: true } : {}) }
   }
 

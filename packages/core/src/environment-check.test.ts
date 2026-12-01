@@ -19,6 +19,10 @@ describe('environment check', () => {
     mkdirSync(bin)
     // Antigravity's server is found in Antumi's own folder, not on the path.
     vi.stubEnv('ANTUMI_HOME', root)
+    // Its agy CLI is also looked for in the user's own ~/.local/bin, whatever the path says: a machine
+    // that has it would add a runtime to the Antigravity check. The user's folder is an empty one here.
+    vi.stubEnv('HOME', root)
+    vi.stubEnv('USERPROFILE', root)
   })
   afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }) })
   // These agents offer installation even when no companion app is present.

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAccounts, AgentUsage, Terminal } from '@antumi/protocol'
 import { AgentAccountStore, type AccountDeps } from './agent-accounts'
+import { agentCliAccess } from './agent-cli-access'
 import * as adapters from './agents'
 import type { CredentialRecord } from './credential-store'
 import { UsageService } from './usage-service'
@@ -42,6 +43,17 @@ describe('AgentAccountStore', () => {
     ...deps
   })
 
+  // The saves switchFrom starts without waiting (the active account, kept in the file) are done, so
+  // the folder can go: one still writing makes the removal fail when the suite is busy.
+  const settled = async (accounts: AgentAccountStore) => {
+    await accounts.setAutoSwitch(true)
+  }
+  // What a finished sign-in leaves for a Claude account: a first sign-in that ends without it is dropped.
+  const claudeSignedIn = (id: string) => {
+    mkdirSync(path.join(root, 'agent-accounts', 'claude', id), { recursive: true })
+    writeFileSync(path.join(root, 'agent-accounts', 'claude', id, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 't' } }))
+  }
+
   beforeEach(() => {
     root = mkdtempSync(path.join(os.tmpdir(), 'antumi-accounts-'))
     own = path.join(root, 'own-claude')
@@ -74,8 +86,8 @@ describe('AgentAccountStore', () => {
     const accounts = store()
     await accounts.load()
     expect(accounts.list()).toMatchObject({
-      accounts: [{ id: 'default', agent: 'claude', signedIn: false }, { id: 'default', agent: 'codex', signedIn: false }, { id: 'default', agent: 'antigravity', signedIn: false }, { id: 'default', agent: 'codebuddy' }],
-      active: { claude: 'default', codex: 'default', antigravity: 'default', codebuddy: 'default' },
+      accounts: [{ id: 'default', agent: 'claude', signedIn: false }, { id: 'default', agent: 'codex', signedIn: false }, { id: 'default', agent: 'antigravity', signedIn: false }, { id: 'default', agent: 'codebuddy' }, { id: 'default', agent: 'trae' }],
+      active: { claude: 'default', codex: 'default', antigravity: 'default', codebuddy: 'default', trae: 'default' },
       autoSwitch: true
     })
     expect(await accounts.launch('claude')).toEqual({ id: 'default', env: null })
@@ -135,6 +147,7 @@ describe('AgentAccountStore', () => {
     const accounts = store()
     await accounts.load()
     await accounts.add('claude', 'Work')
+    claudeSignedIn('work')
     let now = NOW
     const claude = vi.fn(async (_home?: string): Promise<UsageReading> => ({ signedIn: true, windows: [], plan: 'max' }))
     const cursor = vi.fn(async (): Promise<UsageReading> => ({
@@ -185,6 +198,7 @@ describe('AgentAccountStore', () => {
     const accounts = store()
     await accounts.load()
     await accounts.add('claude', 'Work')
+    claudeSignedIn('work')
     await expect(accounts.login('claude', 'work')).rejects.toMatchObject({ reason: 'account-login-running' })
     await expect(accounts.remove('claude', 'work')).rejects.toMatchObject({ reason: 'account-login-running' })
     expect(signIns).toHaveLength(1)
@@ -207,6 +221,7 @@ describe('AgentAccountStore', () => {
     const accounts = store({ inUse: (agent, id) => inUse && agent === 'claude' && id === 'work' })
     await accounts.load()
     await accounts.add('claude', 'Work')
+    claudeSignedIn('work')
     exits.shift()?.()
     await vi.waitFor(() => expect(touched).toEqual([['claude', 'work', false]]))
     await accounts.activate('claude', 'work')
@@ -240,6 +255,7 @@ describe('AgentAccountStore', () => {
     })
     await accounts.load()
     await accounts.add('claude', 'Work')
+    claudeSignedIn('work')
     exits.shift()?.()
     await vi.waitFor(() => expect(touched).toEqual([['claude', 'work', false]]))
     await accounts.remove('claude', 'work')
@@ -248,7 +264,8 @@ describe('AgentAccountStore', () => {
     expect(accounts.exists('claude', 'work')).toBe(false)
 
     // Still refuses when a turn starts concurrently while idle sessions are stopping.
-    await accounts.add('claude', 'Work2')
+    const second = (await accounts.add('claude', 'Work2')).account
+    claudeSignedIn(second.id)
     exits.shift()?.()
     await vi.waitFor(() => expect(touched).toHaveLength(3))
     const raced = store({
@@ -315,10 +332,268 @@ describe('AgentAccountStore', () => {
     expect(accounts.switchFrom('claude', 'spare', [...readings, usage('spare', 100)], NOW)).toBeNull()
   })
 
+  it('runs a TRAE account in a TRAE_HOME of its own, and moves off a spent one to another that is signed in, with no reading to go by', async () => {
+    const traeOwn = path.join(root, 'own-trae')
+    mkdirSync(path.join(traeOwn, 'cli'), { recursive: true })
+    vi.stubEnv('TRAE_HOME', traeOwn)
+    const accounts = store()
+    await accounts.load()
+    await accounts.add('trae', null)
+    await accounts.add('trae', null)
+    const folder = (id: string) => path.join(root, 'agent-accounts', 'trae', id)
+    // Signed in as a finished `traecli login` leaves it: auth.json under cli/.
+    for (const id of ['work', 'spare']) {
+      mkdirSync(path.join(folder(id), 'cli'), { recursive: true })
+      writeFileSync(path.join(folder(id), 'cli', 'auth.json'), JSON.stringify({ trae: { refresh_token: 'r', user_name: `${id}@mail.com` } }))
+    }
+    exits.splice(0).forEach((exit) => exit())
+    await vi.waitFor(() => expect(touched).toHaveLength(2))
+    expect(accounts.list().accounts.filter((account) => account.agent === 'trae').map((account) => [account.id, account.signedIn, account.email])).toEqual([
+      ['default', false, null], ['work', true, 'work@mail.com'], ['spare', true, 'spare@mail.com']
+    ])
+    await accounts.activate('trae', 'work')
+    expect(await accounts.launch('trae')).toEqual({ id: 'work', env: { TRAE_HOME: folder('work') } })
+    // TRAE reports no allowance: the account the limit hit has no reading, nor has the one it moves to.
+    expect(accounts.switchFrom('trae', 'work', [], NOW)).toBe('spare')
+    expect(accounts.activeOf('trae')).toBe('spare')
+    // The user's own account is not signed in here, so it is never moved to.
+    expect(accounts.switchFrom('trae', 'spare', [], NOW)).toBe('work')
+    await settled(accounts)
+  })
+
+  it('signs a TRAE account in at the site it was added for, keeps that for a later sign-in, and refuses a site it does not have', async () => {
+    const traeOwn = path.join(root, 'own-trae')
+    mkdirSync(path.join(traeOwn, 'cli'), { recursive: true })
+    vi.stubEnv('TRAE_HOME', traeOwn)
+    const accounts = store()
+    await accounts.load()
+    // No site given: the first one, China.
+    const china = (await accounts.add('trae', null)).account
+    expect(signIns.at(-1)).toMatchObject({ command: 'traecli', args: ['--enable', 'personal_user_login', 'login', '--personal'] })
+    expect(signIns.at(-1)!.env).toMatchObject({ TRAE_HOME: path.join(root, 'agent-accounts', 'trae', china.id) })
+    expect(signIns.at(-1)!.env.TRAECLI_LOGIN_URL).toBeUndefined()
+    expect(signIns.at(-1)!.env.TRAECLI_ACCOUNT_API_HOST).toBeUndefined()
+    expect(china.site).toBe('cn')
+    const abroad = (await accounts.add('trae', 'abroad', undefined, 'intl')).account
+    expect(abroad.site).toBe('intl')
+    expect(signIns.at(-1)!.env).toMatchObject({ TRAE_HOME: path.join(root, 'agent-accounts', 'trae', abroad.id), TRAECLI_LOGIN_URL: 'https://www.trae.ai', TRAECLI_ACCOUNT_API_HOST: 'https://api-sg-central.trae.ai' })
+    // Both signed in, so neither is dropped when its terminal ends. Signing in again (its login lapsed) goes
+    // to the same site without asking.
+    for (const id of [china.id, abroad.id]) {
+      mkdirSync(path.join(root, 'agent-accounts', 'trae', id, 'cli'), { recursive: true })
+      writeFileSync(path.join(root, 'agent-accounts', 'trae', id, 'cli', 'auth.json'), JSON.stringify({ trae: { refresh_token: 'r', user_name: id } }))
+    }
+    exits.splice(0).forEach((exit) => exit())
+    await vi.waitFor(() => expect(touched).toHaveLength(2))
+    await accounts.login('trae', abroad.id)
+    expect(signIns.at(-1)!.env).toMatchObject({ TRAECLI_LOGIN_URL: 'https://www.trae.ai', TRAECLI_ACCOUNT_API_HOST: 'https://api-sg-central.trae.ai' })
+    await accounts.login('trae', china.id)
+    expect(signIns.at(-1)!.env.TRAECLI_LOGIN_URL).toBeUndefined()
+    expect(signIns.at(-1)!.env.TRAECLI_ACCOUNT_API_HOST).toBeUndefined()
+    // Kept across a restart.
+    exits.splice(0).forEach((exit) => exit())
+    await vi.waitFor(() => expect(touched).toHaveLength(4))
+    const again = store()
+    await again.load()
+    expect(again.list().accounts.find((account) => account.id === abroad.id)?.site).toBe('intl')
+    await expect(accounts.add('trae', null, undefined, 'mars')).rejects.toMatchObject({ reason: 'account-site-unknown' })
+    // An agent with one site takes none, and records none.
+    const claude = (await accounts.add('claude', null)).account
+    expect(claude.site ?? null).toBeNull()
+    await settled(accounts)
+  })
+
+  it('drops a TRAE account that signed in as the same person as another, since the browser still held that session, says so, and keeps a different one', async () => {
+    const traeOwn = path.join(root, 'own-trae')
+    mkdirSync(path.join(traeOwn, 'cli'), { recursive: true })
+    vi.stubEnv('TRAE_HOME', traeOwn)
+    const duplicates: Array<[string, string]> = []
+    const accounts = store({ duplicate: (agent, same) => duplicates.push([agent, same]) })
+    await accounts.load()
+    const folder = (id: string) => path.join(root, 'agent-accounts', 'trae', id)
+    const signInAs = (id: string, name: string) => {
+      mkdirSync(path.join(folder(id), 'cli'), { recursive: true })
+      writeFileSync(path.join(folder(id), 'cli', 'auth.json'), JSON.stringify({ trae: { refresh_token: 'r', user_name: name } }))
+    }
+    const ids = () => accounts.list().accounts.filter((account) => account.agent === 'trae').map((account) => account.id)
+    const first = (await accounts.add('trae', null)).account
+    signInAs(first.id, 'alice')
+    exits.shift()?.()
+    await vi.waitFor(() => expect(touched).toEqual([['trae', first.id, false]]))
+    // The next sign-in was offered the browser's session of the first and took it: a second slot for alice.
+    const second = (await accounts.add('trae', null)).account
+    signInAs(second.id, 'alice')
+    exits.shift()?.()
+    await vi.waitFor(() => expect(duplicates).toEqual([['trae', first.id]]))
+    expect(ids()).toEqual(['default', first.id])
+    expect(existsSync(folder(second.id))).toBe(false)
+    expect(touched).toEqual([['trae', first.id, false], ['trae', second.id, true]])
+    // Someone else is kept, and says nothing.
+    const third = (await accounts.add('trae', null)).account
+    signInAs(third.id, 'bob')
+    exits.shift()?.()
+    await vi.waitFor(() => expect(touched).toHaveLength(3))
+    expect(ids()).toEqual(['default', first.id, third.id])
+    expect(duplicates).toHaveLength(1)
+    // Signing in again to alice's own account, as alice, is not a duplicate of itself.
+    await accounts.login('trae', first.id)
+    exits.shift()?.()
+    await vi.waitFor(() => expect(touched).toHaveLength(4))
+    expect(ids()).toContain(first.id)
+    expect(duplicates).toHaveLength(1)
+    // Nor does an account that is another's twin only by a missing name count: no name, no match.
+    const nameless = (await accounts.add('trae', null)).account
+    mkdirSync(path.join(folder(nameless.id), 'cli'), { recursive: true })
+    writeFileSync(path.join(folder(nameless.id), 'cli', 'auth.json'), JSON.stringify({ trae: { refresh_token: 'r' } }))
+    exits.shift()?.()
+    await vi.waitFor(() => expect(touched).toHaveLength(5))
+    expect(ids()).toContain(nameless.id)
+    expect(duplicates).toHaveLength(1)
+    await settled(accounts)
+  })
+
+  it('drops an account whose first sign-in ended without it signed in, and keeps one that signed in or one signing in again', async () => {
+    const traeOwn = path.join(root, 'own-trae')
+    mkdirSync(path.join(traeOwn, 'cli'), { recursive: true })
+    vi.stubEnv('TRAE_HOME', traeOwn)
+    const accounts = store()
+    await accounts.load()
+    const folder = (id: string) => path.join(root, 'agent-accounts', 'trae', id)
+    const trae = () => accounts.list().accounts.filter((account) => account.agent === 'trae').map((account) => account.id)
+    const signInAs = (id: string) => {
+      mkdirSync(path.join(folder(id), 'cli'), { recursive: true })
+      writeFileSync(path.join(folder(id), 'cli', 'auth.json'), JSON.stringify({ trae: { refresh_token: 'r', user_name: id } }))
+    }
+    // Cancelled: the terminal ended and nothing was signed in. The name, its links and its folder go.
+    const cancelled = (await accounts.add('trae', 'cancelled')).account
+    expect(trae()).toContain(cancelled.id)
+    expect(existsSync(folder(cancelled.id))).toBe(true)
+    exits.shift()?.()
+    await vi.waitFor(() => expect(touched).toEqual([['trae', cancelled.id, true]]))
+    expect(trae()).toEqual(['default'])
+    expect(existsSync(folder(cancelled.id))).toBe(false)
+    // Signed in: kept.
+    const kept = (await accounts.add('trae', 'kept')).account
+    signInAs(kept.id)
+    exits.shift()?.()
+    await vi.waitFor(() => expect(touched).toHaveLength(2))
+    expect(trae()).toEqual(['default', kept.id])
+    // Signing in again to an account that exists never removes it, whatever happens.
+    await accounts.login('trae', kept.id)
+    rmSync(path.join(folder(kept.id), 'cli', 'auth.json'))
+    exits.shift()?.()
+    await vi.waitFor(() => expect(touched).toHaveLength(3))
+    expect(trae()).toEqual(['default', kept.id])
+    expect(existsSync(folder(kept.id))).toBe(true)
+    // The user's own account is not the sign-in's to drop; the unsaved list entry for it stays.
+    expect(trae()).toContain('default')
+    // What the sign-in's links led to is untouched.
+    expect(existsSync(traeOwn)).toBe(true)
+    await settled(accounts)
+  })
+
+  it('keeps an account whose first sign-in could not be checked, as while its CLI is being updated', async () => {
+    const traeOwn = path.join(root, 'own-trae')
+    mkdirSync(path.join(traeOwn, 'cli'), { recursive: true })
+    vi.stubEnv('TRAE_HOME', traeOwn)
+    const accounts = store()
+    await accounts.load()
+    const added = (await accounts.add('trae', 'updating')).account
+    const release = agentCliAccess.reserve('trae')
+    try {
+      exits.shift()?.()
+      await vi.waitFor(() => expect(touched).toEqual([['trae', added.id, false]]))
+    } finally {
+      release()
+    }
+    expect(accounts.exists('trae', added.id)).toBe(true)
+    expect(existsSync(path.join(root, 'agent-accounts', 'trae', added.id))).toBe(true)
+    await settled(accounts)
+  })
+
+  it('does not drop an unsigned account that a conversation has come to run on, or that is being signed in to again, by the time its first sign-in is judged', async () => {
+    const traeOwn = path.join(root, 'own-trae')
+    mkdirSync(path.join(traeOwn, 'cli'), { recursive: true })
+    vi.stubEnv('TRAE_HOME', traeOwn)
+    let inUse = false
+    const accounts = store({ inUse: (agent) => inUse && agent === 'trae' })
+    await accounts.load()
+    const folder = (id: string) => path.join(root, 'agent-accounts', 'trae', id)
+    // A conversation is on the account when its first sign-in ends without it signed in: it stays.
+    const busy = (await accounts.add('trae', 'busy')).account
+    inUse = true
+    exits.shift()?.()
+    await vi.waitFor(() => expect(touched).toEqual([['trae', busy.id, false]]))
+    expect(accounts.exists('trae', busy.id)).toBe(true)
+    expect(existsSync(folder(busy.id))).toBe(true)
+    // Another sign-in to it begins before the first one is judged: the first does not take the account from it.
+    inUse = false
+    const again = (await accounts.add('trae', 'again')).account
+    const first = exits.shift()!
+    // Its second sign-in is refused while the first is running, so the first is judged alone.
+    await expect(accounts.login('trae', again.id)).rejects.toMatchObject({ reason: 'account-login-running' })
+    first()
+    await vi.waitFor(() => expect(touched).toEqual([['trae', busy.id, false], ['trae', again.id, true]]))
+    expect(accounts.exists('trae', again.id)).toBe(false)
+    expect(existsSync(folder(again.id))).toBe(false)
+    await settled(accounts)
+  })
+
+  it('knows the terminal of an account\'s running sign-in, and of no other, nor once it is over', async () => {
+    const traeOwn = path.join(root, 'own-trae')
+    mkdirSync(path.join(traeOwn, 'cli'), { recursive: true })
+    vi.stubEnv('TRAE_HOME', traeOwn)
+    const accounts = store()
+    await accounts.load()
+    expect(accounts.loginTerminal('trae', 'default')).toBeNull()
+    const added = (await accounts.add('trae', 'one')).account
+    // The terminal the sign-in was started in (the store's test double names them t1, t2, ...).
+    expect(accounts.loginTerminal('trae', added.id)).toBe('t1')
+    expect(accounts.loginTerminal('trae', 'nobody')).toBeNull()
+    expect(accounts.loginTerminal('claude', added.id)).toBeNull()
+    // Over: signed in, so kept, and no terminal to ask for an address any more.
+    mkdirSync(path.join(root, 'agent-accounts', 'trae', added.id, 'cli'), { recursive: true })
+    writeFileSync(path.join(root, 'agent-accounts', 'trae', added.id, 'cli', 'auth.json'), JSON.stringify({ trae: { refresh_token: 'r', user_name: 'one' } }))
+    exits.shift()?.()
+    await vi.waitFor(() => expect(touched).toHaveLength(1))
+    expect(accounts.loginTerminal('trae', added.id)).toBeNull()
+    // Signing in again to it has its own terminal.
+    await accounts.login('trae', added.id)
+    expect(accounts.loginTerminal('trae', added.id)).toBe('t2')
+    exits.shift()?.()
+    await vi.waitFor(() => expect(touched).toHaveLength(2))
+    expect(accounts.loginTerminal('trae', added.id)).toBeNull()
+    await settled(accounts)
+  })
+
+  it('takes TRAE accounts in turn, the one that ran out longest ago first, when nothing says how much each has left', async () => {
+    const traeOwn = path.join(root, 'own-trae')
+    mkdirSync(path.join(traeOwn, 'cli'), { recursive: true })
+    vi.stubEnv('TRAE_HOME', traeOwn)
+    const accounts = store()
+    await accounts.load()
+    for (let i = 0; i < 3; i++) await accounts.add('trae', null)
+    const ids = ['work', 'spare', 'extra']
+    for (const id of ids) {
+      mkdirSync(path.join(root, 'agent-accounts', 'trae', id, 'cli'), { recursive: true })
+      writeFileSync(path.join(root, 'agent-accounts', 'trae', id, 'cli', 'auth.json'), JSON.stringify({ trae: { refresh_token: 'r' } }))
+    }
+    exits.splice(0).forEach((exit) => exit())
+    await vi.waitFor(() => expect(touched).toHaveLength(3))
+    await accounts.activate('trae', 'work')
+    expect(accounts.switchFrom('trae', 'work', [], NOW)).toBe('spare')
+    // The first account is not handed back while a third has not been tried.
+    expect(accounts.switchFrom('trae', 'spare', [], NOW + 1)).toBe('extra')
+    expect(accounts.switchFrom('trae', 'extra', [], NOW + 2)).toBe('work')
+    expect(accounts.switchFrom('trae', 'work', [], NOW + 3)).toBe('spare')
+    await settled(accounts)
+  })
+
   it('removes an account, its links and folder, never what they lead to, and falls back to the user’s own', async () => {
     const accounts = store()
     await accounts.load()
     await accounts.add('claude', null)
+    claudeSignedIn('work')
     await accounts.activate('claude', 'work')
     writeFileSync(path.join(own, 'projects', 'kept.jsonl'), '{}')
     exits.shift()?.()

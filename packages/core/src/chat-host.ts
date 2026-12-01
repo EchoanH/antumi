@@ -304,6 +304,20 @@ export class ChatHost {
   lastTurn(conversationId: string): Conversation['lastTurn'] {
     return this.liveOf(conversationId)?.lastTurn ?? null
   }
+  // The last thing the agent said in a turn of its running stage, as the chat shows it: its answer,
+  // not what it said on the way. Read from the chat rather than the stored message, which some
+  // agents keep as the whole turn's text. Empty when it said nothing.
+  turnReply(conversationId: string, turn: { stageId: string; id: string }): string {
+    const live = this.liveOf(conversationId)
+    if (live?.stageId !== turn.stageId) return ''
+    const items = live.driver.items.list()
+    for (let index = items.findIndex((item) => item.id === turn.id) - 1; index >= 0; index--) {
+      const item = items[index]!
+      if (item.kind === 'assistant' && item.text.trim()) return item.text.trim()
+      if (item.kind === 'turn' || (item.kind === 'user' && !item.steer)) break
+    }
+    return ''
+  }
 
   turnStartedAt(conversationId: string): number | null {
     return this.liveOf(conversationId)?.turnStartedAt ?? null

@@ -8,6 +8,7 @@ import { pastedCommand } from '../terminal-commands'
 import { showError } from '../core-store'
 import { t } from '../i18n'
 import { terminalCopyHandler } from './terminal-copy'
+import { findLinks, type LinkLine } from './terminal-links'
 import { terminalTheme } from './terminal-theme'
 
 // Each session's terminal on screen, so a control outside it can type into it or read what is selected.
@@ -59,6 +60,30 @@ export function createTerminalSurface(element: HTMLElement, rpc: RpcConnection, 
     writeText: (text) => { void navigator.clipboard.writeText(text).catch(() => showError(t('fileActions.copyFailedTryAgain'))) }
   }))
   if (sessionId) shown.set(sessionId, term)
+  // A web address in the text can be clicked: it opens as any link in the app does (the main process hands
+  // an http(s) address to the system's browser). An address the terminal wrapped is put back together where
+  // the terminal says which lines are wraps; one it does not mark (a Windows terminal need not) is still
+  // found whole on the line it starts on, and a sign-in's address is also offered as buttons beside the
+  // account, read from what was printed.
+  term.registerLinkProvider({
+    provideLinks(lineNumber, callback) {
+      const buffer = term.buffer.active
+      let first = lineNumber - 1
+      while (first > 0 && buffer.getLine(first)?.isWrapped) first--
+      const lines: LinkLine[] = []
+      for (let y = first; y < buffer.length; y++) {
+        const line = buffer.getLine(y)
+        if (!line || (y > first && !line.isWrapped)) break
+        lines.push({ text: line.translateToString(false), wrapped: y > first })
+      }
+      const links = findLinks(lines).filter((found) => found.startLine + first <= lineNumber - 1 && lineNumber - 1 <= found.endLine + first)
+      callback(links.length === 0 ? undefined : links.map((found) => ({
+        text: found.url,
+        range: { start: { x: found.startCol + 1, y: found.startLine + first + 1 }, end: { x: found.endCol, y: found.endLine + first + 1 } },
+        activate: (_event, text) => { window.open(text, '_blank', 'noopener,noreferrer') }
+      })))
+    }
+  })
   const sendSize = () => {
     if (sessionId) void rpc.call('sessions.resize', { sessionId, cols: term.cols, rows: term.rows }).catch(() => {})
   }

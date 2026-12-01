@@ -8,7 +8,7 @@ export type AgentModeText = { label: string; description: string }
 // the agent's rules here rather than re-encoding them, and a new agent is one more descriptor.
 export type AgentDescriptor = {
   label: string
-  translations?: { en: Partial<Pick<AgentDescriptor, 'modes' | 'backendNames' | 'environment' | 'usageWhere' | 'nativePlanRun' | 'accountKeys'>> }
+  translations?: { en: Partial<Pick<AgentDescriptor, 'modes' | 'backendNames' | 'environment' | 'usageWhere' | 'nativePlanRun' | 'accountKeys' | 'accountSites'>> }
   // The command the user runs themselves, to sign in or refresh its credentials.
   cli: string
   // Where native credentials come from; separate from Antumi-managed model providers.
@@ -69,6 +69,9 @@ export type AgentDescriptor = {
     // takes none into a turn, or may run one later with nothing said, after the work was handed back.
     managedSteer?: boolean
   }
+  // Sites its sign-in can be done at (TRAE's China and international ones), the first the default: an
+  // account added with one of these ids signs in there. Without it, the agent has one site.
+  accountSites?: readonly { id: string; label: string }[]
   // Accounts it signs in to with an API key instead of in a terminal, each for one edition of its
   // service (capabilities.accounts). only: the accounts added to the user's own are all of this
   // kind, as its sign-in is one for the whole machine.

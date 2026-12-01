@@ -72,6 +72,9 @@ export type AccountSupport = {
   // Its CLI's arguments to sign in, and out, in the folder its env names.
   login: readonly string[]
   logout: readonly string[]
+  // Where the agent has several sites to sign in at (its descriptor's accountSites): the variables
+  // that sign in at that one, beside env(home). For sign-in only.
+  site?(site: string): Record<string, string>
   // Managed runtimes may authenticate over their protocol instead of a CLI subcommand.
   authCommand?(action: 'login' | 'logout', home?: string): Promise<AgentCommand & { backend?: string }>
   // Synchronizes credentials after a login terminal exits successfully.

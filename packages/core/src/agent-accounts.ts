@@ -24,7 +24,9 @@ const Saved = z.object({
   plan: z.string().nullable(),
   createdAt: z.number(),
   // An account that signs in with an API key, for this edition; its key is in the credential store.
-  edition: z.string().nullable().optional()
+  edition: z.string().nullable().optional(),
+  // Where its sign-in was done, for an agent with several sites (its descriptor's accountSites).
+  site: z.string().nullable().optional()
 })
 type Saved = z.infer<typeof Saved>
 const SavedFile = z.object({
@@ -43,6 +45,8 @@ export type AccountDeps = {
   // An account was signed in, or out, or removed: its usage is worth reading now, or no more.
   accountChanged(agent: AgentKind, id: string, removed: boolean): void
   changed(accounts: AgentAccounts): void
+  // A sign-in that was meant to add an account signed in as the one `same` already is, and was dropped.
+  duplicate?(agent: AgentKind, same: string): void
   inUse?(agent: AgentKind, id: string): boolean
   // Stops idle conversations still holding a process on this account before logout and archiving.
   releaseIdle?(agent: AgentKind, id: string): Promise<void>
@@ -60,6 +64,22 @@ const keyInstance = (agent: AgentKind, id: string) => `${agent}/${id}`
 // (none for the user's own).
 export type AccountLaunch = { id: string; env: Record<string, string> | null }
 
+// Another account of the same agent that is signed in as the same person, by the name each sign-in says.
+// A browser that still holds one account's session signs a new sign-in in as that account, so the account
+// added for it is a second slot for the first.
+function sameSignIn(all: readonly Saved[], account: Saved, signedIn: ReadonlyMap<string, boolean>): string | null {
+  if (!account.email) return null
+  return all.find((each) => each.agent === account.agent && each.id !== account.id && each.email === account.email && signedIn.get(key(each.agent, each.id)))?.id ?? null
+}
+// The site an account signs in at, as the agent's descriptor names it; the first (its default) when none is
+// given, and none for an agent with a single site.
+function siteOf(agent: AgentKind, site: string | undefined): string | null {
+  const sites = agentDescriptor(agent).accountSites
+  if (!sites?.length) return null
+  if (site === undefined) return sites[0]!.id
+  if (!sites.some((each) => each.id === site)) throw new Rejection('account-site-unknown', `${agentDescriptor(agent).label} 没有这个登录站点：${site}`)
+  return site
+}
 // The edition a key is for, as the agent's descriptor names it.
 function keyEdition(agent: AgentKind, edition: string): string {
   const editions = agentDescriptor(agent).accountKeys?.editions ?? []
@@ -82,6 +102,12 @@ export class AgentAccountStore {
   private autoSwitch = true
   private readonly signedIn = new Map<string, boolean>()
   private readonly activeLogins = new Set<string>()
+  // The terminal each running sign-in is in, for the address it printed.
+  private readonly loginTerminals = new Map<string, string>()
+  // When each account last ran out, kept in memory. Among accounts that tie on what a reading says
+  // (an agent that reports none, TRAE, ties them all), the one that ran out longest ago goes first,
+  // so three accounts take turns instead of the first two passing the limit back and forth.
+  private readonly spentAt = new Map<string, number>()
   private chain: Promise<unknown> = Promise.resolve()
 
   constructor(
@@ -170,8 +196,9 @@ export class AgentAccountStore {
   }
 
   // With a key, signed in with it at once; without, in a terminal, unless the agent takes only keys.
-  async add(agent: AgentKind, label: string | null, given?: AccountKey): Promise<{ account: AgentAccount; terminal?: Terminal }> {
+  async add(agent: AgentKind, label: string | null, given?: AccountKey, site?: string): Promise<{ account: AgentAccount; terminal?: Terminal }> {
     const accounts = support(agent)
+    const chosenSite = siteOf(agent, site)
     const keys = agentDescriptor(agent).accountKeys
     if (given && !(keys && accounts.keys)) throw new Rejection('account-key-unsupported', `${agentDescriptor(agent).label} 不支持 API Key 账号`)
     if (!given && keys?.only) throw new Rejection('account-key-required', `${agentDescriptor(agent).label} 的其他账号要用 API Key 添加`)
@@ -181,14 +208,14 @@ export class AgentAccountStore {
       const home = this.home(agent, id)!
       await accounts.prepare(home)
       if (given) await this.saveKey(agent, id, given.apiKey)
-      await this.write([...this.saved, { id, agent, label: label || null, email: null, plan: null, createdAt: Date.now(), ...(edition ? { edition } : {}) }])
+      await this.write([...this.saved, { id, agent, label: label || null, email: null, plan: null, createdAt: Date.now(), ...(edition ? { edition } : {}), ...(chosenSite ? { site: chosenSite } : {}) }])
       if (given) {
         this.signedIn.set(key(agent, id), true)
         this.deps.changed(this.list())
         this.deps.accountChanged(agent, id, false)
         return { account: this.require(agent, id) }
       }
-      const terminal = await this.signIn(agent, id)
+      const terminal = await this.signIn(agent, id, true)
       return { account: this.require(agent, id), terminal }
     })
   }
@@ -218,6 +245,34 @@ export class AgentAccountStore {
     const home = this.home(agent, id)
     if (home) await accounts.prepare(home)
     return this.signIn(agent, id)
+  }
+
+  // Drops an account that was added and never signed in, or signed in as an account another already is
+  // (duplicate): its entry, its links and its folder. A duplicate's sign-in is a copy of the other's, so
+  // there is no history to archive; its folder only held the copy. Never the user's own account, never one
+  // that is otherwise signed in, and never one a conversation is running on.
+  private async discard(agent: AgentKind, id: string, duplicate = false): Promise<boolean> {
+    if (id === DEFAULT_ACCOUNT) return false
+    return this.serially(async () => {
+      if (!this.saved.some((each) => each.agent === agent && each.id === id)) return false
+      if ((this.signedIn.get(key(agent, id)) && !duplicate) || this.activeLogins.has(key(agent, id)) || this.deps.inUse?.(agent, id)) return false
+      const home = this.home(agent, id)!
+      if (this.active[agent] === id) this.active = Object.fromEntries(Object.entries(this.active).filter(([kind]) => kind !== agent))
+      await this.write(this.saved.filter((each) => !(each.agent === agent && each.id === id)))
+      for (const name of await readdir(home).catch(() => [])) {
+        const entry = path.join(home, name)
+        if ((await lstat(entry).catch(() => null))?.isSymbolicLink()) await unlink(entry).catch(() => {})
+      }
+      await rm(home, { recursive: true, force: true })
+      this.signedIn.delete(key(agent, id))
+      this.deps.accountChanged(agent, id, true)
+      return true
+    })
+  }
+
+  // The terminal of this account's running sign-in, or null when none runs.
+  loginTerminal(agent: AgentKind, id: string): string | null {
+    return this.activeLogins.has(key(agent, id)) ? this.loginTerminals.get(key(agent, id)) ?? null : null
   }
 
   async rename(agent: AgentKind, id: string, label: string | null): Promise<AgentAccount> {
@@ -295,7 +350,9 @@ export class AgentAccountStore {
     if (!this.autoSwitch || !accountsSupported(agent)) return null
     const current = this.activeOf(agent)
     if (current !== spent && quotaVerdict(accountUsage(usage, agent, current), now).state !== 'exhausted') return current
-    const next = pickAccount(this.list().accounts, usage, agent, spent, now)
+    this.spentAt.set(key(agent, spent), now)
+    const longestRested = this.list().accounts.slice().sort((a, b) => (this.spentAt.get(key(a.agent, a.id)) ?? 0) - (this.spentAt.get(key(b.agent, b.id)) ?? 0))
+    const next = pickAccount(longestRested, usage, agent, spent, now)
     if (!next) return null
     this.setActive(agent, next.id).catch((error: unknown) => console.error('[antumi-core] cannot save the active account', error))
     return next.id
@@ -317,7 +374,10 @@ export class AgentAccountStore {
     void this.serially(() => this.write(this.upsert({ ...current, plan }))).catch(() => {})
   }
 
-  private async signIn(agent: AgentKind, id: string): Promise<Terminal> {
+  // added: this is the sign-in an account was just added for. If it ends without the account signed in (the
+  // user closed the terminal or the browser page, or it failed), the account is dropped again rather than left
+  // as a name nobody signed in to. Signing in again to an account that exists keeps it whatever happens.
+  private async signIn(agent: AgentKind, id: string, added = false): Promise<Terminal> {
     const accounts = support(agent)
     if (this.find(agent, id)?.edition) throw new Rejection('account-key-unsupported', '这个账号用 API Key 登录，请在设置 → 账号里更换 Key')
     const slot = key(agent, id)
@@ -333,19 +393,34 @@ export class AgentAccountStore {
         const command = await accounts.authCommand?.('login', home) ?? { command: agentDescriptor(agent).cli, args: [...accounts.login] }
         const loginBackend = 'backend' in command ? command.backend : undefined
         await refreshActiveAgentProxy()
-        const proxy = applyActiveAgentProxy(agent, { ...(home ? accounts.env(home) : {}), ...command.env }, command.unsetEnv)
+        const siteEnv = name.site && accounts.site ? accounts.site(name.site) : {}
+        const proxy = applyActiveAgentProxy(agent, { ...(home ? accounts.env(home) : {}), ...siteEnv, ...command.env }, command.unsetEnv)
         const terminal = await this.deps.signIn(command, proxy.env, title, agent, folder, proxy.unsetEnv)
+        this.loginTerminals.set(slot, terminal.id)
         return { terminal, loginBackend }
       })
       void this.deps.waitForExit(terminal.id).then(async (exitCode) => {
         try {
           if (exitCode === 0) await accounts.afterLogin?.(home, loginBackend).catch((error: unknown) => console.error('[antumi-core] post-login sync failed', error))
-          await this.check(agent, id)
+          const reading = await this.check(agent, id)
+          if (added) {
+            const same = this.signedIn.get(key(agent, id)) ? sameSignIn(this.list().accounts, this.require(agent, id), this.signedIn) : null
+            // Only a reading that says it is not signed in drops it: one that could not tell (its CLI being
+            // updated, a check that failed) may have missed a sign-in that went well.
+            if (same || reading === false) {
+              this.activeLogins.delete(slot)
+              if (await this.discard(agent, id, same !== null)) {
+                if (same) this.deps.duplicate?.(agent, same)
+                return
+              }
+            }
+          }
           this.deps.accountChanged(agent, id, false)
         } finally {
           this.activeLogins.delete(slot)
+          this.loginTerminals.delete(slot)
         }
-      }).catch(() => { this.activeLogins.delete(slot) })
+      }).catch(() => { this.activeLogins.delete(slot); this.loginTerminals.delete(slot) })
       return terminal
     } catch (error) {
       this.activeLogins.delete(slot)
@@ -357,19 +432,21 @@ export class AgentAccountStore {
     await Promise.all(this.list().accounts.filter((account) => account.agent === agent).map((account) => this.check(agent, account.id)))
   }
 
-  // Reads again whether the account is signed in and as whom.
-  private async check(agent: AgentKind, id: string): Promise<void> {
-    if (agentCliAccess.blocked(agent)) return
+  // Reads again whether the account is signed in and as whom: what the reading said, or null where
+  // it could not tell.
+  private async check(agent: AgentKind, id: string): Promise<boolean | null> {
+    if (agentCliAccess.blocked(agent)) return null
     return agentCliAccess.use(agent, () => this.checkIdentity(agent, id))
   }
 
-  private async checkIdentity(agent: AgentKind, id: string): Promise<void> {
+  private async checkIdentity(agent: AgentKind, id: string): Promise<boolean | null> {
     const adapter = adapterOf(agent)
     const home = this.home(agent, id)
     // Unknown keeps what was last known: a failed check is no sign-out.
     const known = this.signedIn.get(key(agent, id)) ?? false
     const keyed = this.find(agent, id)?.edition
-    const signedIn = keyed ? Boolean(this.deps.credentials?.get(KEY_CREDENTIAL, keyInstance(agent, id))) : adapter.signedIn ? await adapter.signedIn(home).catch(() => null) ?? known : false
+    const reading = keyed ? Boolean(this.deps.credentials?.get(KEY_CREDENTIAL, keyInstance(agent, id))) : adapter.signedIn ? await adapter.signedIn(home).catch(() => null) : false
+    const signedIn = reading ?? known
     const { email } = await adapter.accounts?.identity(home).catch(() => ({ email: null })) ?? { email: null }
     const current = this.find(agent, id)
     const changed = this.signedIn.get(key(agent, id)) !== signedIn
@@ -379,6 +456,7 @@ export class AgentAccountStore {
     } else if (changed) {
       this.deps.changed(this.list())
     }
+    return reading
   }
 
   private find(agent: AgentKind, id: string): Saved | null {

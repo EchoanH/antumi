@@ -1,7 +1,10 @@
 import { common } from '@kit.AbilityKit';
-import { ChatView, Delivery, Session } from '../session/session';
-import { ChatDiff, ChatImage, ChatItem, ChatModel, QuestionEntry, QuestionOption, Queued, StageState, Todo, ToolCall, chatItemKey, latestState, openRequest } from '../model/chat';
+import { CallTargets, ChatView, Delivery, Session } from '../session/session';
+import { AgentCommand, ChatDiff, ChatImage, ChatItem, ChatModel, QuestionEntry, QuestionOption, Queued, ShownOptions, StageState, Todo, ToolCall, chatItemKey, latestState, openRequest,
+  shownOptions } from '../model/chat';
 import { ChatRow, chatRows } from '../model/chat-rows';
+import { RowSource } from '../common/RowSource';
+import { uniqueKeys } from '../model/row-changes';
 import { CONTEXT_COMPACTED, decisionText, diffCounts, exitCode, isPlanApproval, modeName, readableNotice, resolutionText, runSummary,
   toolLabel, toolStatus, turnText, usageLimitText } from '../model/chat-text';
 import { BackgroundWork, LIMIT_SOON_MS, backgroundCount, backgroundLabel, backgroundWork, bareCommand, canStop, isBackgroundCommand, limitAt,
@@ -16,10 +19,14 @@ import { confirmTap, tap } from '../platform/Haptics';
 import { LOCKED_KEY } from '../platform/AppLock';
 import { ModelProvider, agentTakesProviders, effortName, providerServes } from '../model/usage';
 import { say } from '../model/words';
-import { PALETTE_KEY, Radius, Space, currentColors } from '../common/Theme';
+import { BACKDROP_KEY, Backdrop, PALETTE_KEY, Radius, Space, currentBackdrop, currentColors } from '../common/Theme';
 import { PaletteColors } from '../model/palettes';
 import { TranslationState, needsTranslation } from '../model/translation';
 import { AgentAvatar, TypeSize } from '../common/Ui';
+import { MOTION_KEY, arrival, dockIn } from '../common/Motion';
+import { barGlass } from '../common/Glass';
+import { withAlpha } from '../model/backdrops';
+import { Placed, Suggestion, SavedCommand, Trigger, agentPicks, expandPrompt, expandSaved, filePicks, placePick, rankPicks, savedCommands, squadPicks, triggerAt } from '../model/mentions';
 
 interface ProviderOption {
   id: string | null;
@@ -33,6 +40,9 @@ interface AnswerOption {
   choice: string | null;
 }
 
+// A chat's title bar, title and subtitle: the list starts below it while the bar overlays it.
+const TITLE_BAR_HEIGHT = 64;
+
 @Builder
 export function ChatBuilder(name: string, param: Object) {
   ChatPage({ conversationId: typeof param === 'string' ? param : '' })
@@ -44,10 +54,32 @@ export function ChatBuilder(name: string, param: Object) {
 struct ChatPage {
   @StorageProp(PALETTE_KEY) colors: PaletteColors = currentColors();
   @StorageProp(LOCKED_KEY) locked: boolean = false;
+  @StorageProp(MOTION_KEY) motion: boolean = true;
+  @StorageProp(BACKDROP_KEY) backdrop: Backdrop = currentBackdrop();
   @State version: number = 0;
   @State draft: string = '';
   // Pictures already uploaded for the message being written, and how many are still going up.
   @State draftImages: ChatImage[] = [];
+  // How tall the dock over the bottom of the list is: with the system's glass the messages scroll
+  // under it, and the list leaves this much room after its last one.
+  @State dockHeight: number = 0;
+  // False while the page slides in: the list holds no rows then, because building the ones on screen
+  // (Markdown and all) blocks the main thread for about a second, and the slide cannot move while it
+  // does. The rows come once the slide is over.
+  @State ready: boolean = false;
+  private readyTimer: number = -1;
+  // The rows the list builds lazily, only those on screen and a few around them.
+  private source: RowSource = new RowSource();
+  // Where the caret is, for the @ and / menu; what it offers now, and for which @word or /word.
+  @State caret: number = 0;
+  @State suggestions: Suggestion[] = [];
+  @State suggestionsFor: string = '';
+  private inputController: TextAreaController = new TextAreaController();
+  // Looked up once a conversation: what it may call, and the user's own commands.
+  private targets: CallTargets | null = null;
+  private saved: SavedCommand[] | null = null;
+  private lookFor: number = 0;
+  private lookTimer: number = -1;
   @State uploading: number = 0;
   @State busy: string = '';
   @State open: string = '';
@@ -82,6 +114,7 @@ struct ChatPage {
     this.version = session.version;
     // Watched even while offline: the session reads every watched chat again once it connects.
     session.watch(this.conversationId);
+    this.readyTimer = setTimeout(() => this.openRows(), 900);
     this.clock = setInterval(() => {
       if (this.backgroundOut().length > 0) this.now = Date.now();
     }, 1000);
@@ -112,6 +145,35 @@ struct ChatPage {
     const result = this.translated(item);
     if (result === null || result.state !== 'done' || this.live().showingOriginal(this.conversationId, chatItemKey(item))) return item.text;
     return result.text;
+  }
+
+  // Every row as the list shows it now: what the page holds of it (opened, being answered,
+  // translated) folded into its version, so a change there redraws it.
+  private shownRows(): ChatRow[] {
+    const rows: ChatRow[] = this.rows();
+    const keys: string[] = uniqueKeys(rows.map((row: ChatRow): string => row.key));
+    return rows.map((row: ChatRow, index: number): ChatRow => {
+      const opened = this.open === row.key || this.open.startsWith(`${row.key}/`) || (row.item !== null && this.open === row.item.id);
+      const shown: ChatRow = { key: keys[index], kind: row.kind, item: row.item, tools: row.tools, version: `${row.version}:${opened ? 'open' : ''}:${this.busy}:${this.translationMark(row)}` };
+      return shown;
+    });
+  }
+
+  // What the rows were last read for. The page draws again for many reasons (a letter typed, the
+  // dock's height, the glass settling), none of which changes a row: only the chat's change counter,
+  // the opened row and busy do (a translation or its language changes the counter too).
+  private rowsFor: string = '';
+
+  // Read as the page draws: the source follows, once per change of what the rows are made of
+  // instead of once per draw (up to 200 rows read, each with its translation).
+  private refreshRows(): number {
+    if (!this.ready) return 0;
+    const reading = `${this.conversationId}|${this.version}|${this.open}|${this.busy}`;
+    if (reading !== this.rowsFor) {
+      this.rowsFor = reading;
+      this.source.set(this.shownRows());
+    }
+    return this.source.totalCount();
   }
 
   // A row's translation as it stands, for its key: the row is drawn again when it changes, or when
@@ -174,7 +236,16 @@ struct ChatPage {
     .width('100%')
   }
 
+  // The slide is over: the list gets its rows.
+  private openRows(): void {
+    if (this.ready) return;
+    if (this.readyTimer >= 0) clearTimeout(this.readyTimer);
+    this.readyTimer = -1;
+    this.ready = true;
+  }
+
   aboutToDisappear(): void {
+    if (this.readyTimer >= 0) clearTimeout(this.readyTimer);
     if (this.clock >= 0) clearInterval(this.clock);
     if (this.unsubscribe !== null) this.unsubscribe();
     this.live().unwatch(this.conversationId);
@@ -198,6 +269,17 @@ struct ChatPage {
 
   private stage(): StageState | null {
     return latestState(this.items());
+  }
+
+  // The mode, model and effort the options show: the running agent's, or with none running, what
+  // the next start takes. null without a stage to offer them.
+  private shown(): ShownOptions | null {
+    const stage = this.stage();
+    const conversation = this.conversation();
+    if (stage === null || conversation === null) return null;
+    return shownOptions(stage, {
+      running: conversation.sessionId !== null, permissionMode: conversation.permissionMode, model: conversation.nextModel, effort: conversation.nextEffort
+    });
   }
 
   private operate(): boolean {
@@ -263,13 +345,101 @@ struct ChatPage {
     return (this.draft.trim().length > 0 || this.draftImages.length > 0) && this.uploading === 0;
   }
 
-  private send(): void {
+  // Whether a message can go into the turn running now, as the desktop's 「立刻插入」: the agent
+  // takes one (the stage's steerable) and is at work, not only on background work.
+  private canInsert(): boolean {
+    const stage = this.stage();
+    return stage !== null && stage.steerable && this.turnRunning();
+  }
+
+  private send(steer: boolean = false): void {
     if (!this.hasDraft()) return;
     confirmTap();
-    this.live().submit(this.conversationId, this.draft, this.draftImages);
+    // The user's own command goes as its prompt; the agent's own goes as typed.
+    const expanded = this.saved !== null ? expandSaved(this.draft, this.saved) : null;
+    this.live().submit(this.conversationId, expanded ?? this.draft, this.draftImages, steer && this.canInsert());
+    this.suggestions = [];
+    this.suggestionsFor = '';
     this.draft = '';
     this.draftImages = [];
     this.scroller.scrollEdge(Edge.Bottom);
+  }
+
+  // What the @word or /word at the caret offers, looked up as it is typed: the agent's commands
+  // and skills and the user's own for /, the conversation's files and whom it may call for @. A
+  // pick replaces the word with what the agent reads.
+  private trigger(): Trigger | null {
+    if (!this.live().mentionsSupported()) return null;
+    return triggerAt(this.draft, Math.min(this.caret, this.draft.length));
+  }
+
+  private lookUp(): void {
+    const trigger = this.trigger();
+    const key = trigger === null ? '' : `${trigger.kind}:${trigger.start}:${trigger.query}`;
+    if (key === this.suggestionsFor) return;
+    this.suggestionsFor = key;
+    if (this.lookTimer >= 0) clearTimeout(this.lookTimer);
+    if (trigger === null) {
+      this.suggestions = [];
+      return;
+    }
+    const asked = ++this.lookFor;
+    // Long enough that a word typed at speed asks once.
+    this.lookTimer = setTimeout(() => {
+      this.lookTimer = -1;
+      this.findPicks(trigger).then((found: Suggestion[]) => {
+        if (asked === this.lookFor) this.suggestions = found.slice(0, 30);
+      });
+    }, trigger.kind === 'mention' ? 120 : 0);
+  }
+
+  private async findPicks(trigger: Trigger): Promise<Suggestion[]> {
+    const conversation = this.conversation();
+    if (conversation === null) return [];
+    const session = this.live();
+    if (trigger.kind === 'command') {
+      if (this.saved === null) this.saved = savedCommands(await session.savedCommands(), conversation.projectPaths);
+      const mine: Suggestion[] = this.saved.map((command: SavedCommand): Suggestion => {
+        const takes = command.prompt.indexOf('$ARGUMENTS') >= 0;
+        const first = command.prompt.split('\n')[0];
+        const suggestion: Suggestion = {
+          kind: 'saved', name: command.name, detail: command.description.length > 0 ? command.description : first,
+          text: takes ? `/${command.name}` : expandPrompt(command.prompt, ''), takesArguments: takes
+        };
+        return suggestion;
+      });
+      const stage = this.stage();
+      const offered: AgentCommand[] = stage !== null ? stage.commands : [];
+      const agents: Suggestion[] = offered.map((command: AgentCommand): Suggestion => {
+        const suggestion: Suggestion = {
+          kind: command.skill ? 'skill' : 'command', name: command.name, detail: command.description, text: `/${command.name}`,
+          takesArguments: command.skill || command.argumentHint !== null
+        };
+        return suggestion;
+      });
+      const skills = agents.filter((pick: Suggestion) => pick.kind === 'skill');
+      const own = agents.filter((pick: Suggestion) => pick.kind !== 'skill');
+      return rankPicks(mine.concat(own, skills), trigger.query);
+    }
+    if (this.targets === null) this.targets = await session.callTargets(this.conversationId);
+    const called = rankPicks(agentPicks(this.targets.agents).concat(squadPicks(this.targets.squads)), trigger.query);
+    const files = filePicks(await session.searchFiles(this.conversationId, trigger.query), conversation.agent, conversation.projectPaths.length > 0 ? conversation.projectPaths[0] : '');
+    return called.concat(files);
+  }
+
+  private choose(pick: Suggestion): void {
+    const trigger = this.trigger();
+    if (trigger === null) return;
+    tap();
+    // The user's own command with arguments, or an agent's that takes some, waits for them; one
+    // with none expands, or goes as typed when sent.
+    const command = pick.takesArguments || pick.kind !== 'saved' ? `${pick.text} ` : pick.text;
+    const placed: Placed = trigger.kind === 'command' ? { text: command, caret: command.length } : placePick(this.draft, trigger, pick.text);
+    this.draft = placed.text;
+    this.caret = placed.caret;
+    this.suggestions = [];
+    this.suggestionsFor = `picked:${placed.caret}`;
+    setTimeout(() => this.inputController.caretPosition(placed.caret), 0);
   }
 
   // Up to ten pictures a message, as core takes; each goes up as soon as it is picked.
@@ -737,6 +907,7 @@ struct ChatPage {
     Row({ space: Space.sm }) {
       SymbolGlyph(todo.status === 'completed' ? $r('sys.symbol.checkmark_circle') : todo.status === 'in_progress' ? $r('sys.symbol.dot_circle') : $r('sys.symbol.circle_dashed'))
         .fontSize(15)
+        .symbolEffect(new BounceSymbolEffect(EffectScope.WHOLE, EffectDirection.UP), this.motion && todo.status === 'completed' ? 1 : -1)
         .fontColor([todo.status === 'completed' ? this.colors.success : todo.status === 'in_progress' ? this.colors.running : this.colors.text3])
       Text(todo.status === 'in_progress' && todo.activeForm !== null ? todo.activeForm : todo.content)
         .fontSize(14)
@@ -796,6 +967,7 @@ struct ChatPage {
           SymbolGlyph($r('sys.symbol.checkmark_square_on_square'))
             .fontSize(13)
             .fontColor([openTodoCount(this.todoGroups()) > 0 ? this.colors.waiting : this.colors.success])
+            .symbolEffect(new BounceSymbolEffect(EffectScope.WHOLE, EffectDirection.UP), this.motion ? openTodoCount(this.todoGroups()) : -1)
           Text(openTodoCount(this.todoGroups()) > 0 ? `${say('todos_panel_title')} ${openTodoCount(this.todoGroups())}` : say('todos_all_finished'))
             .fontSize(12)
             .fontColor(this.colors.text)
@@ -1214,6 +1386,7 @@ struct ChatPage {
     .borderRadius(Radius.lg)
     .backgroundColor(this.colors.surface)
     .border({ width: 1, color: this.colors.border })
+    .transition(dockIn())
   }
 
   @Builder
@@ -1279,6 +1452,7 @@ struct ChatPage {
     .borderRadius(Radius.lg)
     .backgroundColor(this.colors.surface)
     .border({ width: 1, color: this.colors.border })
+    .transition(dockIn())
   }
 
   private agent(): string {
@@ -1288,19 +1462,21 @@ struct ChatPage {
 
   private chip(): string {
     const stage = this.stage();
-    if (stage === null) return say('options');
-    const model = stage.models.find((each) => each.id === stage.model);
+    const shown = this.shown();
+    if (stage === null || shown === null) return say('options');
+    const model = stage.models.find((each) => each.id === shown.model);
     const parts: string[] = [];
-    const label = model !== undefined ? model.label : stage.model;
+    const label = model !== undefined ? model.label : shown.model;
     if (label !== null && label.length > 0) parts.push(label);
-    if (stage.permissionMode !== null) parts.push(modeName(this.agent(), stage.permissionMode));
+    if (shown.permissionMode !== null) parts.push(modeName(this.agent(), shown.permissionMode));
     return parts.length > 0 ? parts.join(' · ') : say('options');
   }
 
   private efforts(): string[] {
     const stage = this.stage();
-    if (stage === null) return [];
-    const model = stage.models.find((each) => each.id === stage.model);
+    const shown = this.shown();
+    if (stage === null || shown === null) return [];
+    const model = stage.models.find((each) => each.id === shown.model);
     return model !== undefined ? model.efforts : [];
   }
 
@@ -1369,14 +1545,15 @@ struct ChatPage {
   // What a row shows and whether it opens, read as it draws: a builder's arguments are taken once.
   private optionValue(picking: string): string {
     const stage = this.stage();
+    const shown = this.shown();
     if (picking === 'provider') return this.providerName();
-    if (stage === null) return '';
-    if (picking === 'mode') return stage.permissionMode !== null ? modeName(this.agent(), stage.permissionMode) : '';
+    if (stage === null || shown === null) return '';
+    if (picking === 'mode') return shown.permissionMode !== null ? modeName(this.agent(), shown.permissionMode) : '';
     if (picking === 'model') {
-      const model = stage.models.find((each) => each.id === stage.model);
-      return model !== undefined ? model.label : stage.model ?? '';
+      const model = stage.models.find((each) => each.id === shown.model);
+      return model !== undefined ? model.label : shown.model ?? '';
     }
-    return stage.effort !== null ? effortName(stage.effort) : say('agent_default');
+    return shown.effort !== null ? effortName(shown.effort) : say('agent_default');
   }
 
   private optionEnabled(picking: string): boolean {
@@ -1506,16 +1683,16 @@ struct ChatPage {
           Column() {
             if (this.picking === 'mode' && this.stage() !== null) {
               ForEach(this.stage()!.permissionModes, (mode: string) => {
-                this.Choice(modeName(this.agent(), mode), null, mode === this.stage()!.permissionMode, () => this.pickOption('permissionMode', mode))
-              }, (mode: string) => `${mode}:${this.stage()!.permissionMode}`)
+                this.Choice(modeName(this.agent(), mode), null, mode === this.shown()!.permissionMode, () => this.pickOption('permissionMode', mode))
+              }, (mode: string) => `${mode}:${this.shown()!.permissionMode}`)
             } else if (this.picking === 'model' && this.stage() !== null) {
               ForEach(this.stage()!.models, (model: ChatModel) => {
-                this.Choice(model.label, model.description, model.id === this.stage()!.model, () => this.pickOption('model', model.id))
-              }, (model: ChatModel) => `${model.id}:${this.stage()!.model}`)
+                this.Choice(model.label, model.description, model.id === this.shown()!.model, () => this.pickOption('model', model.id))
+              }, (model: ChatModel) => `${model.id}:${this.shown()!.model}`)
             } else if (this.picking === 'effort') {
               ForEach(this.efforts(), (effort: string) => {
-                this.Choice(effortName(effort), null, effort === this.stage()!.effort, () => this.pickOption('effort', effort))
-              }, (effort: string) => `${effort}:${this.stage()!.effort}`)
+                this.Choice(effortName(effort), null, effort === this.shown()!.effort, () => this.pickOption('effort', effort))
+              }, (effort: string) => `${effort}:${this.shown()!.effort}`)
             } else if (this.picking === 'provider') {
               ForEach(this.providerOptions(), (option: ProviderOption) => {
                 this.Choice(option.name, null, option.id === this.currentProvider(), () => this.pickProvider(option.id))
@@ -1544,6 +1721,71 @@ struct ChatPage {
     .align(Alignment.Top)
   }
 
+  // What the @word or /word offers, above the input: a tap puts it in.
+  @Builder
+  PickList() {
+    List({ space: 0 }) {
+      ForEach(this.suggestions, (pick: Suggestion) => {
+        ListItem() {
+          Row({ space: Space.sm }) {
+            SymbolGlyph(this.pickIcon(pick.kind))
+              .fontSize(16)
+              .fontColor([pick.kind === 'agent' || pick.kind === 'squad' ? this.colors.accent : this.colors.textMuted])
+            Column({ space: 1 }) {
+              Text(pick.kind === 'command' || pick.kind === 'skill' || pick.kind === 'saved' ? `/${pick.name}` : pick.name)
+                .fontSize(14)
+                .fontFamily(pick.kind === 'file' || pick.kind === 'directory' ? 'monospace' : undefined)
+                .fontColor(this.colors.text)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              if (pick.detail.length > 0) {
+                Text(pick.detail)
+                  .fontSize(12)
+                  .fontColor(this.colors.textMuted)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            if (pick.kind === 'saved' || pick.kind === 'skill' || pick.kind === 'agent' || pick.kind === 'squad') {
+              Text(this.pickTag(pick.kind))
+                .fontSize(11)
+                .fontColor(this.colors.text3)
+            }
+          }
+          .width('100%')
+          .padding({ left: Space.sm, right: Space.sm, top: 6, bottom: 6 })
+          .accessibilityGroup(true)
+          .onClick(() => this.choose(pick))
+        }
+      }, (pick: Suggestion) => `${pick.kind}:${pick.name}:${pick.detail}`)
+    }
+    .width('100%')
+    .constraintSize({ maxHeight: 220 })
+    .scrollBar(BarState.Off)
+    .borderRadius(Radius.md)
+    .backgroundColor(withAlpha(this.colors.raised, 0.6))
+    .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+    .transition(dockIn())
+  }
+
+  private pickIcon(kind: string): Resource {
+    if (kind === 'directory') return $r('sys.symbol.folder');
+    if (kind === 'file') return $r('sys.symbol.doc_plaintext');
+    if (kind === 'agent') return $r('sys.symbol.person');
+    if (kind === 'squad') return $r('sys.symbol.person_2');
+    if (kind === 'saved') return $r('sys.symbol.star');
+    return $r('sys.symbol.chevron_right');
+  }
+
+  private pickTag(kind: string): string {
+    if (kind === 'saved') return say('pick_saved');
+    if (kind === 'skill') return say('pick_skill');
+    if (kind === 'agent') return say('pick_agent');
+    return say('pick_squad');
+  }
+
   @Builder
   Composer() {
     Column({ space: Space.sm }) {
@@ -1567,6 +1809,15 @@ struct ChatPage {
                   .onClick(() => {
                     confirmTap();
                     this.live().releaseQueued(this.conversationId, entry.ref);
+                  })
+              } else if (this.canInsert()) {
+                Text($r('app.string.insert_now'))
+                  .fontSize(13)
+                  .fontColor(this.colors.accent)
+                  .accessibilityDescription($r('app.string.insert_now_hint'))
+                  .onClick(() => {
+                    confirmTap();
+                    this.live().insertQueued(this.conversationId, entry.ref);
                   })
               }
               Text($r('app.string.cancel'))
@@ -1617,7 +1868,10 @@ struct ChatPage {
         }
         .width('100%')
       }
-      TextArea({ text: this.draft, placeholder: this.turnRunning() ? $r('app.string.queue_placeholder') : $r('app.string.message_placeholder') })
+      if (this.suggestions.length > 0 && this.trigger() !== null) {
+        this.PickList()
+      }
+      TextArea({ text: this.draft, placeholder: this.canInsert() ? $r('app.string.insert_placeholder') : this.turnRunning() ? $r('app.string.queue_placeholder') : $r('app.string.message_placeholder'), controller: this.inputController })
         .fontSize(TypeSize.body)
         .fontColor(this.colors.text)
         .placeholderColor(this.colors.text3)
@@ -1626,7 +1880,16 @@ struct ChatPage {
         .constraintSize({ minHeight: 28, maxHeight: 150 })
         .width('100%')
         .onChange((value: string) => {
+          // Typing at the end keeps the caret there, whether or not the keyboard reports it.
+          const atEnd = this.caret >= this.draft.length;
           this.draft = value;
+          if (atEnd) this.caret = value.length;
+          this.lookUp();
+        })
+        .onTextSelectionChange((start: number, end: number) => {
+          if (start !== end) return;
+          this.caret = end;
+          this.lookUp();
         })
       Row({ space: Space.sm }) {
         Button({ type: ButtonType.Circle }) {
@@ -1646,21 +1909,24 @@ struct ChatPage {
             SymbolGlyph($r('sys.symbol.slider_horizontal_2_square'))
               .fontSize(14)
               .fontColor([this.colors.textMuted])
+            // Squeezed (the 「立刻插入」 beside it takes room), the words give way, not the arrow.
             Text(this.chip())
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.colors.text)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: 260 })
+              .flexShrink(1)
             SymbolGlyph($r('sys.symbol.chevron_down'))
               .fontSize(12)
               .fontColor([this.colors.textMuted])
+              .flexShrink(0)
           }
           .height(30)
           .padding({ left: Space.md, right: Space.md })
           .borderRadius(Radius.pill)
           .backgroundColor(this.colors.raised)
+          .clip(true)
           .accessibilityGroup(true)
           .accessibilityText(say('options'))
           .accessibilityDescription(this.chip())
@@ -1681,6 +1947,19 @@ struct ChatPage {
           .constraintSize({ maxWidth: 260 })
         }
         Blank()
+        if (this.canInsert() && this.hasDraft()) {
+          Button($r('app.string.insert_now'))
+            .height(36)
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.colors.accent)
+            .backgroundColor(this.colors.accentSoft)
+            .padding({ left: Space.md, right: Space.md })
+            .clickEffect(this.motion ? { level: ClickEffectLevel.LIGHT } : null)
+            .accessibilityDescription($r('app.string.insert_now_hint'))
+            .transition(dockIn())
+            .onClick(() => this.send(true))
+        }
         if (this.turnRunning() && this.draft.trim().length === 0 && this.draftImages.length === 0) {
           Button() {
             SymbolGlyph($r('sys.symbol.square_fill'))
@@ -1690,6 +1969,7 @@ struct ChatPage {
           .width(36)
           .height(36)
           .backgroundColor(this.colors.text)
+          .clickEffect(this.motion ? { level: ClickEffectLevel.LIGHT } : null)
           .accessibilityText($r('app.string.stop'))
           .onClick(() => {
             confirmTap();
@@ -1700,10 +1980,12 @@ struct ChatPage {
             SymbolGlyph($r('sys.symbol.arrow_up'))
               .fontSize(18)
               .fontColor([this.hasDraft() ? this.colors.accentText : this.colors.text3])
+              .symbolEffect(new BounceSymbolEffect(EffectScope.WHOLE, EffectDirection.UP), this.motion && this.hasDraft() ? 1 : -1)
           }
           .width(36)
           .height(36)
           .accessibilityText($r('app.string.send'))
+          .clickEffect(this.motion ? { level: ClickEffectLevel.LIGHT } : null)
           .enabled(this.hasDraft())
           .backgroundColor(this.hasDraft() ? this.colors.accent : this.colors.sunken)
           .onClick(() => this.send())
@@ -1714,12 +1996,15 @@ struct ChatPage {
     .width('100%')
     .padding({ left: Space.md, right: Space.md, top: Space.md, bottom: Space.sm })
     .borderRadius(Radius.xl)
+    // A solid colour, from the first frame to the last: a blur of what scrolls behind it, or a shadow, costs
+    // a frame each while the page slides in, and a switch from one to the other afterwards shows as a flash.
     .backgroundColor(this.colors.surface)
     .border({ width: 0.5, color: this.colors.border })
   }
 
   build() {
     NavDestination() {
+    Stack({ alignContent: Alignment.Bottom }) {
     Column() {
       if (this.conversation() === null) {
         Text($r('app.string.no_such_conversation'))
@@ -1743,15 +2028,23 @@ struct ChatPage {
             }
             .width('100%')
           }
-          ForEach(this.rows(), (row: ChatRow) => {
+          LazyForEach(this.source, (row: ChatRow) => {
             ListItem() {
               this.Row(row)
             }
-          }, (row: ChatRow) => `${row.key}:${row.version}:${this.open === row.key || this.open.startsWith(`${row.key}/`) || (row.item !== null && this.open === row.item.id) ? 'open' : ''}:${this.busy}:${this.translationMark(row)}`)
+          }, (row: ChatRow) => `${row.key}:${row.version}`)
         }
+        // Built only on screen and two rows either side: each row cached is laid out in the first frame.
+        .cachedCount(2)
+        // The source follows the chat as the page draws.
+        .id(`rows-${this.refreshRows() >= 0 ? this.conversationId : ''}`)
         .layoutWeight(1)
         .width('100%')
         .padding({ left: Space.lg, right: Space.lg })
+        // Under the floating dock, the last message stays clear of it; under the glass title bar, the
+        // first one (the bar overlays the page where the phone has the system's glass).
+        .contentEndOffset(this.dockHeight)
+        .contentStartOffset(TITLE_BAR_HEIGHT)
         .stackFromEnd(true)
         .scrollBar(BarState.Off)
         if (this.live().notice !== null) {
@@ -1762,6 +2055,32 @@ struct ChatPage {
             .width('100%')
             .onClick(() => this.live().dismissNotice())
         }
+      }
+    }
+    .width('100%')
+    .height('100%')
+    if (this.conversation() !== null) {
+      this.Dock()
+    }
+    }
+    .width('100%')
+    .height('100%')
+    }
+    .title(this.titleOf(), { barStyle: BarStyle.STACK, backgroundColor: withAlpha(this.colors.bg, 0.6), backgroundBlurStyle: BlurStyle.COMPONENT_THICK, systemMaterial: barGlass() })
+    .backgroundColor(this.colors.bg)
+    .onShown(() => {
+      if (this.readyTimer >= 0) clearTimeout(this.readyTimer);
+      this.readyTimer = setTimeout(() => this.openRows(), 450);
+    })
+    .onReady((context: NavDestinationContext) => {
+      this.pathStack = context.pathStack;
+    })
+  }
+
+  // What sits under the messages: the chips, a request waiting on the user, and the input. It floats
+  // over the list's bottom, frosted, the messages scrolling under it.
+  @Builder
+  Dock() {
         Column({ space: Space.sm }) {
           if (this.checklist().length > 0 || (this.live().todosShown() && this.todoGroups().length > 0)) {
             this.DockChips()
@@ -1786,16 +2105,10 @@ struct ChatPage {
         }
         .width('100%')
         .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.md })
-      }
-    }
-    .width('100%')
-    .height('100%')
-    }
-    .title(this.titleOf())
-    .backgroundColor(this.colors.bg)
-    .onReady((context: NavDestinationContext) => {
-      this.pathStack = context.pathStack;
-    })
+        .onAreaChange((_: Area, area: Area) => {
+          const height = Number(area.height);
+          if (Math.abs(height - this.dockHeight) > 1) this.dockHeight = height;
+        })
   }
 
   private titleOf(): NavDestinationCommonTitle {

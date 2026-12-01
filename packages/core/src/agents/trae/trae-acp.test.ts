@@ -154,4 +154,23 @@ describe('TRAE CLI ACP', () => {
   it('says to sign in when TRAE refuses the session', () => {
     expect(replay(unsigned).failure()).toBe('TRAE CLI 未登录，请先在终端里登录后重试')
   })
+  // A turn the account's allowance stopped ends as a usage limit, which core can wait out or move off
+  // to another account; a rate limit or a billing switch is an ordinary failed turn.
+  it('ends a turn stopped by the account’s quota as a usage limit, and any other failure as a plain one', () => {
+    const stop = (message: string) => {
+      const driver = opened(session)
+      const prompt = driver.send('go')
+      send(driver, prompt.logged)
+      receive(driver, { jsonrpc: '2.0', id: (prompt.logged as { id: string }).id, error: { code: -32603, message } })
+      return driver
+    }
+    const spent = stop('You have exceeded your usage quota for this period. Learn more about usage limits and available options: https://example.com')
+    expect(items(spent, 'turn').at(-1)).toMatchObject({ state: 'failed' })
+    expect(items(spent, 'usageLimit')).toMatchObject([{ status: 'waiting', resetsAt: null, message: expect.stringContaining('usage quota') }])
+    for (const message of ['Too many requests were sent in a short period. Please retry later.', 'Pay-as-you-go billing is not enabled for your organization. Contact your administrator to enable it, then try again.']) {
+      const failed = stop(message)
+      expect(items(failed, 'turn').at(-1)).toMatchObject({ state: 'failed' })
+      expect(items(failed, 'usageLimit')).toHaveLength(0)
+    }
+  })
 })

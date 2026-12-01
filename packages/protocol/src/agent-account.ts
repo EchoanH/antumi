@@ -24,7 +24,10 @@ export const AgentAccount = z.object({
   plan: z.string().nullable(),
   signedIn: z.boolean(),
   createdAt: z.number(),
-  edition: z.string().max(40).nullable().optional()
+  edition: z.string().max(40).nullable().optional(),
+  // For an agent whose sign-in has more than one site (its descriptor's accountSites): the one this
+  // account signed in at. Older cores leave it out.
+  site: z.string().max(20).nullable().optional()
 })
 export type AgentAccount = z.infer<typeof AgentAccount>
 

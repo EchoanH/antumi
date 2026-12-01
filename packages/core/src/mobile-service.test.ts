@@ -53,6 +53,7 @@ describe('MobileService', () => {
   let pushStatus: number | Promise<number>
   let harmony: { token: string; notice: HarmonyNotice }[]
   let harmonyAnswer: 'sent' | 'gone'
+  let replies: Record<string, string>
   let launches: number
   let sent: CoreToGateway[]
   let service: MobileService
@@ -66,6 +67,7 @@ describe('MobileService', () => {
     pushStatus = 201
     harmony = []
     harmonyAnswer = 'sent'
+    replies = {}
     launches = 0
     sent = []
     const launch: GatewayLauncher = (onMessage) => {
@@ -78,6 +80,7 @@ describe('MobileService', () => {
       addresses: async () => ['192.168.1.2'], post: async (url, body, click) => { posts.push({ url, body, click }) },
       webPush: async (endpoint, headers, body) => { pushes.push({ endpoint, headers, body }); return pushStatus },
       harmonyPush: async (token, notice) => { harmony.push({ token, notice }); return harmonyAnswer },
+      turnReply: (conversationId, turn) => replies[`${conversationId}/${turn.stageId}/${turn.id}`] ?? '',
       relay: { obtain: async () => '/bin/wireproxy', launch: () => ({ stop() {} }), probe: async () => null, port: async () => 40000 }
     })
   })
@@ -335,6 +338,75 @@ describe('MobileService', () => {
     service.conversationChanged(conversation({ turn: 'idle' }), () => false)
     await vi.waitFor(() => expect(service.status().devices).toMatchObject([{ id: 'd1', push: false }, { id: 'd2', push: true }]))
     expect(Object.keys(store.settings().subscriptions)).toEqual(['d2'])
+  })
+
+  it('says in a HarmonyOS notice what the agent answered or asks, leaving secrets, paths and commands out', async () => {
+    await service.start('ws://127.0.0.1:1/?token=t')
+    await service.setEnabled(true)
+    await new Promise((resolve) => setImmediate(resolve))
+    await service.beginPairing()
+    store.add({ id: 'd1', name: 'HarmonyOS phone', platform: 'other', publicKey: 'pk1', access: 'view', pairedAt: 1 })
+    service.setPush(phone('d1'), { harmony: 'MAMzLg-harmony-token-1' })
+    service.setPushUrl('https://ntfy.sh/antumi-test')
+    const id = conversation(null).id
+    const ended = (turnId: string, extra: Partial<Conversation> = {}) =>
+      conversation({ turn: 'idle' }, { lastTurn: { stageId: 's', id: turnId, state: 'completed' }, projectPaths: ['/w/shop'], ...extra })
+    const bodies = () => harmony.map((each) => each.notice.body)
+    service.conversationChanged(conversation({ turn: 'running' }, { lastTurn: null }), () => false)
+    replies[`${id}/s/turn:1`] = `## 好了\n\n改了 **/w/shop/src/cart.ts** 和 ${os.homedir()}/notes.md，密钥 ghp_abcdefghijklmnopqrstuvwxyz0123 已换掉。\n\n\`\`\`ts\nconst x = 1\n\`\`\``
+    service.conversationChanged(ended('turn:1'), () => false)
+    await vi.waitFor(() => expect(harmony).toHaveLength(1))
+    expect(bodies()[0]).toBe('好了 改了 shop/src/cart.ts 和 ~/notes.md，密钥 [已隐藏] 已换掉。')
+    // A turn that said nothing, or one the computer cannot read back, is told of as before.
+    service.conversationChanged(ended('turn:2'), () => false)
+    await vi.waitFor(() => expect(harmony).toHaveLength(2))
+    expect(bodies()[1]).toBe('本轮结束了')
+    // A question is quoted; an approval's command is not.
+    const question = { requestId: 'q1', kind: 'question' as const, tool: null, title: '先改 **哪个** 文件？', decisions: [], open: 1 }
+    service.conversationChanged(conversation({ turn: 'awaiting', request: question }), () => false)
+    await vi.waitFor(() => expect(harmony).toHaveLength(3))
+    expect(bodies()[2]).toBe('等你回答：先改 哪个 文件？')
+    service.conversationChanged(conversation({ turn: 'running' }), () => false)
+    const approval = { requestId: 'a1', kind: 'approval' as const, tool: 'Bash', title: 'rm -rf build', decisions: ['allow' as const, 'deny' as const], open: 1 }
+    service.conversationChanged(conversation({ turn: 'awaiting', request: approval }), () => false)
+    await vi.waitFor(() => expect(harmony).toHaveLength(4))
+    expect(bodies()[3]).toBe('在等你确认或回答')
+    service.conversationChanged(conversation({ turn: 'running' }), () => false)
+    replies[`${id}/s/turn:3`] = 'Done, all green.'
+    service.conversationChanged(ended('turn:3', { chat: { turn: 'idle', request: { ...question, requestId: 'q2', async: true } } }), () => false)
+    await vi.waitFor(() => expect(harmony).toHaveLength(5))
+    expect(bodies()[4]).toBe('留了一个问题：先改 哪个 文件？')
+    // ntfy's server may read what it carries: it still says only that something happened.
+    expect(posts.map((post) => post.body)).toEqual(['有会话本轮结束了', '有会话本轮结束了', '有会话在等你确认或回答', '有会话在等你确认或回答', '有会话本轮结束，并留了一个问题'])
+  })
+
+  it('sets a HarmonyOS phone\'s app icon to how many conversations wait on the user', async () => {
+    await service.start('ws://127.0.0.1:1/?token=t')
+    await service.setEnabled(true)
+    await new Promise((resolve) => setImmediate(resolve))
+    await service.beginPairing()
+    store.add({ id: 'd1', name: 'HarmonyOS phone', platform: 'other', publicKey: 'pk1', access: 'view', pairedAt: 1 })
+    service.setPush(phone('d1'), { harmony: 'MAMzLg-harmony-token-1' })
+    const ids = ['22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555']
+    const question = (requestId: string, async = false) => ({ requestId, kind: 'question' as const, tool: null, title: 'Which?', decisions: [], open: 1, ...(async ? { async: true } : {}) })
+    // At start, every conversation is counted before the first of them is told of.
+    service.seed([
+      conversation({ turn: 'awaiting', request: question('q0') }),
+      conversation({ turn: 'awaiting', request: question('q1') }, { id: ids[0]! }),
+      conversation({ turn: 'idle', request: question('q2', true) }, { id: ids[1]! }),
+      // A helper, an archived one and a chat platform's are on no phone's list.
+      conversation({ turn: 'awaiting', request: question('q3') }, { id: ids[2]!, helperOf: ids[0]! }),
+      conversation({ turn: 'awaiting', request: question('q4') }, { id: ids[3]!, archivedAt: 9 })
+    ])
+    // Each waiting one is told of at start, every notice with the same count.
+    await vi.waitFor(() => expect(harmony.length).toBeGreaterThanOrEqual(2))
+    const told = harmony.length
+    expect(new Set(harmony.map((each) => each.notice.badge))).toEqual(new Set([3]))
+    // One answered: the next notice counts what is left.
+    service.conversationChanged(conversation({ turn: 'running' }), () => false)
+    service.conversationChanged(conversation({ turn: 'idle' }, { lastTurn: { stageId: 's', id: 'turn:9', state: 'completed' } }), () => false)
+    await vi.waitFor(() => expect(harmony).toHaveLength(told + 1))
+    expect(harmony[told]!.notice.badge).toBe(2)
   })
 
   it('takes a HarmonyOS token only with a Huawei account to push with', () => {

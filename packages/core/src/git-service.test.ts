@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, rmSync, realpathSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, realpathSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { randomUUID } from 'node:crypto'
@@ -11,6 +11,20 @@ import { GitFavoriteStore } from './git-favorite-store'
 import { TaskStore } from './task-store'
 
 const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+
+async function withEditors(editor: string, run: () => Promise<void>): Promise<void> {
+  const saved = ['GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'VISUAL', 'EDITOR'].map((key) => [key, process.env[key]] as const)
+  try {
+    for (const [key] of saved) process.env[key] = editor
+    await run()
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+}
+
 describe('Git management', () => {
   let root: string
   let repo: string
@@ -127,9 +141,11 @@ describe('Git management', () => {
     await expect(service.execute(direct, { kind: 'rebase', ref: 'refs/heads/main' })).rejects.toMatchObject({ reason: 'uncommitted-changes' })
   })
 
-  it('recovers rebase conflicts from Git and supports resolution, repeated continue, and abort', async () => {
+  it.each(['false', 'nonexistent-editor-cmd --wait'])('recovers rebase conflicts, preserves the message and supports abort with editors set to %s', async (editor) => withEditors(editor, async () => {
+    git(repo, 'config', 'core.editor', 'false'); git(repo, 'config', 'sequence.editor', 'false')
     git(repo, 'switch', '-q', '-c', 'topic')
-    const before = commit('file.txt', 'topic\n')
+    const before = commit('file.txt', 'topic\n', 'topic commit\n\nKeep the original body.')
+    const message = git(repo, 'show', '-s', '--format=%B', before)
     git(repo, 'switch', '-q', 'main'); commit('file.txt', 'main\n')
     git(repo, 'switch', '-q', 'topic')
     const direct: GitTarget = { kind: 'project', project: repo }
@@ -147,8 +163,9 @@ describe('Git management', () => {
     await service.execute(direct, { kind: 'resolve', file: 'file.txt' })
     expect(await service.execute(direct, { kind: 'continue' })).toMatchObject({ state: 'done' })
     expect(await service.status(direct)).toMatchObject({ branch: 'topic', rebase: false, conflicts: [], operation: null })
+    expect(git(repo, 'show', '-s', '--format=%B', 'HEAD')).toBe(message)
     expect(git(repo, 'rev-parse', 'stash')).toBe(stash)
-  })
+  }))
 
   it('opens empty repositories and keeps planning checkouts read-only', async () => {
     const empty = path.join(root, 'empty'); git(root, 'init', '-q', '-b', 'main', empty)
@@ -419,7 +436,7 @@ describe('Git management', () => {
     expect((await service.compare(target, 'refs/remotes/origin/main', true)).files.map((file) => file.path)).toEqual(['local.txt', 'peer.txt'])
   })
 
-  it('reads persisted merge conflicts and supports resolve, finish and abort', async () => {
+  it('reads persisted merge conflicts and supports resolve, finish and abort', async () => withEditors('false', async () => {
     git(repo, 'switch', '-q', '-c', 'feature'); commit('file.txt', 'feature\n'); git(repo, 'switch', '-q', 'main'); commit('file.txt', 'main\n')
     expect(await service.execute(target, { kind: 'merge', ref: 'refs/heads/feature' })).toEqual({ state: 'conflicts' })
     expect(await service.status(target)).toMatchObject({ operation: 'merge', conflicts: ['file.txt'] })
@@ -433,9 +450,9 @@ describe('Git management', () => {
     expect(detail.commit.parents).toHaveLength(2)
     expect((await service.detail(target, detail.commit.sha, detail.commit.parents[1])).files).toMatchObject([{ path: 'file.txt' }])
     expect(await service.status(target)).toMatchObject({ operation: null, changes: 0 })
-  })
+  }))
 
-  it('cherry-picks and reverts a commit, and carries on or aborts one stopped on conflicts', async () => {
+  it('cherry-picks and reverts a commit, and carries on or aborts one stopped on conflicts', async () => withEditors('false', async () => {
     git(repo, 'switch', '-q', '-c', 'feature')
     const added = commit('added.txt', 'added\n')
     const clash = commit('file.txt', 'feature\n')
@@ -460,7 +477,7 @@ describe('Git management', () => {
     expect(await service.execute(target, { kind: 'revert', sha: head })).toEqual({ state: 'done' })
     expect(git(repo, 'show', 'HEAD:file.txt')).toBe('main')
     expect(git(repo, 'log', '-1', '--format=%s')).toMatch(/^Revert/)
-  })
+  }))
 
   it('calls off a cherry-pick that would change nothing', async () => {
     git(repo, 'switch', '-q', '-c', 'feature')
@@ -471,7 +488,7 @@ describe('Git management', () => {
     expect(await service.status(target)).toMatchObject({ operation: null, changes: 0 })
   })
 
-  it('amends the commit checked out, with changes or with only a new message', async () => {
+  it('amends the commit checked out, with changes or with only a new message', async () => withEditors('false', async () => {
     const before = git(repo, 'rev-parse', 'HEAD~0')
     commit('more.txt', 'more\n', 'first try')
     writeFileSync(path.join(repo, 'more.txt'), 'more, fixed\n')
@@ -484,7 +501,10 @@ describe('Git management', () => {
     expect(git(repo, 'log', '-1', '--format=%s')).toBe('add more files')
     expect(git(repo, 'rev-parse', 'HEAD~1')).toBe(before)
     await expect(service.execute(target, { kind: 'commit', message: 'nothing', push: false })).rejects.toMatchObject({ reason: 'git-no-changes' })
-  })
+    writeFileSync(path.join(repo, 'more.txt'), 'another change\n')
+    expect(await service.execute(target, { kind: 'commit', message: 'another commit', push: false })).toMatchObject({ state: 'done' })
+    expect(git(repo, 'log', '-1', '--format=%B')).toBe('another commit')
+  }))
 
   it('pushes new branches explicitly and retains a local commit if push fails', async () => {
     await service.execute(target, { kind: 'create', name: 'new', ref: 'HEAD', checkout: true })
@@ -552,11 +572,15 @@ describe('Git management', () => {
       expect(git(repo, 'log', '--format=%s', '-3').split('\n')).toEqual(['local.txt', 'remote remote.txt', 'initial'])
     })
 
-    it('stops a rebase on conflicts, carries it on once resolved, and only then puts the stash back', async () => {
+    it('stops a rebase on conflicts, carries it on once resolved, and only then puts the stash back', async () => withEditors('false', async () => {
       pushElsewhere('main', 'file.txt', 'remote\n')
-      commit('file.txt', 'local\n')
+      writeFileSync(path.join(repo, 'tracked.txt'), 'saved\n'); git(repo, 'add', '--', 'tracked.txt')
+      commit('file.txt', 'local\n', 'local commit\n\nKeep this body through update.')
+      const message = git(repo, 'show', '-s', '--format=%B', 'HEAD')
+      writeFileSync(path.join(repo, 'tracked.txt'), 'unsaved tracked change\n')
       writeFileSync(path.join(repo, 'notes.txt'), 'unsaved\n')
       expect(await service.execute(target, { kind: 'update', ref: main, method: 'rebase' })).toMatchObject({ state: 'conflicts' })
+      expect(git(repo, 'ls-files', '--others', '--exclude-standard')).toBe('')
       const stopped = await service.status(target)
       expect(stopped).toMatchObject({ operation: 'other', rebase: true, conflicts: ['file.txt'] })
       await expect(service.execute(target, { kind: 'fetch' })).rejects.toMatchObject({ reason: 'git-in-progress' })
@@ -564,9 +588,15 @@ describe('Git management', () => {
       await service.execute(target, { kind: 'resolve', file: 'file.txt' })
       expect(await service.execute(target, { kind: 'continue' })).toMatchObject({ state: 'done', stash: 'restored' })
       expect(git(repo, 'branch', '--show-current')).toBe('main')
-      expect(git(repo, 'log', '--format=%s', '-2').split('\n')).toEqual(['file.txt', 'remote file.txt'])
-      expect(git(repo, 'status', '--porcelain')).toBe('?? notes.txt')
-    })
+      expect(git(repo, 'log', '--format=%s', '-2').split('\n')).toEqual(['local commit', 'remote file.txt'])
+      expect(git(repo, 'show', '-s', '--format=%B', 'HEAD')).toBe(message)
+      expect(readFileSync(path.join(repo, 'tracked.txt'), 'utf8').trim()).toBe('unsaved tracked change')
+      expect(git(repo, 'diff', '--name-only')).toBe('tracked.txt')
+      expect(git(repo, 'ls-files', '--others', '--exclude-standard')).toBe('notes.txt')
+      expect(readFileSync(path.join(repo, 'notes.txt'), 'utf8').trim()).toBe('unsaved')
+      expect(git(repo, 'stash', 'list')).toBe('')
+      expect(git(repo, 'status', '--porcelain')).toBe('M tracked.txt\n?? notes.txt')
+    }))
 
     it('aborts a stopped rebase back to where the branch was, with its changes', async () => {
       pushElsewhere('main', 'file.txt', 'remote\n')

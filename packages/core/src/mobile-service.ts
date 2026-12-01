@@ -1,7 +1,7 @@
 import { execFile, fork, type ChildProcess } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
-import { hostname, networkInterfaces } from 'node:os'
+import { homedir, hostname, networkInterfaces } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -10,6 +10,7 @@ import {
   encodeChatLink,
   conversationAlert,
   conversationWaiting,
+  waitingCount,
   encodePairingCode,
   type Conversation,
   type ConversationAlert,
@@ -36,7 +37,9 @@ import { MobileRelay, type RelayDeps } from './mobile-relay'
 import type { MobileSettings, MobileStore } from './mobile-store'
 import { Rejection } from './rejection'
 import { encryptWebPush, generateVapidKey, vapidAuthorization, vapidKeyFromJwk, type VapidKey } from './web-push'
-import { harmonyNotifyId, type HarmonyPushSender } from './harmony-push'
+import { harmonyNotifyId, type HarmonyNotice, type HarmonyPushSender } from './harmony-push'
+import { redact, withoutMachinePaths } from './channel-output'
+import { noticeExcerpt } from './notice-excerpt'
 import type { Connection } from './rpc-server'
 
 // The phone link's control side (docs/MOBILE.md): settings, the computer's key, pairing, paired
@@ -100,6 +103,8 @@ export type MobileServiceOptions = {
   webPush?: (endpoint: string, headers: Record<string, string>, body: Uint8Array) => Promise<number>
   // Pushes to HarmonyOS phones through Huawei, when the user gave core a service account for it.
   harmonyPush?: HarmonyPushSender | null
+  // What the agent said last in a turn that ended, for the HarmonyOS notice; empty when nothing.
+  turnReply?: (conversationId: string, turn: { stageId: string; id: string }) => string
   relay?: Partial<RelayDeps>
 }
 
@@ -350,8 +355,9 @@ export class MobileService {
   }
 
   seed(conversations: readonly Conversation[]): void {
+    // All of them first: a HarmonyOS push counts every conversation waiting for the app's icon.
+    for (const conversation of conversations) this.seen.set(conversation.id, conversation)
     for (const conversation of conversations) {
-      this.seen.set(conversation.id, conversation)
       if (conversationWaiting(conversation)) this.push(conversation, 'waiting')
     }
   }
@@ -414,24 +420,52 @@ export class MobileService {
     // A phone's own endpoint gets the title as well: only that phone can read it.
     if (this.key && phones.length) {
       const payload: MobilePushPayload = { v: 1, c: base64Url.encode(this.key.publicKey), id: conversation.id, alert, title: conversation.title.slice(0, 200) }
+      const harmony: HarmonyNotice | null = this.options.harmonyPush && phones.some(([, subscription]) => 'harmony' in subscription)
+        ? { title: payload.title || 'Antumi', body: this.harmonyBody(conversation, alert), open: click, replaces: harmonyNotifyId(conversation.id), badge: waitingCount(this.seen.values()) }
+        : null
       for (const [deviceId, subscription] of phones) {
-        if ('harmony' in subscription) {
-          void this.harmonyPush(deviceId, subscription.harmony, payload, click)
-          continue
-        }
-        void this.webPush(deviceId, subscription, payload)
+        if (!('harmony' in subscription)) void this.webPush(deviceId, subscription, payload)
+        else if (harmony) void this.harmonyPush(deviceId, subscription.harmony, harmony)
       }
     }
   }
 
-  // Huawei shows the notice itself, so it carries the words, in Chinese as the ntfy push does;
-  // Huawei's servers see the title, as with any app's push through it.
-  private async harmonyPush(deviceId: string, token: string, payload: MobilePushPayload, click: string | null): Promise<void> {
+  // Huawei shows the notice itself, so it carries the words, in Chinese: what the agent said last,
+  // or the question it asks, as a chat app's notice would. An approval's command stays on the
+  // computer. Huawei's servers see the title and this text, as with any app's push through it.
+  private harmonyBody(conversation: Conversation, alert: ConversationAlert): string {
+    const request = conversation.chat?.request
+    const question = () => (request?.kind === 'question' ? this.quoted(conversation, request.title) : '')
+    switch (alert) {
+      case 'crashed':
+        return 'Agent 意外退出了'
+      case 'waiting': {
+        const asked = question()
+        return asked ? `等你回答：${asked}` : '在等你确认或回答'
+      }
+      case 'finishedAsking': {
+        const asked = question()
+        return asked ? `留了一个问题：${asked}` : '本轮结束，留了一个问题'
+      }
+      case 'finished': {
+        const turn = conversation.lastTurn
+        const reply = turn ? this.options.turnReply?.(conversation.id, turn) : ''
+        return (reply && this.quoted(conversation, reply)) || '本轮结束了'
+      }
+    }
+  }
+
+  // Without anything that looks like a secret, or where things are on this computer.
+  private quoted(conversation: Conversation, text: string): string {
+    const roots = conversation.projectPaths.map((root) => ({ root, name: path.basename(root) }))
+    return noticeExcerpt(redact(withoutMachinePaths(text, homedir(), roots)).text)
+  }
+
+  private async harmonyPush(deviceId: string, token: string, notice: HarmonyNotice): Promise<void> {
     const send = this.options.harmonyPush
     if (!send) return
     try {
-      const body = payload.alert === 'waiting' ? '在等你确认或回答' : payload.alert === 'crashed' ? 'Agent 意外退出了' : payload.alert === 'finishedAsking' ? '本轮结束，留了一个问题' : '本轮结束了'
-      const result = await send(token, { title: payload.title || 'Antumi', body, open: click, replaces: harmonyNotifyId(payload.id) })
+      const result = await send(token, notice)
       if (result === 'gone') {
         const current = this.settings.subscriptions[deviceId]
         if (current && 'harmony' in current && current.harmony === token) {

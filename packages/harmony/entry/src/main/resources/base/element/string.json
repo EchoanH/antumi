@@ -1313,6 +1313,34 @@
       "value": "现在发送"
     },
     {
+      "name": "insert_now",
+      "value": "立刻插入"
+    },
+    {
+      "name": "insert_now_hint",
+      "value": "不等回合结束，现在就交给 Agent"
+    },
+    {
+      "name": "insert_placeholder",
+      "value": "发送排到回合结束后，或点「立刻插入」…"
+    },
+    {
+      "name": "pick_saved",
+      "value": "我的命令"
+    },
+    {
+      "name": "pick_skill",
+      "value": "技能"
+    },
+    {
+      "name": "pick_agent",
+      "value": "智能体"
+    },
+    {
+      "name": "pick_squad",
+      "value": "团队"
+    },
+    {
       "name": "scan_hint",
       "value": "在电脑上打开 Antumi 的 设置 → 手机 → 添加手机，扫它显示的二维码。"
     },

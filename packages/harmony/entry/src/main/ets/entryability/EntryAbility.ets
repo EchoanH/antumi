@@ -5,6 +5,7 @@ import { notificationManager } from '@kit.NotificationKit';
 import { appSession, existingSession } from '../platform/HarmonyPlatform';
 import { Session } from '../session/session';
 import { systemModeChanged, useTheme } from '../common/Theme';
+import { followMotion } from '../common/Motion';
 
 // A tapped push hands the app its chat link (antumi://chat?…) in the want's parameters.
 function openFrom(want: Want, session: Session): void {
@@ -20,6 +21,7 @@ export default class EntryAbility extends UIAbility {
       palette: session.palette, themeMode: session.themeMode, markdownTheme: session.markdownTheme, markdownPacks: session.markdownPacks,
       backdrop: session.backdrop, backdropImage: session.backdropImage
     });
+    followMotion();
     openFrom(want, session);
   }
 
