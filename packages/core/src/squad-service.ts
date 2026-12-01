@@ -489,7 +489,7 @@ export class SquadService {
   }
   async reconcile(): Promise<void> {
     for (const saved of this.store.runs()) {
-      if ((saved.state !== 'running' && saved.state !== 'paused') || this.tasks.isLaunching(saved.taskId)) continue
+      if ((saved.state !== 'running' && saved.state !== 'paused') || this.starting.has(saved.taskId) || this.tasks.isLaunching(saved.taskId)) continue
       const run = this.reconcileOpening(this.store.run(saved.id))
       if (run.state !== 'running') continue
       if (!run.openingPending) {
@@ -500,12 +500,12 @@ export class SquadService {
         this.announce(this.store.patchRun(run.id, { state: 'paused' }))
         continue
       }
-      try {
-        await this.resume(run.taskId)
-      } catch (error) {
+      // Setup can take minutes; the rest of core's recovery goes on meanwhile.
+      void this.resume(run.taskId).catch((error: unknown) => {
+        if (this.closed) return
         console.error('[antumi-core] recovering squad opening failed', error)
         if (this.store.run(run.id).state === 'running') this.announce(this.store.patchRun(run.id, { state: 'paused' }))
-      }
+      })
     }
   }
   private async advance(id: string): Promise<void> {

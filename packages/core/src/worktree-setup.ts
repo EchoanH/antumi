@@ -34,7 +34,7 @@ export async function copyListed(topLevel: string, worktree: string, paths: Proj
 
 export type ProjectRun = { terminalId: string; exitCode: number | null; tail: string }
 
-type Runner = Pick<TerminalService, 'run' | 'waitForExit' | 'read' | 'kill'> & Partial<Pick<TerminalService, 'stop'>>
+type Runner = Pick<TerminalService, 'run' | 'waitForExit' | 'read' | 'kill'> & Partial<Pick<TerminalService, 'stop' | 'list'>>
 
 // A project's setup or check in a tab of the conversation's, so the user can watch or stop it and
 // its agent can read it; resolves once it ends. A run that passed closes its tab: nothing in it
@@ -51,7 +51,9 @@ export async function runProjectCommand(
   const command = setup.config[purpose]
   if (!command || signal?.aborted) return null
   const env = { ANTUMI_ROOT_PATH: setup.topLevel, ANTUMI_WORKTREE_PATH: worktree }
-  const terminal = await terminals.run(conversationId, worktree, command, { title: `${purpose} · ${path.basename(worktree)}`, env, purpose })
+  // One left running when core restarted is still in the daemon: wait on it rather than run twice.
+  const running = terminals.list?.().find((each) => each.conversationId === conversationId && each.purpose === purpose && each.cwd === worktree && each.command === command && !each.exited)
+  const terminal = running ?? await terminals.run(conversationId, worktree, command, { title: `${purpose} · ${path.basename(worktree)}`, env, purpose })
   const abort = () => {
     const stopping = terminals.stop ? terminals.stop(conversationId, terminal.id) : terminals.kill(terminal.id)
     void stopping.catch(() => {})

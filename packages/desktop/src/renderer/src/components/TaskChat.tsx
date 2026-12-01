@@ -17,7 +17,7 @@ import { primaryProjectName } from './ProjectPicker'
 import { DEFAULT_SIDE_PANEL_RATIO } from './side-panel-size'
 import { SourceLink } from './SourceLink'
 import { StatusIcon } from './StatusIcon'
-import { useSquadRuns } from '../squads'
+import { showSquadRun, useSquadRuns } from '../squads'
 import { TaskInspector } from './TaskInspector'
 import { TaskAlerts } from './TaskAlerts'
 import { TaskToolbar } from './TaskActions'
@@ -82,13 +82,7 @@ function taskSurface(task: Task, dependencies: readonly Task[], planOnly: boolea
                 id: task.id, squadId: squad.id, permissionMode: task.launch.permissionMode ?? 'ask', allowBypass: true,
                 plan: { stageId: item.stageId, requestId: item.requestId }
               }))
-              if (started) {
-                const state = useCore.getState()
-                const utilityOpen = state.browserPanelOpen || state.terminalPanelOpen || state.portsPanelOpen || state.filesPanelOpen || state.gitPanelOpen
-                if (state.section === 'tasks' && state.selectedId === task.id && state.view === 'chat') {
-                  useCore.setState({ taskInspectorTab: 'squad', ...(utilityOpen ? {} : { inspectorOpen: true }) })
-                }
-              }
+              if (started) showSquadRun(task.id)
             } finally {
               setTaskStarting(task.id, false)
             }

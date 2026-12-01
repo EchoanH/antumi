@@ -5,7 +5,7 @@ import { agentSupportsPlan, ChatPermissionMode, checkSquadStart, squadModes, squ
 import { dismissError, openChatWhileStarting, perform, selectSquad, useCore } from '../core-store'
 import { useOccludesBrowser } from '../browser-occlusion'
 import { reasonText } from '../labels'
-import { resolveSquadRoster, rememberSquadMode, squadModeLabel, squadModeVersion, squadReadOnlyIssueText } from '../squads'
+import { resolveSquadRoster, rememberSquadMode, showSquadRun, squadModeLabel, squadModeVersion, squadReadOnlyIssueText } from '../squads'
 import { usePreferences } from '../preferences'
 import { useAgentBackend } from './ChatOptionsBar'
 import { useEditsInPlace } from './TaskLaunch'
@@ -18,11 +18,6 @@ export type SquadLaunchRequest = {
   mode: ChatPermissionMode
   plan: SquadPlanRef | null
   planning: boolean
-}
-
-function hasOpenUtilityPanel(): boolean {
-  const state = useCore.getState()
-  return state.browserPanelOpen || state.terminalPanelOpen || state.portsPanelOpen || state.filesPanelOpen || state.gitPanelOpen
 }
 
 // Closes the modal before awaiting squads.start so the chat can show startup and worktree setup
@@ -38,17 +33,11 @@ export async function launchSquadTask({ taskId, squadId, mode, plan, planning }:
   if (result) {
     // Keep any newer permission mode switched from the live run panel while setup was in progress.
     if (squadModeVersion(squadId) === modeVersion) rememberSquadMode(squadId, mode)
-    const state = useCore.getState()
-    if (!planning && state.section === 'tasks' && state.selectedId === taskId && state.view === 'chat') {
-      useCore.setState({ taskInspectorTab: 'squad', ...(hasOpenUtilityPanel() ? {} : { inspectorOpen: true }) })
-    }
+    if (!planning) showSquadRun(taskId)
     return true
   }
-  const state = useCore.getState()
-  const current = state.tasks[taskId]
-  if (!planning && current?.squadId === squadId && current.status === 'running' && current.conversationId && state.section === 'tasks' && state.selectedId === taskId && state.view === 'chat') {
-    useCore.setState({ taskInspectorTab: 'squad', ...(hasOpenUtilityPanel() ? {} : { inspectorOpen: true }) })
-  }
+  const current = useCore.getState().tasks[taskId]
+  if (!planning && current?.squadId === squadId && current.status === 'running' && current.conversationId) showSquadRun(taskId)
   return false
 }
 

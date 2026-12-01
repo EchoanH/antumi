@@ -294,9 +294,37 @@ describe('squad execution', () => {
     await restartSquads()
     await squads.reconcile()
     await squads.reconcile()
+    await waitFor(() => current().openingPending === null)
+    await squads.reconcile()
     expect(current()).toMatchObject({ state: 'running', openingPending: null })
     expect(userFrames(sessionId)).toHaveLength(1)
     expect(chats.chatPage(leaderId()).items.filter((item) => item.id === `u:squad-opening:${run.id}`)).toHaveLength(1)
+  })
+
+  it('reruns setup left unfinished by a restart without holding up reconcile', async () => {
+    const { terminals, trust } = withProjectSetup(true)
+    await trust()
+    const starting = squads.start(taskId)
+    await waitFor(() => terminals.waitForExit.mock.calls.length === 1)
+    const run = current()
+    await squads.control(run.id, 'stop')
+    await starting
+    // Core went away while setup ran.
+    store.patchRun(run.id, { state: 'running' })
+    let finishSetup = (_status: number | null) => {}
+    terminals.waitForExit.mockReturnValueOnce(new Promise((resolve) => { finishSetup = resolve }))
+
+    await restartSquads()
+    const reconciled = vi.fn()
+    void squads.reconcile().then(reconciled)
+    await waitFor(() => reconciled.mock.calls.length === 1 && terminals.waitForExit.mock.calls.length === 2)
+    expect(current()).toMatchObject({ state: 'running', openingPending: { setup: true } })
+    await squads.reconcile()
+    expect(terminals.waitForExit).toHaveBeenCalledTimes(2)
+
+    finishSetup(0)
+    await waitFor(() => current().openingPending === null)
+    expect(userFrames(chats.get(leaderId()).sessionId!)).toHaveLength(1)
   })
 
   it('does not let a previous run stop the new leader or its setup', async () => {

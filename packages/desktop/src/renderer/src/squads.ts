@@ -54,6 +54,15 @@ export function rememberSquadMode(squadId: string, mode: ChatPermissionMode): vo
   setPreference('squadModes', { ...usePreferences.getState().squadModes, [squadId]: mode })
 }
 
+// A squad that started shows its run beside the task's chat, if the user is still there; an open
+// tool panel (terminal, browser…) is left in place, as the user may be watching setup in it.
+export function showSquadRun(taskId: string): void {
+  const state = useCore.getState()
+  if (state.section !== 'tasks' || state.selectedId !== taskId || state.view !== 'chat') return
+  const toolOpen = state.browserPanelOpen || state.terminalPanelOpen || state.portsPanelOpen || state.filesPanelOpen || state.gitPanelOpen
+  useCore.setState({ taskInspectorTab: 'squad', ...(toolOpen ? {} : { inspectorOpen: true }) })
+}
+
 export function squadReadOnlyIssueText(issue: SquadReadOnlyIssue): string {
   return t(issue.leader ? 'SquadLaunchDialog.leaderReadOnlyUnsupported' : 'SquadLaunchDialog.memberReadOnlyUnsupported', {
     name: issue.memberName, agent: agentLabel(issue.agent)

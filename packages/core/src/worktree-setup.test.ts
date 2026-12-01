@@ -86,6 +86,24 @@ describe('WorktreeSetup', () => {
   })
 
 
+  it('waits on a setup still running in the worktree instead of starting another', async () => {
+    const terminals = fakeTerminals({})
+    const live = { id: randomUUID(), sessionId: 's', cwd: '/wt/app', title: 'setup · app', createdAt: 0, conversationId: 'conv', command: 'pnpm install', exited: false, purpose: 'setup' as const }
+    const runner = {
+      ...terminals,
+      list: () => [live, { ...live, id: randomUUID(), cwd: '/wt/other' }, { ...live, id: randomUUID(), conversationId: 'other' }],
+      waitForExit: vi.fn(async (_id: string) => 0)
+    }
+
+    await expect(runProjectCommand(runner, 'conv', setup('/code/app', { setup: 'pnpm install' }), '/wt/app', 'setup')).resolves.toMatchObject({ terminalId: live.id, exitCode: 0 })
+    expect(terminals.ran).toEqual([])
+    expect(runner.waitForExit).toHaveBeenCalledExactlyOnceWith(live.id)
+
+    live.exited = true
+    await runProjectCommand(runner, 'conv', setup('/code/app', { setup: 'pnpm install' }), '/wt/app', 'setup')
+    expect(terminals.ran).toHaveLength(1)
+  })
+
   it('requests a stop on abort and closes the tab only after confirmed exit', async () => {
     const terminals = fakeTerminals({})
     let confirmExit = () => {}
