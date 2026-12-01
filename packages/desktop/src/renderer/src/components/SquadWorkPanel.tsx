@@ -2,8 +2,7 @@ import { localized, t, tr } from '../i18n'
 import { useState } from 'react'
 import { ChatPermissionMode, squadModes, type SquadRun, type SquadWork } from '@antumi/protocol'
 import { perform, useCore } from '../core-store'
-import { setPreference, usePreferences } from '../preferences'
-import { squadModeLabel } from '../squads'
+import { rememberSquadMode, squadModeLabel } from '../squads'
 import { clockText, memberProgress, orderedWorks, workHeadline, type MemberProgress, type MemberState } from '../squad-progress'
 import { durationText } from '../stat-format'
 import { useNow } from '../usage-format'
@@ -109,7 +108,7 @@ function RunMode({ run }: { run: SquadRun }) {
   const modes = squadModes(run.squad, run.allowBypass)
   const switchTo = async (mode: ChatPermissionMode) => {
     if (!await perform((rpc) => rpc.call('squads.setPermissionMode', { id: run.id, permissionMode: mode }))) return
-    setPreference('squadModes', { ...usePreferences.getState().squadModes, [run.squad.id]: mode })
+    rememberSquadMode(run.squad.id, mode)
   }
   return <ChatPicker label={t('SquadLaunchDialog.developmentPermissions')} value={run.permissionMode} placeholder={squadModeLabel(run.permissionMode)} tone={modeTone(run.permissionMode)} align="end" placement="below"
     options={modes.map((mode) => ({ value: mode, label: squadModeLabel(mode) }))}

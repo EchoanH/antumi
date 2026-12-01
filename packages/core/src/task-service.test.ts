@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import type { Task, Terminal } from '@antumi/protocol'
 import { AgentRunStore } from './agent-run-store'
@@ -1394,9 +1394,9 @@ describe('TaskService', () => {
           commands.set(id, command)
           return { id, sessionId: command, cwd, title: command, createdAt: 0, conversationId, command }
         },
-        waitForExit: async (id: string) => { await held; return codes[commands.get(id) ?? ''] ?? 0 },
+        waitForExit: vi.fn(async (id: string) => { await held; return codes[commands.get(id) ?? ''] ?? 0 }),
         read: async (_: string, id: string) => ({ id, command: '', output: 'test failed: login.spec', truncated: false, running: false, exitCode: 1 }),
-        kill: async () => {}
+        kill: vi.fn(async (_id: string) => release())
       }
     }
 
@@ -1407,6 +1407,28 @@ describe('TaskService', () => {
       writeFileSync(path.join(repo, '.env'), 'TOKEN=1')
       return repo
     }
+
+    it('aborts held worktree setup and skips sending the initial prompt', async () => {
+      const configs = new ProjectConfigStore(path.join(dir, 'project-trust.json'))
+      const terminals = projectTerminals()
+      const send = vi.spyOn(conversations, 'send')
+      service.setWorktreeSetup(new WorktreeSetup(configs, terminals))
+      const repo = configured('app')
+      await configs.trust(repo, (await configs.info(repo))?.hash ?? '')
+      const task = readyTask('Abort setup', [repo])
+
+      terminals.hold()
+      const starting = service.start(task.id)
+      await expect.poll(() => terminals.waitForExit.mock.calls.length, { timeout: 10_000 }).toBe(1)
+      expect(service.get(task.id).status).toBe('running')
+      service.abortSetup(task.id, 'previous-run')
+      expect(terminals.kill).not.toHaveBeenCalled()
+      service.abortSetup(task.id)
+      expect(terminals.kill).toHaveBeenCalledWith(terminals.waitForExit.mock.calls[0]?.[0])
+
+      await expect(starting).resolves.toMatchObject({ status: 'running' })
+      expect(send).not.toHaveBeenCalled()
+    })
 
     it('asks for trust first, sets the worktree up before the agent hears of it, and checks before review', async () => {
       const configs = new ProjectConfigStore(path.join(dir, 'project-trust.json'))

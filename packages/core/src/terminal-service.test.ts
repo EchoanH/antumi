@@ -205,6 +205,100 @@ describe('TerminalService', () => {
     expect(daemon.released).toEqual([])
   })
 
+
+  it('shares a pending kill and waits for attach to confirm setup has exited', async () => {
+    const run = await service.run('conv-1', root, 'pnpm install', { purpose: 'setup' })
+    let acknowledge = () => {}
+    const kill = new Promise<{ ok: true }>((resolve) => { acknowledge = () => resolve({ ok: true }) })
+    const requests = vi.spyOn(daemon, 'request').mockImplementationOnce(() => kill)
+    const didExit = vi.fn()
+    const didStop = vi.fn()
+    const exit = service.waitForExit(run.id).then(didExit)
+    const stopping = service.stop('conv-1', run.id)
+    const stoppingConversation = service.stopForConversation('conv-1').then(didStop)
+
+    expect(requests.mock.calls).toEqual([['kill', { sessionId: run.sessionId }]])
+    expect(service.list()).toMatchObject([{ id: run.id, exited: false }])
+    expect(didExit).not.toHaveBeenCalled()
+    acknowledge()
+    await stopping
+    await expect.poll(() => requests.mock.calls.some(([method]) => method === 'attach')).toBe(true)
+    expect(didStop).not.toHaveBeenCalled()
+    expect(didExit).not.toHaveBeenCalled()
+    expect(service.list()).toMatchObject([{ id: run.id, exited: false }])
+
+    daemon.exited.set(run.sessionId, 130)
+    await Promise.all([stoppingConversation, exit])
+    expect(didExit).toHaveBeenCalledWith(130)
+    expect(didStop).toHaveBeenCalledOnce()
+    expect(service.list()).toMatchObject([{ id: run.id, exited: true, exitCode: 130 }])
+  })
+
+  it.each(['kill', 'stop'] as const)('waits for daemon exit after %s closes an active command tab', async (action) => {
+    const run = await service.run('conv-1', root, 'pnpm install')
+    let acknowledge = () => {}
+    const kill = new Promise<{ ok: true }>((resolve) => { acknowledge = () => resolve({ ok: true }) })
+    const requests = vi.spyOn(daemon, 'request').mockImplementationOnce(() => kill)
+    const closing = action === 'kill' ? service.kill(run.id) : service.stop('conv-1', run.id, true)
+    const stopped = vi.fn()
+    const stopping = service.stopForConversation('conv-1').then(stopped)
+    acknowledge()
+    await closing
+    expect(service.list()).toEqual([])
+
+    const stoppingAfterClose = service.stopForConversation('conv-1').then(stopped)
+    await expect.poll(() => requests.mock.calls.some(([method]) => method === 'attach')).toBe(true)
+    expect(stopped).not.toHaveBeenCalled()
+    expect(requests.mock.calls.filter(([method]) => method === 'kill')).toEqual([['kill', { sessionId: run.sessionId }]])
+
+    daemon.exited.set(run.sessionId, 130)
+    await Promise.all([stopping, stoppingAfterClose])
+    expect(stopped).toHaveBeenCalledTimes(2)
+  })
+
+  it('waits for an in-flight command spawn and confirms the resulting terminal has exited', async () => {
+    const sessionId = 'held-spawn'
+    let acknowledge = () => {}
+    const spawn = new Promise<{ sessionId: string }>((resolve) => { acknowledge = () => resolve({ sessionId }) })
+    const requests = vi.spyOn(daemon, 'request').mockImplementationOnce(() => spawn)
+    const running = service.run('conv-1', root, 'pnpm install')
+    await expect.poll(() => requests.mock.calls[0]?.[0]).toBe('spawn')
+    const stopped = vi.fn()
+    const stopping = service.stopForConversation('conv-1').then(stopped)
+    await Promise.resolve()
+    expect(stopped).not.toHaveBeenCalled()
+
+    acknowledge()
+    const run = await running
+    await expect.poll(() => daemon.killed).toEqual([sessionId])
+    expect(stopped).not.toHaveBeenCalled()
+
+    daemon.exited.set(sessionId, 130)
+    await stopping
+    expect(service.list()).toMatchObject([{ id: run.id, exited: true, exitCode: 130 }])
+  })
+
+  it('propagates a shared kill failure and leaves the command available for another stop', async () => {
+    const run = await service.run('conv-1', root, 'pnpm install', { purpose: 'setup' })
+    const requests = vi.spyOn(daemon, 'request').mockRejectedValueOnce(new Error('kill failed'))
+    const didExit = vi.fn()
+    const exit = service.waitForExit(run.id).then(didExit)
+    const stopping = service.stop('conv-1', run.id)
+    await Promise.all([
+      expect(stopping).rejects.toThrow('kill failed'),
+      expect(service.stopForConversation('conv-1')).rejects.toThrow('kill failed')
+    ])
+    expect(requests.mock.calls).toEqual([['kill', { sessionId: run.sessionId }]])
+    expect(service.list()).toMatchObject([{ id: run.id, exited: false }])
+    expect(didExit).not.toHaveBeenCalled()
+
+    daemon.exited.set(run.sessionId, 130)
+    await service.stopForConversation('conv-1')
+    await exit
+    expect(daemon.killed).toEqual([run.sessionId])
+    expect(didExit).toHaveBeenCalledWith(130)
+  })
+
   it('keeps an agent\'s finished command while the daemon still holds it', async () => {
     const run = await service.run('conv-1', root, 'pnpm test')
     service.reconcile([{ sessionId: run.sessionId, exited: true, exitCode: 1 }])

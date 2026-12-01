@@ -4,9 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentProfile, Squad, SquadRun, Task, createRpcClient, type Conversation, type RpcConnection } from '@antumi/protocol'
 import { actionableItems, attentionCount, noticesBetween } from './attention'
 import { openAttentionItem, openConversationTarget, selectSquad, useCore } from './core-store'
-import { defaultAddedMember, defaultSquadMembers, resolveSquadMembers, saveSquad, squadReadOnlyIssueText } from './squads'
+import { defaultAddedMember, defaultSquadMembers, rememberSquadMode, resolveSquadMembers, saveSquad, squadReadOnlyIssueText } from './squads'
 import { getLocale, setLocale } from './i18n'
-import { SquadLaunchDialog } from './components/SquadLaunchDialog'
+import { SquadLaunchDialog, launchSquadTask } from './components/SquadLaunchDialog'
+import { usePreferences } from './preferences'
 import { SquadsEntry, SquadsView } from './components/Squads'
 import { SquadWorkPanel } from './components/SquadWorkPanel'
 
@@ -210,5 +211,86 @@ describe('development squad user paths', () => {
     ])
     expect(noticesBetween(review, review)).toEqual([])
     expect(noticesBetween({ ...before, tasks: {} }, review)).toEqual([])
+  })
+
+  it('closes the launch modal before squads.start resolves and opens the squad tab without clobbering utility panels', async () => {
+    const sent: Array<{ id: number; method: string; params: unknown }> = []
+    const client = createRpcClient((frame) => sent.push(JSON.parse(frame)))
+    const rpc: RpcConnection = { ...client, features: ['squads', 'squad-leader-planning'], close: () => {}, closed: new Promise(() => {}) }
+    const pending = Task.parse({ ...task, status: 'pending', conversationId: null, squadId: null, repos: [{ path: '/project', branch: null, worktreePath: null }] })
+    useCore.setState({ rpc, tasks: { [pending.id]: pending }, squads: { [squad.id]: squad }, taskLaunchId: pending.id, squadLaunch: true, error: 'Stale error' })
+    usePreferences.setState({ squadModes: {} })
+
+    const launched = launchSquadTask({ taskId: pending.id, squadId: squad.id, mode: 'bypass', plan: null, planning: false })
+    // Dialog closes and chat opens immediately while worktree setup / agent startup is still running.
+    expect(useCore.getState()).toMatchObject({
+      taskLaunchId: null,
+      squadLaunch: false,
+      squadPlan: null,
+      error: null,
+      section: 'tasks',
+      selectedId: pending.id,
+      view: 'chat',
+      startingTasks: [pending.id]
+    })
+    expect(sent).toHaveLength(1)
+    expect(sent[0]?.method).toBe('squads.start')
+
+    // A duplicate trigger while starting is ignored.
+    expect(await launchSquadTask({ taskId: pending.id, squadId: squad.id, mode: 'bypass', plan: null, planning: false })).toBe(false)
+    expect(sent).toHaveLength(1)
+
+    // User opened the terminal to watch project setup; finishing keeps the terminal panel open.
+    useCore.setState({ terminalPanelOpen: true })
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: { ...pending, status: 'running', squadId: squad.id, conversationId: id(7) } }))
+    expect(await launched).toBe(true)
+    expect(useCore.getState()).toMatchObject({ startingTasks: [], taskInspectorTab: 'squad', inspectorOpen: false, terminalPanelOpen: true })
+    expect(usePreferences.getState().squadModes[squad.id]).toBe('bypass')
+  })
+
+  it('opens the squad inspector when squads.start resolves with no utility panel open, and falls back to detail on pre-start error', async () => {
+    const sent: Array<{ id: number; method: string; params: unknown }> = []
+    const client = createRpcClient((frame) => sent.push(JSON.parse(frame)))
+    const rpc: RpcConnection = { ...client, features: ['squads', 'squad-leader-planning'], close: () => {}, closed: new Promise(() => {}) }
+    const pending = Task.parse({ ...task, status: 'pending', conversationId: null, squadId: null, repos: [{ path: '/project', branch: null, worktreePath: null }] })
+    useCore.setState({ rpc, tasks: { [pending.id]: pending }, squads: { [squad.id]: squad }, taskLaunchId: pending.id, squadLaunch: true })
+
+    const ok = launchSquadTask({ taskId: pending.id, squadId: squad.id, mode: 'acceptEdits', plan: null, planning: false })
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: { ...pending, status: 'running', squadId: squad.id, conversationId: id(7) } }))
+    expect(await ok).toBe(true)
+    expect(useCore.getState()).toMatchObject({ inspectorOpen: true, taskInspectorTab: 'squad', startingTasks: [] })
+
+    // Failed pre-start returns to task detail with an app-level error and closed dialog.
+    useCore.setState({ taskLaunchId: pending.id, squadLaunch: true, inspectorOpen: false, error: null })
+    const failed = launchSquadTask({ taskId: pending.id, squadId: squad.id, mode: 'ask', plan: null, planning: false })
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[1]?.id, error: { code: -32000, message: 'busy', data: { reason: 'agent-capacity' } } }))
+    expect(await failed).toBe(false)
+    expect(useCore.getState()).toMatchObject({ taskLaunchId: null, view: 'detail', startingTasks: [] })
+    expect(useCore.getState().error).toBeTruthy()
+  })
+
+  it('preserves a newer squad permission preference switched mid-setup and respects navigating to detail before failure', async () => {
+    const sent: Array<{ id: number; method: string; params: unknown }> = []
+    const client = createRpcClient((frame) => sent.push(JSON.parse(frame)))
+    const rpc: RpcConnection = { ...client, features: ['squads'], close: () => {}, closed: new Promise(() => {}) }
+    const pending = Task.parse({ ...task, status: 'pending', conversationId: null, squadId: null, repos: [{ path: '/project', branch: null, worktreePath: null }] })
+    useCore.setState({ rpc, tasks: { [pending.id]: pending }, squads: { [squad.id]: squad }, taskLaunchId: pending.id, squadLaunch: true })
+    usePreferences.setState({ squadModes: { [squad.id]: 'ask' } })
+
+    const launching = launchSquadTask({ taskId: pending.id, squadId: squad.id, mode: 'bypass', plan: null, planning: false })
+    // User switches the live run directly back to 'ask' (same as the previously remembered value) while setup runs.
+    rememberSquadMode(squad.id, 'ask')
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: { ...pending, status: 'running', squadId: squad.id, conversationId: id(7) } }))
+    expect(await launching).toBe(true)
+    expect(usePreferences.getState().squadModes[squad.id]).toBe('ask')
+
+    // If the user switched to detail before a post-running failure arrives, do not yank them back to chat.
+    const runningTask = Task.parse({ ...pending, status: 'running', squadId: squad.id, conversationId: id(7) })
+    useCore.setState({ tasks: { [runningTask.id]: runningTask }, inspectorOpen: false })
+    const failed = launchSquadTask({ taskId: runningTask.id, squadId: squad.id, mode: 'ask', plan: null, planning: false })
+    useCore.setState({ view: 'detail' })
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[1]?.id, error: { code: -32000, message: 'failed' } }))
+    expect(await failed).toBe(false)
+    expect(useCore.getState()).toMatchObject({ view: 'detail', inspectorOpen: false, startingTasks: [] })
   })
 })

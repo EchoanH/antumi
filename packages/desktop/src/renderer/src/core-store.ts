@@ -1094,15 +1094,24 @@ export function setTaskStarting(id: string, starting: boolean): void {
 
 // A task's start opens its chat at once: core fetches, lays out a checkout and starts the agent
 // before its first message goes, which takes a while. A start that fails, its error shown, goes back
-// to the details while the user is still on the task.
+// to the details while the user is still on the task, unless the task already has a chat to show.
 export async function openChatWhileStarting(taskId: string, start: () => Promise<unknown>): Promise<boolean> {
   selectTask(taskId)
   useCore.setState({ view: 'chat' })
   setTaskStarting(taskId, true)
-  const started = await start()
-  setTaskStarting(taskId, false)
-  if (!started && useCore.getState().selectedId === taskId) useCore.setState({ view: 'detail' })
-  return Boolean(started)
+  let ok = false
+  try {
+    ok = Boolean(await start())
+    return ok
+  } finally {
+    setTaskStarting(taskId, false)
+    if (!ok) {
+      const state = useCore.getState()
+      if (state.selectedId === taskId && !state.tasks[taskId]?.conversationId) {
+        useCore.setState({ view: 'detail' })
+      }
+    }
+  }
 }
 
 export type NewTaskDraft = { title: string; repos: readonly string[]; agent: AgentKind | null; squadId?: string | null; sourceDraft?: { conversationId: string; source: TaskSource; draft: SourceTaskDraft } }

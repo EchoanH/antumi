@@ -80,6 +80,10 @@ export type RunOptions = { title?: string; env?: Record<string, string>; purpose
 export class TerminalService {
   private readonly db: DatabaseSync
   private beforeCloseUpgrade: (() => Promise<void>) | null = null
+  private readonly stopping = new Map<string, Promise<void>>()
+  private readonly confirming = new Map<string, Promise<void>>()
+  private readonly closedCommands = new Map<string, string>()
+  private readonly spawning = new Map<string, Set<Promise<Terminal>>>()
   private readonly exits = new Map<string, ((exitCode: number | null) => void)[]>()
 
   constructor(
@@ -144,6 +148,19 @@ export class TerminalService {
 
   // An agent's command in a tab of its own, in the folder it asked for (else the conversation's).
   async run(conversationId: string, cwd: string, command: string, options: RunOptions = {}): Promise<Terminal> {
+    const pending = this.spawning.get(conversationId) ?? new Set<Promise<Terminal>>()
+    this.spawning.set(conversationId, pending)
+    const spawning = this.spawnCommand(conversationId, cwd, command, options)
+    pending.add(spawning)
+    try {
+      return await spawning
+    } finally {
+      pending.delete(spawning)
+      if (pending.size === 0) this.spawning.delete(conversationId)
+    }
+  }
+
+  private async spawnCommand(conversationId: string, cwd: string, command: string, options: RunOptions): Promise<Terminal> {
     const folder = path.isAbsolute(cwd) && (await stat(cwd).catch(() => null))?.isDirectory() ? cwd : os.homedir()
     const shell = commandShell(command)
     // Owned by the conversation rather than the tab: a server it starts outlives a closed tab.
@@ -258,21 +275,73 @@ export class TerminalService {
   // Closing is scoped too: an agent cannot remove another conversation's tab, even once it ended.
   async stop(conversationId: string, id: string, close = false): Promise<void> {
     const row = this.agentTerminal(conversationId, id)
-    if (row.exited !== 1) await this.daemon.request('kill', { sessionId: row.sessionId })
+    if (row.exited !== 1) await this.stopSession(row.sessionId)
     if (close) {
-      this.remove(row.sessionId)
+      const current = this.rows().find((terminal) => terminal.id === id)
+      if (current) this.closeTab(current)
       await this.daemon.request('release', { sessionId: row.sessionId }).catch(() => {})
     }
   }
 
-  async stopForConversation(conversationId: string): Promise<void> {
-    for (const row of this.rows().filter((terminal) => terminal.conversationId === conversationId && terminal.exited !== 1)) {
-      await this.stop(conversationId, row.id)
-      const until = Date.now() + 5000
-      while (!(await this.daemon.request('attach', { sessionId: row.sessionId })).exited) {
-        if (Date.now() >= until) throw new Rejection('squad-terminal-stopping', '成员命令尚未停止，团队已暂停')
-        await new Promise((resolve) => setTimeout(resolve, 50))
+  private stopSession(sessionId: string): Promise<void> {
+    let stopping = this.stopping.get(sessionId)
+    if (!stopping) {
+      stopping = this.daemon.request('kill', { sessionId }).then(() => {}, (error: unknown) => {
+        this.stopping.delete(sessionId)
+        if (error instanceof Error && error.message === 'session-not-found') this.handleExit(sessionId)
+        else throw error
+      })
+      this.stopping.set(sessionId, stopping)
+    }
+    return stopping
+  }
+
+  private waitForConfirmedExit(sessionId: string): Promise<void> {
+    let confirming = this.confirming.get(sessionId)
+    if (!confirming) {
+      let timer: ReturnType<typeof setTimeout>
+      let settled = false
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Rejection('squad-terminal-stopping', '成员命令尚未停止，团队已暂停')), 5000)
+      })
+      const poll = async () => {
+        while (!settled) {
+          const row = this.rows().find((terminal) => terminal.sessionId === sessionId)
+          if (row?.exited === 1) return
+          const attached = await this.daemon.request('attach', { sessionId }).catch((error: unknown) => {
+            if (error instanceof Error && error.message === 'session-not-found') return null
+            throw error
+          })
+          if (settled) return
+          if (!attached || attached.exited) {
+            this.handleExit(sessionId, attached?.exitCode ?? null)
+            return
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50))
+        }
       }
+      confirming = Promise.race([poll(), timeout]).finally(() => {
+        settled = true
+        clearTimeout(timer)
+        this.confirming.delete(sessionId)
+        this.stopping.delete(sessionId)
+      })
+      this.confirming.set(sessionId, confirming)
+    }
+    return confirming
+  }
+
+  async stopForConversation(conversationId: string): Promise<void> {
+    while (true) {
+      const spawning = this.spawning.get(conversationId)
+      if (spawning?.size) await Promise.allSettled(spawning)
+      const live = new Set(this.rows().flatMap((row) => row.conversationId === conversationId && row.exited !== 1 ? [row.sessionId] : []))
+      for (const [sessionId, owner] of this.closedCommands) if (owner === conversationId) live.add(sessionId)
+      if (!live.size && !this.spawning.has(conversationId)) return
+      await Promise.all([...live].map(async (sessionId) => {
+        await this.stopSession(sessionId)
+        await this.waitForConfirmedExit(sessionId)
+      }))
     }
   }
 
@@ -282,13 +351,20 @@ export class TerminalService {
     const terminal = this.rows().find((each) => each.id === id)
     if (!terminal) return
     if (terminal.exited === 1) await this.beforeCloseUpgrade?.()
-    this.remove(terminal.sessionId)
+    this.closeTab(terminal)
     if (terminal.exited === 1) await this.daemon.request('release', { sessionId: terminal.sessionId }).catch(() => {})
-    else await this.daemon.request('kill', { sessionId: terminal.sessionId }).catch(() => {})
+    else await this.stopSession(terminal.sessionId).catch(() => {})
+  }
+
+  private closeTab(row: Row): void {
+    if (row.conversationId && row.exited !== 1) this.closedCommands.set(row.sessionId, row.conversationId)
+    this.remove(row.sessionId)
   }
 
   // Interactive shells close on exit; finite commands keep their output and exit code.
   handleExit(sessionId: string, exitCode: number | null = null): void {
+    this.closedCommands.delete(sessionId)
+    this.stopping.delete(sessionId)
     const row = this.rows().find((each) => each.sessionId === sessionId)
     if (!row) return
     if (row.command === null) return this.remove(sessionId)

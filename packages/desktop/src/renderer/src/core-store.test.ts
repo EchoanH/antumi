@@ -509,6 +509,23 @@ describe('opening a task\'s chat while it starts', () => {
     expect(await openChatWhileStarting('task', async () => null)).toBe(false)
     expect(useCore.getState()).toMatchObject({ selectedId: 'task', view: 'detail', startingTasks: [] })
   })
+
+  it('stays on the chat when a start fails for a task with an existing conversation, and returns to detail otherwise', async () => {
+    const existing = { ...task, id: 'planned', status: 'pending' as const, conversationId: 'conv-1' }
+    useCore.setState({ tasks: { [existing.id]: existing } })
+    expect(await openChatWhileStarting(existing.id, async () => null)).toBe(false)
+    expect(useCore.getState()).toMatchObject({ selectedId: existing.id, view: 'chat', startingTasks: [] })
+
+    const noChat = { ...task, id: 'running-no-chat', status: 'running' as const, conversationId: null }
+    useCore.setState({ tasks: { [noChat.id]: noChat } })
+    expect(await openChatWhileStarting(noChat.id, async () => null)).toBe(false)
+    expect(useCore.getState()).toMatchObject({ selectedId: noChat.id, view: 'detail', startingTasks: [] })
+  })
+
+  it('clears startingTasks and returns to details when the start callback throws for a task without a chat', async () => {
+    await expect(openChatWhileStarting('task', async () => { throw new Error('boom') })).rejects.toThrow('boom')
+    expect(useCore.getState()).toMatchObject({ selectedId: 'task', view: 'detail', startingTasks: [] })
+  })
 })
 
 describe('plugin pages', () => {
