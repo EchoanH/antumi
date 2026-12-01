@@ -2,7 +2,7 @@ import type { AgentProfile, WorkFailureNotice } from '@antumi/protocol'
 import type { SearchCategory } from './search-palette'
 import { mergeCliStatuses } from './agent-cli-state'
 import { getLocale, t } from './i18n'
-import { accountsSupported, activeAccount, isHelper, usageAccount, type AccountKey, type AgentAccounts } from '@antumi/protocol'
+import { accountsSupported, activeAccount, forChannels, isHelper, usageAccount, type AccountKey, type AgentAccounts } from '@antumi/protocol'
 import { useEffect, useMemo, useState } from 'react'
 import { create } from 'zustand'
 import {
@@ -905,8 +905,23 @@ export type DraftIssue = { provider: string; instance: string; key: string; titl
 
 // `projects`: what the page starts with, as from a project's group; without, it starts with none.
 // `issue`: the inbox issue the conversation is opened to look into.
-export function openConversationDraft(projects?: readonly string[], issue: DraftIssue | null = null, from: CoreState['conversationDraftFrom'] = null): void {
-  useCore.setState({ selectedConversationId: null, section: 'conversations', settingsOpen: false, worktreesOpen: false, routinesOpen: false, overviewOpen: false, inboxOpen: false, conversationDraft: true, conversationDraftMode: 'single', conversationDraftCarry: null, conversationDraftProjects: projects ? { paths: [...projects] } : null, conversationDraftIssue: issue, conversationDraftFrom: from, discussionDraftFrom: null, draftProfileId: null })
+export function openConversationDraft(projects?: readonly string[], issue: DraftIssue | null = null, from: CoreState['conversationDraftFrom'] = null, profileId: string | null = null): void {
+  useCore.setState((s) => ({ selectedConversationId: null, section: 'conversations', settingsOpen: false, worktreesOpen: false, routinesOpen: false, overviewOpen: false, inboxOpen: false, conversationDraft: true, conversationDraftMode: 'single', conversationDraftCarry: null, conversationDraftProjects: projects ? { paths: [...projects] } : null, conversationDraftIssue: issue, conversationDraftFrom: from, discussionDraftFrom: null, draftProfileId: reusableAgentProfile(s.agentProfiles, profileId ?? from?.configuration.profileId, from?.configuration.agent)?.id ?? null }))
+}
+
+export function reusableAgentProfile(profiles: Readonly<Record<string, AgentProfile>>, profileId: string | null | undefined, agent?: AgentKind): AgentProfile | null {
+  const profile = profileId ? profiles[profileId] : null
+  return profile && profile.archivedAt === null && !forChannels(profile) && (!agent || profile.agent === agent) ? profile : null
+}
+
+export function reusableAgentAccount(accounts: AgentAccounts | null, agent: AgentKind, account: string | null | undefined, modelProvider: string | null | undefined): string | null {
+  if (!account || modelProvider) return null
+  if (accounts && !accounts.accounts.some((each) => each.agent === agent && each.id === account)) return null
+  return account
+}
+
+export function conversationDraftKey(draftProfileId: string | null, from: CoreState['conversationDraftFrom']): string {
+  return from ? `${from.key}:${draftProfileId ?? ''}` : draftProfileId ?? 'blank'
 }
 
 export type DraftMode = 'single' | 'group'

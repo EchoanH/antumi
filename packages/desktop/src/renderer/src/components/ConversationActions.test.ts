@@ -2,8 +2,8 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StateCreator } from 'zustand'
-import { createRpcClient, type Conversation, type ConversationConfiguration, type RpcConnection } from '@antumi/protocol'
-import { useCore } from '../core-store'
+import { agentDescriptor, AgentProfile, createRpcClient, type AgentAccounts, type Conversation, type ConversationConfiguration, type RpcConnection } from '@antumi/protocol'
+import { conversationDraftKey, openConversationDraft, useCore } from '../core-store'
 import { composerDraft, EMPTY_DRAFT, saveComposerDraft } from '../composer-drafts'
 import { useInitialMessages } from '../initial-messages'
 import { newConversationFrom, sendToNewConversation } from './ConversationActions'
@@ -30,6 +30,19 @@ const source: Conversation = {
   chatOptions: { permissionMode: 'acceptEdits', model: 'old', effort: 'low' }
 }
 const configuration: ConversationConfiguration = { agent: 'codex', projectPaths: ['/worktree/app', '/worktree/lib'], permissionMode: 'plan', model: 'gpt-6', effort: 'high' }
+const profile = AgentProfile.parse({ id: '33333333-3333-4333-8333-333333333333', name: '代码审查', agent: 'codex', capability: 'readOnly', archivedAt: null, createdAt: 1, updatedAt: 1 })
+const accounts: AgentAccounts = {
+  accounts: ['default', 'work', 'personal'].map((id) => ({ id, agent: 'codex', label: id, email: null, plan: null, signedIn: true, createdAt: 1 })),
+  active: { codex: 'default' }, autoSwitch: false
+}
+
+function localProfile(change: 'missing' | 'archived' | 'channels' | 'agent-changed') {
+  return change === 'missing' ? {} : { [profile.id]: { ...profile,
+    ...(change === 'archived' ? { archivedAt: 2 } : {}),
+    ...(change === 'channels' ? { audience: 'channels' as const } : {}),
+    ...(change === 'agent-changed' ? { agent: 'claude' as const } : {})
+  } }
+}
 
 function connect(features = ['conversation-configuration', 'chat-options']) {
   const sent: Array<{ id: number; method: string; params: unknown }> = []
@@ -49,6 +62,84 @@ afterEach(() => {
 })
 
 describe('new conversation from current settings', () => {
+  it.each(['develop', 'readOnly'] as const)('opens a %s profile draft with its avatar, controls and selected account', async (capability) => {
+    const { rpc, sent } = connect(['conversation-configuration', 'chat-options', 'conversation-accounts'])
+    useCore.setState({ agentProfiles: { [profile.id]: { ...profile, capability } }, accounts })
+    const opening = newConversationFrom(source)
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: { ...configuration, profileId: profile.id, account: 'work', permissionMode: 'acceptEdits' } }))
+    await opening
+    expect(useCore.getState().draftProfileId).toBe(profile.id)
+    const html = renderToStaticMarkup(createElement(ConversationDraft))
+    expect(html).toContain('代码审查</h2>')
+    expect(html).toContain('class="agent-avatar"')
+    expect(html).not.toContain('role="radiogroup"')
+    expect(html).toContain('aria-label="账号：work"')
+    const permission = html.match(/<button[^>]*aria-label="权限模式：[^"]*"[^>]*>/)?.[0]
+    expect(permission).toBeDefined()
+    if (capability === 'readOnly') {
+      expect(permission).toContain('权限模式：只读')
+      expect(permission).toContain('disabled=""')
+    } else expect(permission).not.toContain('disabled=""')
+  })
+
+  it.each(['provider', 'profile-provider', 'removed-account'] as const)('drops the copied account for %s', async (change) => {
+    const { rpc, sent } = connect(['conversation-configuration', 'chat-options', 'conversation-accounts'])
+    const provider = '44444444-4444-4444-8444-444444444444'
+    useCore.setState({ accounts, agentProfiles: { [profile.id]: { ...profile, modelProvider: change === 'profile-provider' ? provider : null } } })
+    const opening = newConversationFrom(source)
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: {
+      ...configuration, ...(change === 'provider' ? { modelProvider: provider } : { profileId: profile.id }), account: change === 'removed-account' ? 'removed' : 'work'
+    } }))
+    await opening
+    const html = renderToStaticMarkup(createElement(ConversationDraft))
+    expect(html).not.toContain('aria-label="账号：work"')
+    if (change === 'removed-account') expect(html).toContain('aria-label="账号：当前账号"')
+    else expect(html).not.toContain('aria-label="账号：')
+    if (change === 'profile-provider') expect(html).toMatch(/<button[^>]*aria-label="服务商：[^"]*"[^>]*disabled=""/)
+  })
+
+  it.each(['missing', 'archived', 'channels', 'agent-changed'] as const)('opens an ordinary draft when its local profile is %s', async (change) => {
+    const { rpc, sent } = connect(['conversation-configuration', 'chat-options', 'conversation-accounts'])
+    useCore.setState({ agentProfiles: localProfile(change), accounts })
+    const reused = { ...configuration, profileId: profile.id, account: 'work' }
+    const opening = newConversationFrom(source)
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: reused }))
+    await opening
+    expect(useCore.getState()).toMatchObject({ draftProfileId: null, conversationDraftFrom: { configuration: reused }, conversationDraftProjects: { paths: configuration.projectPaths } })
+    const html = renderToStaticMarkup(createElement(ConversationDraft))
+    expect(html).toContain('role="radiogroup"')
+    expect(html).toContain('aria-label="权限模式：规划"')
+    expect(html).toContain('aria-label="账号：work"')
+  })
+
+  it('uses distinct component and composer keys for reused configurations sharing a profile', async () => {
+    const { rpc, sent } = connect(['conversation-configuration', 'chat-options', 'conversation-accounts'])
+    useCore.setState({ agentProfiles: { [profile.id]: { ...profile, capability: 'develop' } }, accounts })
+    openConversationDraft(undefined, null, null, profile.id)
+    const pinned = conversationDraftKey(profile.id, null)
+    const first = newConversationFrom(source)
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: { ...configuration, profileId: profile.id, account: 'work' } }))
+    await first
+    const previous = useCore.getState().conversationDraftFrom
+    if (!previous) throw new Error('missing reused draft')
+    const firstKey = conversationDraftKey(profile.id, previous)
+    saveComposerDraft(previous.key, { ...EMPTY_DRAFT, text: 'old composer' })
+    const next = { ...configuration, profileId: profile.id, account: 'personal', model: 'other-model', effort: 'low', permissionMode: 'acceptEdits' }
+    const second = newConversationFrom({ ...source, id: '55555555-5555-4555-8555-555555555555', title: 'Another' })
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[1]?.id, result: next }))
+    await second
+    const current = useCore.getState().conversationDraftFrom
+    if (!current) throw new Error('missing next draft')
+    expect(new Set([pinned, firstKey, conversationDraftKey(profile.id, current)]).size).toBe(3)
+    expect(current.configuration).toEqual(next)
+    expect(composerDraft(previous.key)).toEqual(EMPTY_DRAFT)
+    expect(composerDraft(current.key)).toEqual(EMPTY_DRAFT)
+    const html = renderToStaticMarkup(createElement(ConversationDraft))
+    expect(html).toContain('aria-label="账号：personal"')
+    expect(html).toContain('aria-label="权限模式：自动"')
+    expect(html).not.toContain('old composer')
+  })
+
   it('opens a blank draft from the core snapshot without creating a conversation or touching other drafts', async () => {
     const { rpc, sent } = connect()
     saveComposerDraft(null, { text: 'ordinary draft', mentions: [], images: [] })
@@ -107,6 +198,73 @@ describe('new conversation from current settings', () => {
 describe('send to a new conversation', () => {
   const image = { id: `${'b'.repeat(64)}.png`, width: 16, height: 16 }
   const created: Conversation = { ...source, id: '22222222-2222-4222-8222-222222222222', agent: 'codex', sessionId: null, chat: undefined }
+
+  it.each(['develop', 'readOnly'] as const)('sends with a %s profile, its mode and account', async (capability) => {
+    const { rpc, sent } = connect()
+    useCore.setState({ agentProfiles: { [profile.id]: { ...profile, capability } }, accounts })
+    const sending = sendToNewConversation(source, 'next task', [])
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: { ...configuration, profileId: profile.id, account: 'work', permissionMode: 'acceptEdits' } }))
+    await vi.waitFor(() => expect(sent).toHaveLength(2))
+    expect(sent[1]).toMatchObject({ method: 'conversations.create', params: {
+      agent: 'codex', projectPaths: configuration.projectPaths, profileId: profile.id, account: 'work',
+      permissionMode: capability === 'readOnly' ? agentDescriptor('codex').readOnlyMode : 'acceptEdits', model: configuration.model, effort: configuration.effort
+    } })
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[1]?.id, result: created }))
+    await vi.waitFor(() => expect(sent[2]).toMatchObject({ method: 'conversations.send', params: { id: created.id, text: 'next task' } }))
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[2]?.id, result: { ok: true } }))
+    expect(await sending).toBe(true)
+  })
+
+  it.each([
+    { model: 'model-b', effort: 'low' },
+    { model: 'model-b', effort: null },
+    { model: null, effort: null }
+  ])('reconciles a changed local profile provider with model $model and effort $effort', async ({ model, effort }) => {
+    const { rpc, sent } = connect()
+    const provider = 'provider-b'
+    useCore.setState({ accounts, agentProfiles: { [profile.id]: { ...profile, capability: 'develop', modelProvider: provider, model, effort } } })
+    const sending = sendToNewConversation(source, 'next task', [])
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: {
+      ...configuration, profileId: profile.id, modelProvider: 'provider-a', model: 'model-a', effort: 'high', account: 'work'
+    } }))
+    await vi.waitFor(() => expect(sent).toHaveLength(2))
+    expect(sent[1]).toMatchObject({ method: 'conversations.create' })
+    expect(sent[1]?.params).toEqual({
+      agent: 'codex', projectPaths: configuration.projectPaths, allowBypass: true, permissionMode: configuration.permissionMode,
+      profileId: profile.id, modelProvider: provider, ...(model ? { model } : {}), ...(effort ? { effort } : {})
+    })
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[1]?.id, error: { code: -32000, message: 'stop after checking create' } }))
+    expect(await sending).toBe(false)
+  })
+
+  it.each(['provider', 'profile-provider', 'removed-account'] as const)('sends without account for %s', async (change) => {
+    const { rpc, sent } = connect()
+    const provider = '44444444-4444-4444-8444-444444444444'
+    useCore.setState({ accounts, agentProfiles: { [profile.id]: { ...profile, modelProvider: change === 'profile-provider' ? provider : null } } })
+    const sending = sendToNewConversation(source, 'next task', [])
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: {
+      ...configuration, ...(change === 'provider' ? { modelProvider: provider } : { profileId: profile.id }), account: change === 'removed-account' ? 'removed' : 'work'
+    } }))
+    await vi.waitFor(() => expect(sent).toHaveLength(2))
+    expect(sent[1]?.params).not.toHaveProperty('account')
+    if (change !== 'removed-account') expect(sent[1]?.params).toHaveProperty('modelProvider', provider)
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[1]?.id, error: { code: -32000, message: 'stop after checking create' } }))
+    expect(await sending).toBe(false)
+  })
+
+  it.each(['missing', 'archived', 'channels', 'agent-changed', 'no-profile-id'] as const)('still creates without profileId when the profile is %s', async (change) => {
+    const { rpc, sent } = connect()
+    useCore.setState({ accounts, agentProfiles: change === 'no-profile-id' ? { [profile.id]: profile } : localProfile(change) })
+    const sending = sendToNewConversation(source, 'next task', [])
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: { ...configuration, ...(change === 'no-profile-id' ? {} : { profileId: profile.id }), account: 'work' } }))
+    await vi.waitFor(() => expect(sent).toHaveLength(2))
+    expect(sent[1]).toMatchObject({ method: 'conversations.create', params: { agent: 'codex', projectPaths: configuration.projectPaths, permissionMode: 'plan', model: 'gpt-6', effort: 'high', account: 'work' } })
+    expect(sent[1]?.params).not.toHaveProperty('profileId')
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[1]?.id, result: created }))
+    await vi.waitFor(() => expect(sent[2]).toMatchObject({ method: 'conversations.send', params: { id: created.id, text: 'next task' } }))
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[2]?.id, result: { ok: true } }))
+    expect(await sending).toBe(true)
+  })
 
   it('creates it on the core snapshot and opens it on the message, leaving the source alone', async () => {
     const { rpc, sent } = connect(['conversation-configuration', 'chat-options', 'deferred-conversation-start'])

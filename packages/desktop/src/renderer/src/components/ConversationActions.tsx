@@ -1,7 +1,7 @@
 import { editAgentProfile, openAgentProfile } from './AgentProfiles'
 import { t } from '../i18n'
-import { canReuseConversation, ChatPermissionMode, type AgentKind, type ChatReference, type ChatImage, type ChatItem, type Conversation } from '@antumi/protocol'
-import { openBeside, openConversationDraft, perform, selectConversation, selectTask, showView, useConversationArchiveSupported, useConversationPinSupported, useCore } from '../core-store'
+import { agentDescriptor, canReuseConversation, ChatPermissionMode, type AgentKind, type ChatReference, type ChatImage, type ChatItem, type Conversation } from '@antumi/protocol'
+import { openBeside, openConversationDraft, perform, reusableAgentAccount, reusableAgentProfile, selectConversation, selectTask, showView, useConversationArchiveSupported, useConversationPinSupported, useCore } from '../core-store'
 import { proposeHandoff } from '../chat-handoff'
 import { agentLabel } from '../labels'
 import { offerDraft } from '../chat-drafts'
@@ -56,10 +56,12 @@ export async function newConversationFrom(conversation: Conversation): Promise<v
   if (!canReuseConversation(conversation)) return
   const configuration = await perform((rpc) => rpc.call('conversations.configuration', { id: conversation.id }))
   if (!configuration) return
-  const previous = useCore.getState().conversationDraftFrom
+  const state = useCore.getState()
+  const profile = reusableAgentProfile(state.agentProfiles, configuration.profileId, configuration.agent)
+  const previous = state.conversationDraftFrom
   if (previous) saveComposerDraft(previous.key, EMPTY_DRAFT)
   const key = `new-from:${crypto.randomUUID()}`
-  openConversationDraft(configuration.projectPaths, null, { key, title: conversation.title, configuration })
+  openConversationDraft(configuration.projectPaths, null, { key, title: conversation.title, configuration }, profile?.id ?? null)
 }
 
 export function deferredStartSupported(): boolean {
@@ -90,19 +92,29 @@ export async function sendToNewConversation(conversation: Conversation, text: st
   if (!canReuseConversation(conversation)) return false
   const configuration = await perform((rpc) => rpc.call('conversations.configuration', { id: conversation.id }))
   if (!configuration) return false
-  const { agent, projectPaths, modelProvider, model, effort } = configuration
+  const { agent, projectPaths } = configuration
+  const state = useCore.getState()
+  const profile = reusableAgentProfile(state.agentProfiles, configuration.profileId, agent)
+  const modelProvider = profile ? profile.modelProvider ?? null : configuration.modelProvider ?? null
+  const providerChanged = Boolean(profile && (profile.modelProvider ?? null) !== (configuration.modelProvider ?? null))
+  const model = providerChanged ? profile?.model ?? null : configuration.model
+  const effort = providerChanged ? profile?.effort ?? null : configuration.effort
+  const account = reusableAgentAccount(state.accounts, agent, configuration.account, modelProvider)
   // A start on a provider spends its plan, not the agent's own quota.
   if (!modelProvider && !await confirmQuota(agent)) return false
   const options = useCore.getState().rpc?.features.includes('chat-options') ?? false
   const mode = ChatPermissionMode.safeParse(configuration.permissionMode)
+  const permissionMode = profile?.capability === 'readOnly' ? agentDescriptor(agent).readOnlyMode : mode.success ? mode.data : undefined
   const deferred = deferredStartSupported()
   const created = await perform((rpc) => rpc.call('conversations.create', {
     agent,
     projectPaths,
     ...(deferred ? { deferStart: true, ...(rpc.features.includes('deferred-workspace') ? { deferWorkspace: true } : {}) } : {}),
     ...startOptions(),
-    ...(options ? { ...(mode.success ? { permissionMode: mode.data } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) } : {}),
-    ...(modelProvider ? { modelProvider } : {})
+    ...(options ? { ...(permissionMode ? { permissionMode } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) } : {}),
+    ...(modelProvider ? { modelProvider } : {}),
+    ...(profile ? { profileId: profile.id } : {}),
+    ...(account ? { account } : {})
   }))
   return created ? openWithFirstMessage(created, text, images, deferred, references) : false
 }

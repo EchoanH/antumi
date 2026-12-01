@@ -8,7 +8,7 @@ import { lstat, mkdir, realpath, rm, rmdir, stat, writeFile } from 'node:fs/prom
 import path from 'node:path'
 import { channelPlatform, branchSwitchMessage, withoutBranchSwitchNote, delegationWritingMessage, withoutDelegationWritingNote, chatReferencesFor, chatReferencesIn, canHaveHelper, helperAllowsMode, isHelper, agentDescriptor, agentSupportsReadOnly, modelPrice, providerEndpoint, type CostBaseline, canAddConversationProject, checkEditAdditionalProjects, checkSwitchBranch, handoffMessage, isPlanApproval, parseHandoffMessage, MAX_TASK_REPOS, type AgentKind, type ChatCatalog, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatSettings, type CommitPushResult, type CommitResult, type PushResult, type Conversation, type ConversationMessage, type ConversationSearchHit, type ConversationStage, type FileDiff, type FolderChanges, type ProjectBranches, type ProjectHead, type ChatDecision, type KnowledgeBase, type TaskSource, type UnattendedMode, type ChatPermissionMode, startModes, unattendedPermission, isAntumiRequest , PROCESS_OWNER_ENV, processOwner, parseProcessOwner } from '@antumi/protocol'
 import type { DaemonEvent, SessionInfo } from '@antumi/protocol/node'
-import { ALLOW_SITE_ALWAYS, MEMORY_NOTE_TOOL, canReuseConversation, DEFAULT_ACCOUNT, plainTeamMentions, type ConversationChannel, type ConversationConfiguration, type TaskLaunchOptions } from '@antumi/protocol'
+import { ALLOW_SITE_ALWAYS, MEMORY_NOTE_TOOL, canReuseConversation, forChannels, DEFAULT_ACCOUNT, plainTeamMentions, type ConversationChannel, type ConversationConfiguration, type TaskLaunchOptions } from '@antumi/protocol'
 import { channelPrompt } from './channel-prompt'
 import type { RunMeasure } from './agent-run-store'
 import type { AttachmentStore } from './attachment-store'
@@ -421,6 +421,8 @@ export class ConversationService {
   private accounts: Pick<AgentAccountStore, 'launch' | 'activeOf' | 'exists'> & Partial<Pick<AgentAccountStore, 'home'>> | null = null
   setModelProviders(providers: ModelProviderStore): void { this.providers = providers }
   setAccounts(accounts: Pick<AgentAccountStore, 'launch' | 'activeOf' | 'exists'> & Partial<Pick<AgentAccountStore, 'home'>>): void { this.accounts = accounts }
+  private profileFor: ((id: string) => AgentProfile | null) | null = null
+  setProfiles(resolve: (id: string) => AgentProfile | null): void { this.profileFor = resolve }
 
   // What the agent's next stage here runs on (see decideRoute). rerouted: the user has just picked
   // the provider for it, which wins over the route it last ran on here. previous: the agent's last
@@ -691,6 +693,14 @@ export class ConversationService {
     return this.store.searchMessages(query, includeTasks).map(({ conversationId, text }) => ({ conversationId, snippet: searchSnippet(text, query) }))
   }
 
+  private reusableProfile(conversation: Conversation): AgentProfile | null {
+    if (!conversation.profile) return null
+    const current = this.profileFor ? this.profileFor(conversation.profile.id) : conversation.profile
+    if (!current || current.archivedAt !== null || forChannels(current) || current.agent !== conversation.agent) return null
+    if (current.capability === 'readOnly' && !agentSupportsReadOnly(conversation.agent)) return null
+    return current
+  }
+
   // Read the stage in core so a conversation need not be open in the requesting client.
   configuration(id: string): ConversationConfiguration {
     const conversation = this.get(id)
@@ -701,13 +711,19 @@ export class ConversationService {
       : undefined
     const next = conversation.chatOptions
     const live = conversation.sessionId !== null && state?.kind === 'state'
+    const profile = this.reusableProfile(conversation)
+    const providerChanged = Boolean(profile && (profile.modelProvider ?? null) !== (conversation.modelProvider ?? null))
+    const modelProvider = profile ? profile.modelProvider ?? null : conversation.modelProvider ?? null
+    const account = modelProvider ? undefined : this.keptAccount(id, conversation.agent)
     return {
       agent: conversation.agent,
       projectPaths: [...conversation.projectPaths],
-      modelProvider: conversation.modelProvider ?? null,
-      permissionMode: live ? state.permissionMode : next?.permissionMode ?? state?.permissionMode ?? null,
-      model: live ? state.model : next?.model ?? state?.model ?? null,
-      effort: live ? state.effort : next?.effort ?? (next?.model && next.model !== state?.model ? null : state?.effort ?? null)
+      modelProvider,
+      ...(profile ? { profileId: profile.id } : {}),
+      ...(account ? { account } : {}),
+      permissionMode: profile?.capability === 'readOnly' ? agentDescriptor(conversation.agent).readOnlyMode : live ? state.permissionMode : next?.permissionMode ?? state?.permissionMode ?? null,
+      model: providerChanged ? profile?.model ?? null : live ? state.model : next?.model ?? state?.model ?? null,
+      effort: providerChanged ? profile?.effort ?? null : live ? state.effort : next?.effort ?? (next?.model && next.model !== state?.model ? null : state?.effort ?? null)
     }
   }
 

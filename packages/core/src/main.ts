@@ -705,6 +705,7 @@ service.setSquads(squads)
 conversations.setSquadGuard((conversation, byUser) => { squads.guardMember(conversation); return profiles.guard(conversation, byUser) })
 conversations.setSquadLeader((conversation) => squads.leads(conversation))
 squads.setProfiles((id) => profiles.get(id))
+conversations.setProfiles((id) => profiles.saved(id))
 conversations.setCallCleanup((id) => profiles.cancelForParent(id))
 service.setDelegationBusy((id) => profiles.busy(id) || Boolean(squadCalls?.summary(id).open))
 conversations.setDelegationStatus((id) => {

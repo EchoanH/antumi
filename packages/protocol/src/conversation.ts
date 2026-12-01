@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { AgentAccountId } from './agent-account'
 import { AgentProfile } from './agent-profile'
 import { ChatContextUse, ChatDecision, ChatTurnActivity, ChatTurnState } from './chat'
 import { ConversationRoute, ModelProviderId, ProviderRoute } from './model-provider'
@@ -130,6 +131,8 @@ export type Conversation= z.infer<typeof Conversation>
 
 // A fresh conversation's settings, without any session, history or task ownership.
 export const ConversationConfiguration = Conversation.pick({ agent: true, projectPaths: true, modelProvider: true }).extend({
+  profileId: z.string().uuid().nullable().optional(),
+  account: AgentAccountId.nullable().optional(),
   permissionMode: z.string().nullable(),
   model: z.string().nullable(),
   effort: z.string().nullable()

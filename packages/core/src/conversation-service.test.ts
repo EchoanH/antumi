@@ -7,6 +7,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConversationService, type ConversationEvent } from './conversation-service'
 import { ConversationStore } from './conversation-store'
+import { AgentProfileService } from './agent-profile-service'
+import { AgentProfileStore } from './agent-profile-store'
 import { zcode } from './agents/zcode/zcode-adapter'
 import { dsh } from './agents/dsh/dsh-adapter'
 import { antigravity } from './agents/antigravity/antigravity-adapter'
@@ -30,7 +32,7 @@ import { UsageLimitResumes } from './usage-limit-resume'
 import { CredentialStore } from './credential-store'
 import { ModelProviderStore } from './model-providers'
 import type { ModelProviderInput } from '@antumi/protocol'
-import { AgentProfile, ALLOW_SITE_ALWAYS } from '@antumi/protocol'
+import { agentDescriptor, AgentProfile, ALLOW_SITE_ALWAYS } from '@antumi/protocol'
 import * as chatCatalog from './chat-catalog'
 import { codex } from './agents/codex/codex-adapter'
 import { launchDir } from './stage-launch'
@@ -66,7 +68,7 @@ describe('ConversationService', () => {
     notify() {}, onClose: () => () => {}
   }
 
-  function chatRpc(limits: UsageLimitResumes) {
+  function chatRpc(limits: UsageLimitResumes, profiles?: AgentProfileService) {
     const worktreesRoot = path.join(root, 'worktrees')
     const attachments = attachmentsAt(root)
     const taskService = new TaskService(tasks, projects, worktreesRoot, () => {}, attachments)
@@ -75,7 +77,9 @@ describe('ConversationService', () => {
     return createRpcHandlers(taskService, service, projects, favorites,
       daemon, undefined!, sources, { store: attachments, uploads: undefined! }, undefined!, worktrees,
       undefined!, undefined!, undefined!, limits, undefined!, undefined!, undefined!, undefined!, undefined!,
-      undefined!, undefined!, undefined!, undefined!)
+      undefined!, undefined!, undefined!, undefined!,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, profiles)
   }
 
   async function withLimits(check: (limits: UsageLimitResumes, schedules: ScheduleService) => Promise<void>) {
@@ -270,6 +274,133 @@ describe('ConversationService', () => {
     expect(service.messages(source.id)).toEqual(messages)
     expect(service.list()).toHaveLength(1)
     expect(daemon.spawns).toHaveLength(spawns)
+  })
+
+  describe('reusable profiles and accounts', () => {
+    const profileFor = (agent: 'claude' | 'codex', capability: 'develop' | 'readOnly') => AgentProfile.parse({
+      id: randomUUID(), name: 'Reviewer', agent, capability, archivedAt: null, createdAt: 1, updatedAt: 1
+    })
+    const sourceFor = (profile?: AgentProfile) => {
+      const source = store.create(profile?.agent ?? 'claude', root, [root])
+      store.setChatOptions(source.id, { permissionMode: 'acceptEdits', [source.agent]: { model: 'selected-model', effort: 'high', account: 'work' } })
+      if (profile) store.setProfile(source.id, profile)
+      return source
+    }
+    const accounts = (exists = true) => service.setAccounts({ launch: async () => null, activeOf: () => 'default', exists: (agent, id) => exists && agent === 'claude' && id === 'work' })
+
+    it.each([
+      ['claude', 'develop'], ['claude', 'readOnly'], ['codex', 'develop'], ['codex', 'readOnly']
+    ] as const)('exports the current %s %s profile and its permission constraints', (agent, capability) => {
+      const profile = profileFor(agent, capability)
+      const source = sourceFor(profile)
+      const saved = vi.fn(() => profile)
+      service.setProfiles(saved)
+      expect(service.configuration(source.id)).toEqual({
+        agent, projectPaths: [root], modelProvider: null, profileId: profile.id,
+        permissionMode: capability === 'readOnly' ? agentDescriptor(agent).readOnlyMode : 'acceptEdits', model: 'selected-model', effort: 'high'
+      })
+      expect(saved).toHaveBeenCalledWith(profile.id)
+    })
+
+    it('uses the snapshot when no saved-profile resolver is installed', () => {
+      const profile = profileFor('claude', 'develop')
+      expect(service.configuration(sourceFor(profile).id).profileId).toBe(profile.id)
+    })
+
+    it('creates the reused read-only identity with its account and workspace restriction', async () => {
+      const profile = profileFor('claude', 'readOnly')
+      accounts()
+      service.setProfiles(() => profile)
+      const configuration = service.configuration(sourceFor(profile).id)
+      const created = await service.create(configuration.agent, configuration.projectPaths, true, {
+        profile, permissionMode: configuration.permissionMode ?? undefined, model: configuration.model ?? undefined,
+        effort: configuration.effort ?? undefined, account: configuration.account ?? undefined, deferStart: true, deferWorkspace: true
+      })
+      expect(store.get(created.id)).toMatchObject({ profile, workspaceReadOnly: true })
+      expect(service.get(created.id).chatOptions).toMatchObject({ account: 'work', permissionMode: agentDescriptor('claude').readOnlyMode, model: 'selected-model', effort: 'high' })
+      expect(daemon.spawns).toEqual([])
+    })
+
+    it.each([
+      { model: undefined, effort: undefined, expectedModel: 'saved-model', expectedEffort: 'high' },
+      { model: 'saved-model', effort: undefined, expectedModel: 'saved-model', expectedEffort: 'high' },
+      { model: 'other-model', effort: undefined, expectedModel: 'other-model', expectedEffort: null },
+      { model: 'other-model', effort: 'low', expectedModel: 'other-model', expectedEffort: 'low' }
+    ])('creates the reused profile through RPC without mixing model $model and effort $effort defaults', async ({ model, effort, expectedModel, expectedEffort }) => {
+      accounts()
+      const profiles = new AgentProfileService(new AgentProfileStore(path.join(root, 'antumi.db')), service, { profile() {}, call() {} })
+      try {
+        const profile = profiles.save({ name: 'Reviewer', agent: 'claude', capability: 'readOnly', model: 'saved-model', effort: 'high' })
+        await withLimits(async (limits) => {
+          const created = await chatRpc(limits, profiles)['conversations.create']({
+            agent: 'claude', projectPaths: [root], profileId: profile.id, account: 'work', permissionMode: 'bypass', model, effort, deferStart: true, deferWorkspace: true
+          }, connection)
+          expect(store.get(created.id)).toMatchObject({ profile, workspaceReadOnly: true })
+          expect(created.chatOptions).toMatchObject({ account: 'work', permissionMode: agentDescriptor('claude').readOnlyMode, model: expectedModel, effort: expectedEffort })
+        })
+      } finally { await profiles.close() }
+    })
+
+    it.each(['archived', 'deleted', 'channels', 'agent-changed'] as const)('drops a %s profile while retaining base settings', (change) => {
+      const profile = profileFor('claude', 'readOnly')
+      const source = sourceFor(profile)
+      const provider = randomUUID()
+      store.setModelProvider(source.id, provider)
+      service.setProfiles(() => change === 'deleted' ? null : {
+        ...profile, ...(change === 'archived' ? { archivedAt: 2 } : {}),
+        ...(change === 'channels' ? { audience: 'channels' as const } : {}),
+        ...(change === 'agent-changed' ? { agent: 'codex' as const } : {})
+      })
+      expect(service.configuration(source.id)).toEqual({
+        agent: 'claude', projectPaths: [root], modelProvider: provider, permissionMode: 'acceptEdits', model: 'selected-model', effort: 'high'
+      })
+    })
+
+    it('drops a legacy read-only profile on an agent without read-only support', () => {
+      const profile = AgentProfile.parse({ ...profileFor('claude', 'readOnly'), agent: 'gemini' })
+      service.setProfiles(() => profile)
+      expect(service.configuration(sourceFor(profile).id)).not.toHaveProperty('profileId')
+    })
+
+    it('enforces a live read-only profile even if the stage reports another mode', async () => {
+      const source = await service.create('claude', [], true, { permissionMode: 'acceptEdits' })
+      await settle()
+      await service.setOption(source.id, 'permissionMode', 'acceptEdits')
+      await settle()
+      expect(service.configuration(source.id).permissionMode).toBe('acceptEdits')
+      const profile = profileFor('claude', 'develop')
+      store.setProfile(source.id, profile)
+      service.setProfiles(() => ({ ...profile, capability: 'readOnly' }))
+      expect(service.configuration(source.id)).toMatchObject({ profileId: profile.id, permissionMode: agentDescriptor('claude').readOnlyMode })
+    })
+
+    it('keeps only a selected account that still exists for the conversation agent', () => {
+      const source = sourceFor()
+      accounts()
+      expect(service.configuration(source.id).account).toBe('work')
+      accounts(false)
+      expect(service.configuration(source.id)).not.toHaveProperty('account')
+      service.setAccounts({ launch: async () => null, activeOf: () => 'default', exists: (agent, id) => agent === 'codex' && id === 'work' })
+      expect(service.configuration(source.id)).not.toHaveProperty('account')
+    })
+
+    it('omits selected accounts on providers, including a provider added to the saved profile', () => {
+      accounts()
+      const profile = profileFor('claude', 'develop')
+      const source = sourceFor(profile)
+      const provider = randomUUID()
+      store.setModelProvider(source.id, provider)
+      service.setProfiles(() => null)
+      expect(service.configuration(source.id)).toMatchObject({ modelProvider: provider })
+      expect(service.configuration(source.id)).not.toHaveProperty('account')
+      store.setModelProvider(source.id, null)
+      service.setProfiles(() => ({ ...profile, modelProvider: provider }))
+      expect(service.configuration(source.id)).toMatchObject({ profileId: profile.id, modelProvider: provider })
+      expect(service.configuration(source.id)).not.toHaveProperty('account')
+      store.setModelProvider(source.id, provider)
+      service.setProfiles(() => profile)
+      expect(service.configuration(source.id)).toMatchObject({ modelProvider: null, account: 'work' })
+    })
   })
 
   it('lets the browser leave for a site once no agent is left to ask through', async () => {
@@ -2742,6 +2873,35 @@ describe('ConversationService', () => {
       service.setModelProviders(providers)
     })
     const lastSpawn = () => daemon.spawns.at(-1)!
+
+    it.each(['model-b', null])('reuses a changed profile provider with model %s and starts without stale options', async (model) => {
+      const providerA = await providers.save(gateway({
+        name: 'Provider A', models: [{ id: 'model-a', label: null, contextWindow: null, maxOutput: null, efforts: ['high'] }],
+        defaultModel: 'model-a', smallModel: 'model-a'
+      }))
+      const providerB = await providers.save(gateway({
+        name: 'Provider B', models: [{ id: 'model-b', label: null, contextWindow: null, maxOutput: null, efforts: [] }],
+        defaultModel: 'model-b', smallModel: 'model-b'
+      }))
+      const profiles = new AgentProfileService(new AgentProfileStore(path.join(root, 'antumi.db')), service, { profile() {}, call() {} })
+      service.setProfiles((id) => profiles.saved(id))
+      try {
+        const profile = profiles.save({ name: 'Reviewer', agent: 'claude', capability: 'develop', modelProvider: providerA.id, model: 'model-a', effort: 'high' })
+        const source = await service.create('claude', [root], true, { profile, modelProvider: providerA.id, model: 'model-a', effort: 'high' })
+        await service.stop(source.id)
+        expect(service.configuration(source.id)).toMatchObject({ modelProvider: providerA.id, model: 'model-a', effort: 'high' })
+        const live = profiles.save({ ...profile, modelProvider: providerB.id, model, effort: null }, profile.id)
+        const configuration = service.configuration(source.id)
+        expect(configuration).toMatchObject({ modelProvider: providerB.id, model, effort: null, profileId: profile.id })
+        const created = await service.create(configuration.agent, configuration.projectPaths, true, {
+          profile: live, modelProvider: configuration.modelProvider ?? undefined, model: configuration.model ?? undefined,
+          effort: configuration.effort ?? undefined, permissionMode: configuration.permissionMode ?? undefined, deferStart: false
+        })
+        expect(created).toMatchObject({ modelProvider: providerB.id, profile: live, sessionId: expect.any(String) })
+        expect(lastSpawn().args).toEqual(expect.arrayContaining(['--model', 'model-b']))
+        expect(lastSpawn().args).not.toContain('model-a')
+      } finally { await profiles.close() }
+    })
 
     it('switches an idle native chat to a provider and back, handing history across routes', async () => {
       const saved = await providers.save(gateway())

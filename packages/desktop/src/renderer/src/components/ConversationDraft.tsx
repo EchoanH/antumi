@@ -3,8 +3,8 @@ import { mergeComposerImages } from '../browser-context'
 import { useShortcutLabel } from '../keyboard-shortcuts'
 import { getLocale, t, tr } from '../i18n'
 import { useEffect, useMemo, useState } from 'react'
-import { agentDescriptor, ChatPermissionMode, type AgentKind, type ChatCatalog } from '@antumi/protocol'
-import { closeConversationDraft, perform, selectConversation, switchDraftMode, useChatImagesSupported, useChatOptionsSupported, useConversationWorktreesSupported, useCore, useDiscussionModelProvidersSupported, useDiscussionsSupported, useFileMentionsSupported, usePastedTextSupported, useSourceInvestigateSupported, useStartBranchSupported } from '../core-store'
+import { agentDescriptor, ChatPermissionMode, type AgentKind, type AgentProfile, type ChatCatalog, type ConversationConfiguration } from '@antumi/protocol'
+import { closeConversationDraft, perform, reusableAgentAccount, reusableAgentProfile, selectConversation, switchDraftMode, type DraftCarry, useChatImagesSupported, useChatOptionsSupported, useConversationWorktreesSupported, useCore, useDiscussionModelProvidersSupported, useDiscussionsSupported, useFileMentionsSupported, usePastedTextSupported, useSourceInvestigateSupported, useStartBranchSupported } from '../core-store'
 import { keepHeldPastes, lostPastes, useComposerFiles } from '../composer-files'
 import { OtherProjectsHint } from './OtherProjectsHint'
 import { ConversationTip } from './ConversationTip'
@@ -38,6 +38,25 @@ import { ModelsUnavailableNote } from './ModelsUnavailableNote'
 import { DraftModeSwitch } from './DraftModeSwitch'
 import { AgentAvatar } from './AgentAvatar'
 
+type DraftPicks = Record<string, { model?: string; effort?: string }>
+
+export function initialDraftPicks(initial: ConversationConfiguration | undefined, profile: AgentProfile | null, carry: DraftCarry | null, providerId: string | null): DraftPicks {
+  return initial ? {
+    [`${initial.agent}|${providerId ?? ''}`]: profile && (profile.modelProvider ?? null) !== (initial.modelProvider ?? null)
+      ? { model: profile.model ?? undefined, effort: profile.effort ?? undefined }
+      : { model: initial.model ?? profile?.model ?? undefined, effort: initial.effort ?? (initial.model == null ? profile?.effort ?? undefined : undefined) }
+  } : profile ? { [`${profile.agent}|${providerId ?? ''}`]: { model: profile.model ?? undefined, effort: profile.effort ?? undefined } } : carry?.agent && carry.model ? { [`${carry.agent}|${providerId ?? ''}`]: { model: carry.model } } : {}
+}
+
+export function resolveDraftModel(picks: DraftPicks, agent: AgentKind | null, providerId: string | null, profile: AgentProfile | null, remembered: DraftChoice | undefined, catalog: ChatCatalog | null | undefined) {
+  const pickKey = agent ? `${agent}|${providerId ?? ''}` : null
+  const profilePick = profile ? { model: profile.model ?? undefined, effort: profile.effort ?? undefined } : undefined
+  const pick = (pickKey ? picks[pickKey] : undefined) ?? profilePick ?? rememberedPick(remembered, catalog?.models)
+  const selectedModel = pick.model && (!catalog || catalog.models.some((each) => each.id === pick.model)) ? pick.model : null
+  const modelId = selectedModel ?? catalog?.models.find((each) => each.isDefault)?.id ?? null
+  return { pick, selectedModel, modelId }
+}
+
 // A new conversation while chats are the default: the agent and projects are picked on the page,
 // and the first message creates the conversation and starts the agent, so none is left empty.
 // Opened on an inbox issue, it looks into that issue: the agent reads it first, in a mode that only
@@ -52,13 +71,15 @@ export function ConversationDraft() {
   const from = useCore((s) => s.conversationDraftFrom)
   const draftProfileId = useCore((state) => state.draftProfileId)
   const profiles = useCore((state) => state.agentProfiles)
-  const profile = draftProfileId ? profiles[draftProfileId] : null
+  const accounts = useCore((state) => state.accounts)
   const initial = from?.configuration
+  const draftProfile = reusableAgentProfile(profiles, draftProfileId, initial?.agent)
   const composerId = from?.key ?? null
   // Back from a group chat draft: its topic, projects and first member come along.
   const [carry] = useState(() => useCore.getState().conversationDraftCarry)
   // Unset when nothing settles it, for each start to pick.
-  const [agent, setAgent] = useState<AgentKind | null>(() => (draftProfileId ? profiles[draftProfileId]?.agent : null) ?? initial?.agent ?? carry?.agent ?? defaultAgent(useCore.getState().tasks, useCore.getState().conversations))
+  const [agent, setAgent] = useState<AgentKind | null>(() => draftProfile?.agent ?? initial?.agent ?? carry?.agent ?? defaultAgent(useCore.getState().tasks, useCore.getState().conversations))
+  const profile = draftProfile?.agent === agent ? draftProfile : null
   // Asked for again while the page is open (another project's ＋), it takes the new ones.
   const requested = useCore((s) => s.conversationDraftProjects)
   const [projectPaths, setProjectPaths] = useState<string[]>(() => [...(carry?.projects ?? requested?.paths ?? [])])
@@ -80,16 +101,20 @@ export function ConversationDraft() {
     const mode = ChatPermissionMode.safeParse(initial?.permissionMode)
     return initial && mode.success ? { [initial.agent]: mode.data } : {}
   })
-  // A model or effort left unpicked is the agent's own default, which the start does not pass.
-  const [picks, setPicks] = useState<Partial<Record<AgentKind, { model?: string; effort?: string }>>>(() => initial ? {
-    [initial.agent]: { model: initial.model ?? undefined, effort: initial.effort ?? undefined }
-  } : profile ? { [profile.agent]: { model: profile.model ?? undefined, effort: profile.effort ?? undefined } } : carry?.agent && carry.model ? { [carry.agent]: { model: carry.model } } : {})
   // The model provider picked, for whichever agent it serves; null is the agent's own account.
-  const [providerId, setProviderId] = useState<string | null>(() => profile ? profile.modelProvider ?? null : initial ? initial.modelProvider ?? null : carry?.modelProvider ?? (agent ? usePreferences.getState().defaultProviders[agent] : null) ?? null)
+  const [pickedProviderId, setProviderId] = useState<string | null>(() => profile ? profile.modelProvider ?? null : initial ? initial.modelProvider ?? null : carry?.modelProvider ?? (agent ? usePreferences.getState().defaultProviders[agent] : null) ?? null)
+  const providerId = profile ? profile.modelProvider ?? null : pickedProviderId
+  const pickKey = agent ? `${agent}|${providerId ?? ''}` : null
+  // A model or effort left unpicked is the agent's own default, which the start does not pass.
+  const [picks, setPicks] = useState<DraftPicks>(() => initialDraftPicks(initial, profile, carry, providerId))
   const providers = useCore((s) => s.modelProviders)
   const providerOf = (kind: AgentKind | null) => providerFor(providers, providerId, kind)
   // The account picked for each agent, kept for the conversation; unpicked follows the active one.
-  const [accountPicks, setAccountPicks] = useState<Partial<Record<AgentKind, string>>>({})
+  const [accountPicks, setAccountPicks] = useState<Partial<Record<AgentKind, string>>>(() => {
+    const initialAccount = initial ? reusableAgentAccount(useCore.getState().accounts, initial.agent, initial.account, providerId) : null
+    return initial && initialAccount ? { [initial.agent]: initialAccount } : {}
+  })
+  const pickedAccount = agent ? reusableAgentAccount(accounts, agent, accountPicks[agent], providerId) : null
   // Each agent's models (a provider's where it runs on one), asked for once it is picked; absent
   // while asking, null when core cannot say.
   const [catalogs, setCatalogs] = useState<Record<string, ChatCatalog | null>>({})
@@ -125,7 +150,7 @@ export function ConversationDraft() {
   const discoveredCommands = useAgentCommands(agent ? {
     agent, projectPaths, ...(profile ? { profileId: profile.id } : {}),
     ...(providerId ? { modelProvider: providerId } : {}),
-    ...(!providerId && accountPicks[agent] ? { account: accountPicks[agent] } : {})
+    ...(pickedAccount ? { account: pickedAccount } : {})
   } : null, commandQuery(text) !== null)
   const commandEntries = useMemo(() => [...antumiEntries(chatCommands, projectPaths), ...agentEntries(discoveredCommands.commands ?? [])], [chatCommands, projectPaths, discoveredCommands.commands, getLocale()])
 
@@ -144,8 +169,7 @@ export function ConversationDraft() {
   // A page starts where the agent was last started from it; a provider's models are its own.
   const draftChoices = usePreferences((s) => s.draftChoices)
   const remembered = agent && !providerId && !profile ? draftChoices[agent] : undefined
-  const pick = (agent ? picks[agent] : undefined) ?? rememberedPick(remembered, catalog?.models)
-  const modelId = pick.model ?? catalog?.models.find((each) => each.isDefault)?.id ?? null
+  const { pick, selectedModel, modelId } = resolveDraftModel(picks, agent, providerId, profile, remembered, catalog)
   const model = catalog?.models.find((each) => each.id === modelId)
   const efforts = model?.efforts ?? []
   // A mode the model or settings no longer allow falls back to that agent's available default.
@@ -173,15 +197,15 @@ export function ConversationDraft() {
   // The model a start would run, as quota windows name models; unknown until its catalog is in.
   const modelFor = (kind: AgentKind) => {
     const models = catalogs[catalogKey(kind, providerOf(kind))]?.models ?? []
-    const id = (kind === agent ? pick.model : picks[kind]?.model) ?? models.find((each) => each.isDefault)?.id
+    const id = (kind === agent ? selectedModel : picks[`${kind}|${providerId ?? ''}`]?.model) ?? models.find((each) => each.isDefault)?.id
     return modelText(models.find((each) => each.id === id))
   }
   const remember = (choice: DraftChoice) => {
     if (agent && !providerId && !profile) setPreference('draftChoices', { ...draftChoices, [agent]: { ...draftChoices[agent], ...choice } })
   }
   const choose = (next: { model?: string; effort?: string }) => {
-    if (!agent) return
-    setPicks({ ...picks, [agent]: next })
+    if (!pickKey) return
+    setPicks({ ...picks, [pickKey]: next })
     remember({ model: next.model ?? modelId ?? undefined, effort: next.effort })
   }
   const discussionsSupported = useDiscussionsSupported()
@@ -189,14 +213,14 @@ export function ConversationDraft() {
   const toGroup = () => ({
     text, projects: projectPaths, agent,
     ...(providerId && discussionProvidersSupported ? { modelProvider: providerId } : {}),
-    model: provider && !discussionProvidersSupported ? null : pick.model ?? null
+    model: provider && !discussionProvidersSupported ? null : selectedModel
   })
   const groupBlocked = issue ? t('DraftModeSwitch.issueBlocks') : profile ? t('DraftModeSwitch.profileBlocks') : null
 
   const chosen = {
-    ...(optionsSupported ? { permissionMode: mode ?? undefined, ...(pick.model ? { model: pick.model } : {}), ...(effort ? { effort } : {}) } : {}),
+    ...(optionsSupported ? { permissionMode: mode ?? undefined, ...(selectedModel ? { model: selectedModel } : {}), ...(effort ? { effort } : {}) } : {}),
     ...(providerId ? { modelProvider: providerId } : {}),
-    ...(!providerId && agent && accountPicks[agent] ? { account: accountPicks[agent] } : {}),
+    ...(pickedAccount ? { account: pickedAccount } : {}),
     ...(profile ? { profileId: profile.id } : {})
   }
   // A start on a provider spends its plan, not the agent's own quota.
@@ -378,7 +402,7 @@ export function ConversationDraft() {
                   }} />
                 )}
                 {agent && !providerId && (
-                  <AccountPicker agent={agent} value={accountPicks[agent] ?? null} disabled={busy} onChange={(next) => {
+                  <AccountPicker agent={agent} value={pickedAccount} disabled={busy} onChange={(next) => {
                     const { [agent]: _previous, ...rest } = accountPicks
                     setAccountPicks(next ? { ...rest, [agent]: next } : rest)
                   }} />
