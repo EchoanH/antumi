@@ -249,6 +249,28 @@ describe('a chat invoking a team', () => {
     const another = await chats.create('claude', [repo], false, { profile: allowed, permissionMode: 'ask' })
     expect(calls.targets(another.id).map((entry) => entry.squad.id)).toEqual([squad.id])
   })
+  it('keeps the profile team allow-list through first- and second-level forks', async () => {
+    const unlisted = squads.create({ name: 'Unlisted', leaderId: squad.leaderId, members: squad.members })
+    expect(calls.targets(parentId).map((entry) => entry.squad.id)).toEqual(expect.arrayContaining([squad.id, unlisted.id]))
+    const profile = profiles.save({ name: 'Coordinator', agent: 'claude', capability: 'develop', callableSquads: [squad.id] })
+    conversationStore.setProfile(parentId, profile)
+    let sourceId = parentId
+    for (const text of ['first fork', 'second fork']) {
+      await chats.send(sourceId, text)
+      const sessionId = chats.get(sourceId).sessionId!
+      daemon.emit(sessionId, { type: 'assistant', uuid: `reply-${text}`, message: { id: `message-${text}`, content: [{ type: 'text', text }] }, parent_tool_use_id: null })
+      daemon.emit(sessionId, { type: 'result', subtype: 'success', is_error: false, result: text, terminal_reason: 'completed', duration_ms: 5 })
+      await waitFor(() => chats.turnOver(sourceId))
+      const reply = chats.chatPage(sourceId).items.find((item) => item.kind === 'assistant' && item.text === text)!
+      const fork = await chats.fork(sourceId, reply.stageId, reply.id)
+      expect(fork.profile?.callableSquads).toEqual([squad.id])
+      const targets = calls.targets(fork.id)
+      expect(targets.map((entry) => entry.squad.id)).toEqual([squad.id])
+      expect(targets[0]?.reason).toBeNull()
+      await expect(calls.dispatch(fork.id, unlisted.id, 'Not allowed', text)).rejects.toMatchObject({ reason: 'squad-call-forbidden' })
+      sourceId = fork.id
+    }
+  })
   it.each(['auto', 'plan', 'bypass'] as const)('previews the same teams and restrictions for a %s draft', async (permissionMode) => {
     const parent = await chats.create('claude', [repo], true, { permissionMode })
     const before = chats.listAll().length

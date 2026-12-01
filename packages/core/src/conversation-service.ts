@@ -1354,12 +1354,19 @@ export class ConversationService {
     if (source.squadRunId || source.parentConversationId) throw new Rejection('squad-managed')
     const { stages, index, cutStage, kept, before, fork, agent } = this.cutPoint(source, stageId, itemId)
     if (!this.capacityAvailable(agent)) throw new Rejection('agent-capacity')
+    const readOnly = Boolean(source.workspaceReadOnly || source.profile?.capability === 'readOnly')
+    if (readOnly && !agentSupportsReadOnly(agent)) {
+      throw new Rejection('agent-read-only-unsupported', `${agentDescriptor(agent).label} 不支持只读模式，请选择支持只读的外部智能体`)
+    }
     // A fork of a Claude session must run in the folder the session ran in: the same projects, or
     // the source's own managed workspace, shared from now on (remove() leaves a workspace in place).
     const id = randomUUID()
-    const created = this.store.create(agent, source.workspacePath, source.projectPaths, id, this.store.projectStarts(sourceId))
+    this.store.create(agent, source.workspacePath, source.projectPaths, id, this.store.projectStarts(sourceId))
     this.store.setForkedFrom(id, sourceId)
     this.store.setModelProvider(id, source.modelProvider ?? null)
+    if (source.profile) this.store.setProfile(id, source.profile)
+    if (readOnly) this.store.setWorkspaceReadOnly(id, true)
+    if (source.referencePaths?.length) this.store.setReferencePaths(id, source.referencePaths)
     this.store.setChatOptions(id, this.store.chatOptions(sourceId))
     this.store.update(id, { title: `${source.title} · 分支`, titleLocked: true })
     // The chat so far: every earlier stage whole, the cut stage up to the point, each as a stage
@@ -1385,7 +1392,7 @@ export class ConversationService {
       this.store.endStage(copyId, null)
     }
     this.emit({ type: 'forked', id, sourceId })
-    this.changed(created)
+    this.changed(this.get(id))
     await this.start(id, agent, '', false, { fork })
     return this.withChat(this.store.get(id)!)
   }

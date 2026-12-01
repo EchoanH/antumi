@@ -29,10 +29,11 @@ import { ScheduleService } from './schedule-service'
 import { UsageLimitResumes } from './usage-limit-resume'
 import { CredentialStore } from './credential-store'
 import { ModelProviderStore } from './model-providers'
-import type { ModelProviderInput } from '@antumi/protocol'
+import type { Conversation, ModelProviderInput } from '@antumi/protocol'
 import { AgentProfile, ALLOW_SITE_ALWAYS } from '@antumi/protocol'
 import * as chatCatalog from './chat-catalog'
 import { codex } from './agents/codex/codex-adapter'
+import { claude } from './agents/claude/claude-adapter'
 import { launchDir } from './stage-launch'
 
 // The store an image a message names is looked up in; made on the way in.
@@ -2959,12 +2960,19 @@ describe('ConversationService', () => {
     }
 
     it("forks through an agent's reply: the chat to there, the session from there, the same folder", async () => {
+      const events: ConversationEvent[] = []
+      service = serve((event) => events.push(event))
       const source = await twoTurns()
       const stage = stageOf(source.id)
       const reply = service.chatPage(source.id).items.find((item) => item.kind === 'assistant' && item.text === 'echo: first')!
       const fork = await service.fork(source.id, stage.id, reply.id)
       expect(fork).toMatchObject({ agent: 'claude', forkedFromId: source.id, title: `${service.get(source.id).title} · 分支`, titleLocked: true, workspacePath: source.workspacePath })
       expect(fork.projectPaths).toEqual(source.projectPaths)
+      expect(fork).toMatchObject({ profile: null, workspaceReadOnly: false, parentConversationId: null, agentCallId: null })
+      expect(fork.referencePaths).toBeUndefined()
+      expect(events.find((event) => event.type === 'changed' && event.conversation.id === fork.id)).toMatchObject({
+        conversation: { forkedFromId: source.id, title: fork.title, titleLocked: true, modelProvider: null, profile: null, workspaceReadOnly: false, sessionId: null }
+      })
       const spawn = daemon.spawns.at(-1)!
       expect(spawn.cwd).toBe(source.workspacePath)
       expect(spawn.args).toEqual(expect.arrayContaining(['--resume', stage.providerSessionId, '--resume-session-at', 'uuid-first', '--fork-session']))
@@ -2978,6 +2986,115 @@ describe('ConversationService', () => {
       // The source goes on untouched.
       expect(userTexts(source.id)).toEqual(['first', 'second'])
       expect(service.get(source.id).sessionId).not.toBeNull()
+    })
+
+    it.each([
+      { capability: 'develop', readOnly: false },
+      { capability: 'develop', readOnly: true },
+      { capability: 'readOnly', readOnly: false }
+    ] as const)('keeps the profile and launch configuration through two forks ($capability, readOnly=$readOnly)', async ({ capability, readOnly }) => {
+      const changes: { conversation: Conversation; persisted: Conversation | null; spawns: number }[] = []
+      service = serve((event) => {
+        if (event.type === 'changed') changes.push({ conversation: event.conversation, persisted: store.get(event.conversation.id), spawns: daemon.spawns.length })
+      })
+      const credentials = new CredentialStore(path.join(root, 'credentials.json'))
+      await credentials.load()
+      const providers = new ModelProviderStore(path.join(root, 'model-providers.json'), credentials)
+      await providers.load()
+      const provider = await providers.save({
+        id: null, name: 'Gateway', preset: 'custom', agents: ['claude'], apiKey: 'test-key',
+        anthropic: { baseUrl: 'http://127.0.0.1:4000', auth: 'auth_token', env: {} }, openai: null,
+        models: [{ id: 'gw-big', label: null, contextWindow: null, maxOutput: null, efforts: [] }], defaultModel: 'gw-big', smallModel: 'gw-big'
+      })
+      service.setModelProviders(providers)
+      const profile = AgentProfile.parse({
+        id: randomUUID(), name: 'Reviewer', description: 'A restricted role', instructions: 'Find defects with evidence.', agent: 'claude',
+        capability, delegationMode: 'acceptEdits', model: 'gw-big', modelProvider: provider.id,
+        skills: [{ repo: 'tools', skill: 'review' }], mcpServers: ['docs'], callableProfiles: [randomUUID()], callableSquads: [randomUUID()],
+        archivedAt: null, createdAt: 1, updatedAt: 1
+      })
+      const references = [path.join(root, 'reference')]
+      mkdirSync(references[0]!)
+      const skills = { dir: path.join(root, 'skills') }
+      const userMcp = [{ name: 'docs', type: 'stdio' as const, command: 'node', args: ['docs.mjs'] }]
+      const skillsFor = vi.fn(async () => skills)
+      const mcpFor = vi.fn(() => userMcp)
+      service.setSkillsProvider(skillsFor)
+      service.setUserMcpProvider(mcpFor)
+      const command = vi.spyOn(claude, 'command')
+      let source = await service.create('claude', [], true, { profile, readOnly, referencePaths: references, modelProvider: provider.id, model: 'gw-big' })
+      // Legacy rows may carry the read-only capability without the workspace flag.
+      if (capability === 'readOnly') store.setWorkspaceReadOnly(source.id, false)
+      const inheritedReadOnly = readOnly || capability === 'readOnly'
+      for (const text of ['first fork', 'second fork']) {
+        await service.send(source.id, text)
+        await settle()
+        const reply = service.chatPage(source.id).items.find((item) => item.kind === 'assistant' && item.text === `echo: ${text}`)!
+        const spawns = daemon.spawns.length
+        const expected = {
+          profile, workspaceReadOnly: inheritedReadOnly, referencePaths: references, forkedFromId: source.id,
+          title: `${service.get(source.id).title} · 分支`, titleLocked: true, modelProvider: provider.id,
+          parentConversationId: null, agentCallId: null
+        }
+        const fork = await service.fork(source.id, reply.stageId, reply.id)
+        expect(store.get(fork.id)).toMatchObject(expected)
+        expect(fork).toMatchObject(expected)
+        const first = changes.find((change) => change.conversation.id === fork.id)!
+        expect(first.conversation).toMatchObject({ ...expected, sessionId: null, starting: false, chatOptions: { model: 'gw-big' } })
+        expect(first.conversation).toMatchObject(first.persisted!)
+        expect(first.spawns).toBe(spawns)
+        expect(store.chatOptions(fork.id)).toEqual(store.chatOptions(source.id))
+        expect(command).toHaveBeenLastCalledWith(expect.objectContaining({
+          instructions: expect.stringContaining(profile.instructions), nativeMemory: 'off', skills, userMcp,
+          references, allowBypass: !inheritedReadOnly,
+          readOnly: inheritedReadOnly ? { dirs: [source.workspacePath] } : undefined
+        }))
+        expect(skillsFor).toHaveBeenLastCalledWith('claude', profile.skills)
+        expect(mcpFor).toHaveBeenLastCalledWith('claude', inheritedReadOnly, profile.mcpServers)
+        const args = daemon.spawns.at(-1)!.args
+        expect(args.join(' ')).toContain(profile.name)
+        expect(args.join(' ')).toContain(profile.instructions)
+        expect(args).toContain('--settings')
+        expect(args.includes('--allow-dangerously-skip-permissions')).toBe(!inheritedReadOnly)
+        if (inheritedReadOnly) {
+          expect(args[args.indexOf('--disallowedTools') + 1]).toBe(claudeEditDenials([source.workspacePath, ...references]).join(','))
+          await expect(service.setOption(fork.id, 'permissionMode', 'bypass')).rejects.toMatchObject({ reason: 'profile-managed' })
+          await expect(service.setOption(fork.id, 'model', 'sonnet')).rejects.toMatchObject({ reason: 'profile-managed' })
+        }
+        await expect(service.handoff(fork.id, 'codex', '', false)).rejects.toMatchObject({ reason: 'profile-managed' })
+        source = fork
+      }
+    })
+
+    it('broadcasts the persisted fork metadata even when its start fails', async () => {
+      const events: ConversationEvent[] = []
+      service = serve((event) => events.push(event))
+      const profile = AgentProfile.parse({ id: randomUUID(), name: 'Reader', agent: 'claude', capability: 'readOnly', createdAt: 1, updatedAt: 1, archivedAt: null })
+      const source = await service.create('claude', [], false, { profile, referencePaths: [root] })
+      await service.send(source.id, 'first')
+      await settle()
+      const reply = service.chatPage(source.id).items.find((item) => item.kind === 'assistant')!
+      vi.spyOn(daemon, 'request').mockRejectedValueOnce(new Error('spawn failed'))
+      await expect(service.fork(source.id, reply.stageId, reply.id)).rejects.toThrow('spawn failed')
+      const fork = store.list().find((conversation) => conversation.forkedFromId === source.id)!
+      const expected = { profile, workspaceReadOnly: true, referencePaths: [root], title: `${service.get(source.id).title} · 分支`, titleLocked: true, forkedFromId: source.id, modelProvider: null }
+      expect(fork).toMatchObject(expected)
+      expect(events.find((event) => event.type === 'changed' && event.conversation.id === fork.id)).toMatchObject({ conversation: expected })
+    })
+
+    it.each(['workspace', 'profile'] as const)('rejects an unsupported read-only fork from its %s before persisting or spawning', async (constraint) => {
+      const ordinary = await twoTurns()
+      const user = service.chatPage(ordinary.id).items.find((item) => item.kind === 'user')!
+      const source = store.create('gemini', root, [root])
+      const stage = store.startStage(source.id, 'gemini', null, 0)
+      ChatLog.of(path.join(root, 'sessions'), source.id, stage.id).append([{ dir: 'item', at: user.at, item: { ...user, stageId: stage.id } }])
+      if (constraint === 'workspace') store.setWorkspaceReadOnly(source.id, true)
+      else store.setProfile(source.id, AgentProfile.parse({ id: randomUUID(), name: 'Legacy reader', agent: 'gemini', capability: 'readOnly', archivedAt: null, createdAt: 1, updatedAt: 1 }))
+      const rows = store.list()
+      const spawns = daemon.spawns.length
+      await expect(service.fork(source.id, stage.id, user.id)).rejects.toMatchObject({ reason: 'agent-read-only-unsupported' })
+      expect(store.list()).toEqual(rows)
+      expect(daemon.spawns).toHaveLength(spawns)
     })
 
     it('forks before a user message, leaving that message for the user to send', async () => {

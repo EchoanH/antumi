@@ -198,6 +198,27 @@ describe('reusable agent roles and delegated work', () => {
     expect(profiles.available(parentId)).toEqual([])
     await expect(profiles.dispatch(parentId, reviewer.id, 'Not allowed')).rejects.toMatchObject({ reason: 'agent-call-forbidden' })
   })
+  it('keeps profile delegation allowlists through first- and second-level forks', async () => {
+    ready = [{ agent: 'claude', modelProvider: null }]
+    const unlisted = profiles.save({ name: 'Unlisted', agent: 'claude', capability: 'develop' })
+    const caller = profiles.save({ name: 'Coordinator', agent: 'claude', capability: 'develop', callableProfiles: [reviewer.id] })
+    conversations.setProfile(parentId, caller)
+    let sourceId = parentId
+    for (const text of ['first fork', 'second fork']) {
+      await chats.send(sourceId, text)
+      complete(chats.get(sourceId).sessionId!, text)
+      await waitFor(() => chats.turnOver(sourceId))
+      const reply = chats.chatPage(sourceId).items.find((item) => item.kind === 'assistant' && item.text === text)!
+      const fork = await chats.fork(sourceId, reply.stageId, reply.id)
+      expect(fork.profile).toEqual(caller)
+      expect(profiles.available(fork.id)).toEqual([reviewer])
+      expect(profiles.targets(fork.id).map((target) => target.profileId)).toEqual([reviewer.id])
+      await expect(profiles.dispatch(fork.id, unlisted.id, 'Not allowed')).rejects.toMatchObject({ reason: 'agent-call-forbidden' })
+      await expect(profiles.dispatch(fork.id, { agent: 'claude' }, 'Not allowed')).rejects.toMatchObject({ reason: 'agent-call-forbidden' })
+      sourceId = fork.id
+    }
+  })
+
   it('calls a ready agent without a profile, read-only unless asked, never from a profile caller', async () => {
     ready = [{ agent: 'claude', modelProvider: null }]
     expect(profiles.targets(parentId)).toEqual([
