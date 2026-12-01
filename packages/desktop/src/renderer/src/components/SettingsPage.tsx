@@ -24,6 +24,8 @@ import { WorktreeCleanSettings } from './WorktreeCleanSettings'
 import { PullRequestSettings } from './PullRequestSettings'
 import { agentLabel, agoText } from '../labels'
 import { appVersion, canNotify, canShowIsland, canShowRequestPopup } from '../desktop-bridge'
+import { updateCloseBehavior, useCloseBehavior, useCloseBehaviorSupported } from '../close-behavior'
+import type { CloseBehavior } from '../../../shared/close-behavior'
 import { formatBytes } from '../wire-entries'
 import {
   AgentIcon,
@@ -49,7 +51,7 @@ import {
   BoltIcon,
   RobotIcon,
   PulseIcon,
-  TerminalIcon, PhoneIcon, ArchiveIcon, LaptopIcon } from './icons'
+  TerminalIcon, PhoneIcon, ArchiveIcon, LaptopIcon, MonitorIcon } from './icons'
 import { ChatCommandSettings } from './ChatCommandSettings'
 import { KnowledgeBaseSettings } from './KnowledgeBaseSettings'
 import { SkillsSettingsSection } from './SkillsSettingsSection'
@@ -104,6 +106,24 @@ function NotificationSettings() {
         />
       )}
     </>
+  )
+}
+
+function WindowTraySettings() {
+  const behavior = useCloseBehavior()
+  const options: readonly { value: CloseBehavior; label: string }[] = [
+    { value: 'tray', label: t('WindowTray.optionTray') },
+    { value: 'quit', label: t('WindowTray.optionQuit') },
+    { value: 'ask', label: t('WindowTray.optionAsk') }
+  ]
+  return (
+    <SettingsRow
+      label={t('WindowTray.closeActionLabel')}
+      description={t('WindowTray.closeActionDescription')}
+      control={(labelId) => (
+        <Segmented labelId={labelId} value={behavior} options={options} onChange={(next) => void updateCloseBehavior(next)} />
+      )}
+    />
   )
 }
 
@@ -706,6 +726,21 @@ const SECTIONS: readonly Section[] = localized(() => ([
   }
 ]))
 
+// Windows and Linux only: macOS keeps the app in the dock and plain browsers have no tray.
+const WINDOW_TRAY_SECTION: Section = localized(() => ({
+  id: 'window-tray',
+  group: t('SettingsPage.interface'),
+  title: t('WindowTray.title'),
+  description: t('WindowTray.description'),
+  keywords: [
+    'tray', 'system tray', 'close', 'window', 'minimize', 'quit', 'exit', 'ask',
+    '托盘', '系统托盘', '关闭', '最小化', '退出', '窗口', '询问',
+    t('WindowTray.closeActionLabel'), t('WindowTray.optionTray'), t('WindowTray.optionQuit'), t('WindowTray.optionAsk')
+  ],
+  Icon: MonitorIcon,
+  Body: WindowTraySettings
+}))
+
 // Keep the permissions id for links from scheduled runs and the setup guide.
 const RUN_PERMISSIONS_SECTION: Section = localized(() => ({
   id: 'permissions',
@@ -941,17 +976,22 @@ export function SettingsPage() {
   const run = useRunSettingsShown()
   const permissions = usePermissionSettingsShown()
   const backendLocation = useBackendLocationShown()
+  const closeBehavior = useCloseBehaviorSupported()
   const sections = useMemo(() => {
     // 更新 leads the final utility pages; 调试 sits last, after every section a user visits by choice.
     const update = SECTIONS.filter((section) => section.id === 'about')
     const support = SECTIONS.filter((section) => section.id === 'support')
     const own = SECTIONS.filter((section) => section.id !== 'about' && section.id !== 'support' && (section.id !== 'notifications' || canNotify() || canShowRequestPopup()))
-      .flatMap((section) => (section.id === 'agents' ? [
-        section, ...(accounts ? [ACCOUNTS_SECTION] : []), ...(modelProviders ? [MODEL_PROVIDERS_SECTION] : []), ...(run || permissions ? [RUN_PERMISSIONS_SECTION] : []),
-        CONVERSATION_SECTION, ...(chatCommands ? [CHAT_COMMANDS_SECTION] : []), ...(sessionImport ? [SESSION_IMPORT_SECTION] : [])
-      ] : [section]))
+      .flatMap((section) => {
+        if (section.id === 'keyboard-shortcuts') return closeBehavior ? [section, WINDOW_TRAY_SECTION] : [section]
+        if (section.id === 'agents') return [
+          section, ...(accounts ? [ACCOUNTS_SECTION] : []), ...(modelProviders ? [MODEL_PROVIDERS_SECTION] : []), ...(run || permissions ? [RUN_PERMISSIONS_SECTION] : []),
+          CONVERSATION_SECTION, ...(chatCommands ? [CHAT_COMMANDS_SECTION] : []), ...(sessionImport ? [SESSION_IMPORT_SECTION] : [])
+        ]
+        return [section]
+      })
     return [...own, ...(plugins ? [PLUGINS_SECTION] : []), ...sourceSections(sources ?? []), ...(knowledge ? [KNOWLEDGE_SECTION] : []), ...(browser ? [BROWSER_SECTION] : []), ...(phones ? [MOBILE_SECTION] : []), ...(skills ? [SKILLS_SECTION] : []), ...(mcp ? [MCP_SECTION] : []), ...update, ...(storage ? [STORAGE_SECTION] : []), ...(backendLocation ? [BACKEND_LOCATION_SECTION] : []), ...support, ...(wireLog ? [DEBUG_SECTION] : [])]
-  }, [sources, browser, phones, storage, knowledge, skills, mcp, sessionImport, accounts, modelProviders, chatCommands, wireLog, plugins, run, permissions, backendLocation, locale])
+  }, [sources, browser, phones, storage, knowledge, skills, mcp, sessionImport, accounts, modelProviders, chatCommands, wireLog, plugins, run, permissions, backendLocation, closeBehavior, locale])
   const requestedId = useCore((state) => state.settingsSection)
   const activeId = requestedId === 'run' ? 'permissions' : requestedId ?? SECTIONS[0]?.id ?? ''
   const [query, setQuery] = useState('')

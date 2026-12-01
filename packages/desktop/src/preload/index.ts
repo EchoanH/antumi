@@ -15,6 +15,19 @@ contextBridge.exposeInMainWorld('antumi', {
   pluginPageRemove: (url: string): Promise<unknown> => ipcRenderer.invoke('antumi:plugin-page-remove', url),
   pickPlugin: (kind: 'directory' | 'zip'): Promise<unknown> => ipcRenderer.invoke('antumi:pick-plugin', kind),
   pickFolder: (defaultPath?: string, title?: string): Promise<unknown> => ipcRenderer.invoke('antumi:pick-folder', defaultPath, title),
+  getCloseBehavior: (): Promise<unknown> => ipcRenderer.invoke('antumi:close-behavior-get'),
+  setCloseBehavior: (behavior: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:close-behavior-set', behavior),
+  respondCloseConfirm: (response: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:close-confirm-response', response),
+  onCloseBehaviorChanged: (listener: (behavior: unknown) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, behavior: unknown) => listener(behavior)
+    ipcRenderer.on('antumi:close-behavior-changed', handler)
+    return () => ipcRenderer.removeListener('antumi:close-behavior-changed', handler)
+  },
+  onCloseConfirmRequest: (listener: () => void): (() => void) => {
+    const handler = () => listener()
+    ipcRenderer.on('antumi:close-confirm-request', handler)
+    return () => ipcRenderer.removeListener('antumi:close-confirm-request', handler)
+  },
   setLanguage: (locale: string): Promise<unknown> => ipcRenderer.invoke('antumi:set-language', locale),
   setTheme: (theme: string): Promise<unknown> => ipcRenderer.invoke('antumi:set-theme', theme),
   revealFile: (candidates: string[]): Promise<unknown> => ipcRenderer.invoke('antumi:reveal-file', candidates),

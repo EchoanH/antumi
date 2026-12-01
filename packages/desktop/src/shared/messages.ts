@@ -13811,4 +13811,17 @@ export const MESSAGES = {
   "Updates.gotIt": {"zh": "知道了", "en": "Got it"},
   "Updates.currentRelease": {"zh": "本次更新", "en": "What’s new"},
   "Updates.badge": {"zh": "{count} 项可用更新", "en": "{count} {count, plural, one {update} other {updates}} available"},
+  "CloseConfirm.title": {"zh": "关闭 Antumi", "en": "Close Antumi"},
+  "CloseConfirm.description": {"zh": "最小化到系统托盘会保持通知与内置浏览器运行，随时可从托盘图标重新打开；直接退出仅关闭桌面窗口，后台运行中的 Agent 不受影响。", "en": "Minimizing to the system tray keeps notifications and the built-in browser running so you can reopen Antumi from the tray icon. Quitting closes only the desktop window; Agents running in the background are not affected."},
+  "CloseConfirm.remember": {"zh": "记住我的选择", "en": "Remember my choice"},
+  "CloseConfirm.cancel": {"zh": "取消", "en": "Cancel"},
+  "CloseConfirm.quit": {"zh": "直接退出", "en": "Quit"},
+  "CloseConfirm.minimizeToTray": {"zh": "最小化到托盘", "en": "Minimize to tray"},
+  "WindowTray.title": {"zh": "窗口与托盘", "en": "Window & tray"},
+  "WindowTray.description": {"zh": "设置点击主窗口关闭按钮时的行为与系统托盘驻留方式。", "en": "Choose what happens when closing the main window and how Antumi stays in the system tray."},
+  "WindowTray.closeActionLabel": {"zh": "点击关闭按钮时", "en": "When closing the window"},
+  "WindowTray.closeActionDescription": {"zh": "最小化到系统托盘会保持通知和内置浏览器运行，可从托盘图标重新打开；直接退出仅关闭桌面窗口，后台运行的 Agent 不受影响。", "en": "Minimizing to the system tray keeps notifications and the built-in browser running and lets you reopen from the tray icon. Quitting closes only the desktop window; Agents running in the background are not affected."},
+  "WindowTray.optionTray": {"zh": "最小化到托盘", "en": "Minimize to tray"},
+  "WindowTray.optionQuit": {"zh": "直接退出", "en": "Quit"},
+  "WindowTray.optionAsk": {"zh": "关闭时询问", "en": "Ask every time"}
 } as const

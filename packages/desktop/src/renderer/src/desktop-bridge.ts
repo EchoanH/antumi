@@ -1,3 +1,4 @@
+import { CloseBehavior, CloseBehaviorState, CloseConfirmResponse, DEFAULT_CLOSE_BEHAVIOR } from '../../shared/close-behavior'
 import { t } from './i18n'
 import { z } from 'zod'
 import { AgentKind, BookmarkFields, type PluginPageFiles } from '@antumi/protocol'
@@ -11,6 +12,11 @@ import type { PanelBrowserContext, PanelCommand, PanelDockPayload, PanelHandoff,
 declare global {
   interface Window {
     antumi?: {
+      getCloseBehavior?(): Promise<unknown>
+      setCloseBehavior?(behavior: unknown): Promise<unknown>
+      respondCloseConfirm?(response: unknown): Promise<unknown>
+      onCloseBehaviorChanged?(listener: (behavior: unknown) => void): () => void
+      onCloseConfirmRequest?(listener: () => void): () => void
       platform: string
       onFullScreenChange(listener: (fullScreen: boolean) => void): () => void
       getCoreEndpoint(): Promise<unknown>
@@ -481,4 +487,34 @@ export function forwardPanelShortcut(shortcut: { action: ShortcutAction; address
 
 export function onPanelShortcut(listener: (shortcut: unknown) => void): () => void {
   return window.antumi?.onPanelShortcut?.(listener) ?? (() => {})
+}
+
+const UNSUPPORTED_CLOSE_BEHAVIOR: CloseBehaviorState = { supported: false, behavior: DEFAULT_CLOSE_BEHAVIOR }
+
+export async function getCloseBehavior(): Promise<CloseBehaviorState> {
+  const found = await window.antumi?.getCloseBehavior?.().catch(() => null)
+  const parsed = CloseBehaviorState.safeParse(found)
+  return parsed.success ? parsed.data : UNSUPPORTED_CLOSE_BEHAVIOR
+}
+
+export async function setCloseBehavior(behavior: CloseBehavior): Promise<CloseBehaviorState> {
+  const input = CloseBehavior.parse(behavior)
+  const found = await window.antumi?.setCloseBehavior?.(input).catch(() => null)
+  const parsed = CloseBehaviorState.safeParse(found)
+  return parsed.success ? parsed.data : UNSUPPORTED_CLOSE_BEHAVIOR
+}
+
+export async function respondCloseConfirm(response: CloseConfirmResponse): Promise<void> {
+  await window.antumi?.respondCloseConfirm?.(CloseConfirmResponse.parse(response))
+}
+
+export function onCloseBehaviorChanged(listener: (behavior: CloseBehavior) => void): () => void {
+  return window.antumi?.onCloseBehaviorChanged?.((behavior) => {
+    const parsed = CloseBehavior.safeParse(behavior)
+    if (parsed.success) listener(parsed.data)
+  }) ?? (() => {})
+}
+
+export function onCloseConfirmRequest(listener: () => void): () => void {
+  return window.antumi?.onCloseConfirmRequest?.(listener) ?? (() => {})
 }

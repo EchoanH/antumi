@@ -11217,7 +11217,7 @@ button.squad-member-main { cursor: pointer; }
 .confirm-dialog-text p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--text-muted); white-space: pre-line; overflow-wrap: anywhere; }
 .confirm-dialog-option { display: flex; align-items: flex-start; gap: 8px; margin-top: 4px; font-size: 13px; line-height: 1.5; }
 .confirm-dialog-option input { margin: 3px 0 0; flex: none; accent-color: var(--accent); }
-.confirm-dialog-footer { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; }
+.confirm-dialog-footer { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .confirm-dialog-footer .button { min-width: 76px; }
 .button.danger {
   border-color: color-mix(in srgb, var(--danger) 35%, transparent);

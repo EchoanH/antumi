@@ -10,6 +10,9 @@ files:
 # node-pty is named directly: a from under a node_modules path sidesteps the matcher's
 # built-in node_modules exclusion, which silently dropped it from backend/.
 extraResources:
+  - from: build
+    to: icons
+    filter: ['icon-win.png', 'icon-win.ico']
   - from: out/backend
     to: backend
     filter: ['*.mjs']

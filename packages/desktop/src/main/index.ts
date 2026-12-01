@@ -1,11 +1,15 @@
+import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { spawn } from 'node:child_process'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, screen, session, shell, type OpenDialogOptions, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, screen, session, shell, Tray, type OpenDialogOptions, type WebContents } from 'electron'
 import { z } from 'zod'
 import { PLUGIN_PAGE_SCHEME, PluginPageFiles, resolveUiLocale, UiLocale } from '@antumi/protocol'
+import { CloseBehavior, CloseConfirmResponse, DEFAULT_CLOSE_BEHAVIOR, supportsSystemTray } from '../shared/close-behavior'
+import { readCloseBehavior, writeCloseBehavior } from './close-behavior-store'
+import { trayIconPath, trayMenuTemplate, WindowCloseController } from './system-tray'
 import { applicationMenu } from './application-menu'
 import type { BackendFileRead } from './linux-backend/backend-elsewhere'
 import { ShortcutAction, ShortcutSettings } from '../shared/keyboard-shortcuts'
@@ -35,6 +39,7 @@ import { previewHtml } from './preview-html'
 const slot = new WindowSlot()
 let browserHost: BrowserHost | null = null
 let mainWindow: BrowserWindow | null = null
+let mainRendererReady = false
 let uiLocale: UiLocale = 'en'
 // Daemon and core, on this machine, in a WSL distro or on an SSH host: asked here for where core is
 // and how a path of its reads on this machine.
@@ -52,6 +57,105 @@ const backend = new AppBackend({
 })
 const uiText = (en: string, zh: string): string => uiLocale === 'en' ? en : zh
 const PRELOAD = join(__dirname, '../preload/index.js')
+
+let tray: Tray | null = null
+let appQuitting = false
+let mainWindowInitialized = false
+const traySupported = supportsSystemTray(process.platform)
+const isTrayActive = (): boolean => tray !== null && !tray.isDestroyed()
+const closeBehaviorFile = join(app.getPath('userData'), 'window-close.json')
+let closeBehavior: CloseBehavior = DEFAULT_CLOSE_BEHAVIOR
+let closeBehaviorWrite = Promise.resolve()
+function saveCloseBehavior(behavior: CloseBehavior): Promise<void> {
+  const write = closeBehaviorWrite.then(async () => {
+    await writeCloseBehavior(closeBehaviorFile, behavior)
+    closeBehavior = behavior
+  })
+  closeBehaviorWrite = write.catch(() => {})
+  return write
+}
+function sendCloseBehavior(behavior: CloseBehavior): void {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('antumi:close-behavior-changed', behavior)
+  }
+}
+const closeController = new WindowCloseController({
+  getBehavior: () => closeBehavior,
+  setBehavior: saveCloseBehavior,
+  hideWindow: () => mainWindow?.hide(),
+  revealWindow: () => revealMainWindow(),
+  quitApp: () => app.quit(),
+  isAppQuitting: () => appQuitting,
+  isTrayActive,
+  onBehaviorChanged: sendCloseBehavior,
+  requestRendererConfirm: () => {
+    if (!mainRendererReady || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed() || mainWindow.webContents.isLoading()) return false
+    mainWindow.webContents.send('antumi:close-confirm-request')
+    return true
+  },
+  fallbackNativeConfirm: async () => {
+    const options = {
+      type: 'question' as const,
+      title: 'Antumi',
+      message: uiText('What should happen when you close the window?', '关闭窗口时要执行什么操作？'),
+      buttons: [uiText('Minimize to tray', '最小化到系统托盘'), uiText('Quit', '退出'), uiText('Cancel', '取消')],
+      checkboxLabel: uiText('Remember my choice', '记住我的选择'),
+      defaultId: 0,
+      cancelId: 2
+    }
+    const result = mainWindow && !mainWindow.isDestroyed()
+      ? await dialog.showMessageBox(mainWindow, options) : await dialog.showMessageBox(options)
+    return { action: result.response === 0 ? 'tray' : result.response === 1 ? 'quit' : 'cancel', remember: result.checkboxChecked }
+  }
+})
+
+function windowIcon() {
+  if (process.platform === 'darwin') return undefined
+  const path = trayIconPath({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, mainDir: __dirname, platform: process.platform, exists: existsSync })
+  if (!path) return undefined
+  const image = nativeImage.createFromPath(path)
+  return image.isEmpty() ? undefined : image
+}
+function refreshTrayMenu(): void {
+  if (!isTrayActive()) return
+  tray?.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(uiLocale, { onShow: () => revealMainWindow(), onQuit: () => app.quit() })))
+}
+function createSystemTray(): void {
+  if (!traySupported) return
+  const image = windowIcon()
+  if (!image) return
+  try {
+    const icon = image.resize({ width: 16, height: 16, quality: 'best' })
+    for (const size of [24, 32]) {
+      icon.addRepresentation({ scaleFactor: size / 16, buffer: image.resize({ width: size, height: size, quality: 'best' }).toPNG() })
+    }
+    tray = new Tray(icon)
+    tray.setToolTip('Antumi')
+    refreshTrayMenu()
+    tray.on('click', () => revealMainWindow())
+    tray.on('double-click', () => revealMainWindow())
+  } catch (error: unknown) {
+    console.error('[antumi] system tray did not start', error)
+    tray = null
+  }
+}
+
+ipcMain.handle('antumi:close-behavior-get', () => ({ supported: isTrayActive(), behavior: closeBehavior }))
+ipcMain.handle('antumi:close-behavior-set', async (event, behavior: unknown) => {
+  if (!fromMain(event.sender)) return
+  const parsed = CloseBehavior.safeParse(behavior)
+  if (!parsed.success) return
+  if (!isTrayActive()) return { supported: false, behavior: closeBehavior }
+  await saveCloseBehavior(parsed.data)
+  closeController.cancelPrompt()
+  sendCloseBehavior(closeBehavior)
+  return { supported: isTrayActive(), behavior: closeBehavior }
+})
+ipcMain.handle('antumi:close-confirm-response', async (event, response: unknown) => {
+  if (!fromMain(event.sender)) return
+  const parsed = CloseConfirmResponse.safeParse(response)
+  if (parsed.success) await closeController.resolveConfirm(parsed.data)
+})
 
 // Files an agent wrote, served to the preview frames in the chat: antumi-preview://file/<path>.
 // Registered before the app is ready, as a standard scheme so relative links inside a page resolve.
@@ -127,6 +231,7 @@ function createWindow(): void {
   // mirrors this check (desktop-bridge applyTitleBar) to lay out around the lights.
   const insetTitleBar = process.platform === 'darwin'
   const win = new BrowserWindow({
+    icon: windowIcon(),
     width: 1280,
     height: 820,
     minWidth: 900,
@@ -146,6 +251,17 @@ function createWindow(): void {
     }
   })
   mainWindow = win
+  mainRendererReady = false
+  win.on('close', (event) => { void closeController.handleClose(event).catch((error: unknown) => console.error('[antumi] window close failed', error)) })
+  win.webContents.on('render-process-gone', () => {
+    if (mainWindow === win) { mainRendererReady = false; closeController.cancelPrompt() }
+  })
+  win.webContents.on('did-start-navigation', (_event, _url, inPlace, isMainFrame) => {
+    if (mainWindow === win && isMainFrame && !inPlace) {
+      mainRendererReady = false
+      closeController.cancelPrompt()
+    }
+  })
   win.once('ready-to-show', () => win.show())
   if (insetTitleBar) {
     // Fullscreen hides the traffic lights, so the renderer drops the space kept for them.
@@ -159,13 +275,14 @@ function createWindow(): void {
   win.on('focus', () => requestPopup.want(false))
   // The card is the window's: it goes with it, so a closed window leaves nothing on screen.
   win.once('closed', () => {
-    if (mainWindow === win) mainWindow = null
+    closeController.cancelPrompt()
+    if (mainWindow === win) { mainRendererReady = false; mainWindow = null }
     requestPopup.destroy()
   })
   loadRenderer(win)
   slot.attachWindow(win)
   win.webContents.on('did-finish-load', () => {
-    if (mainWindow === win) panelWindows.announce()
+    if (mainWindow === win) { mainRendererReady = true; panelWindows.announce() }
   })
 }
 
@@ -205,12 +322,17 @@ function loadRenderer(win: BrowserWindow, hash?: string): void {
 
 // Brings the main window up, on a page the renderer is told of when there is one.
 function revealMainWindow(target?: unknown): void {
+  if (appQuitting) return
+  if (!mainWindow || mainWindow.isDestroyed()) createWindow()
   const win = mainWindow
   if (!win) return
   if (win.isMinimized()) win.restore()
   win.show()
   win.focus()
-  if (target !== undefined) win.webContents.send('antumi:notification-click', target)
+  if (target !== undefined) {
+    if (win.webContents.isLoading()) win.webContents.once('did-finish-load', () => win.webContents.send('antumi:notification-click', target))
+    else win.webContents.send('antumi:notification-click', target)
+  }
 }
 
 const requestPopup = new RequestPopup(() => {
@@ -228,6 +350,7 @@ const PANEL_TITLE: Record<PanelKind, { en: string; zh: string }> = {
 
 function createPanelWindow(kind: PanelKind, slot: number): BrowserWindow {
   const win = new BrowserWindow({
+    icon: windowIcon(),
     width: 1100,
     height: 760,
     minWidth: 720,
@@ -448,6 +571,7 @@ ipcMain.handle('antumi:set-language', (event, locale: unknown) => {
   const parsed = UiLocale.safeParse(locale)
   if (!parsed.success || parsed.data === uiLocale) return
   uiLocale = parsed.data
+  refreshTrayMenu()
   Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenu(uiLocale, process.platform)))
 })
 
@@ -770,11 +894,7 @@ if (!primary) {
   app.quit()
 }
 app.on('second-instance', () => {
-  const win = mainWindow
-  if (win) {
-    if (win.isMinimized()) win.restore()
-    win.focus()
-  }
+  if (mainWindowInitialized && !appQuitting) revealMainWindow()
 })
 
 void app.whenReady().then(async () => {
@@ -788,6 +908,10 @@ void app.whenReady().then(async () => {
   Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenu(uiLocale, process.platform)))
   // Apply a previously verified download before opening a window or starting the backend.
   if (await updater?.start()) return
+  closeBehavior = await readCloseBehavior(closeBehaviorFile)
+  if (appQuitting) return
+  createSystemTray()
+  mainWindowInitialized = true
   createWindow()
   void removeUpdateLeftovers()
   // After the backend: ensureBackend may move the home, and the host file belongs in the one core reads.
@@ -821,17 +945,19 @@ void app.whenReady().then(async () => {
 
 // The tabs go with the app, and the host file with them, so core sees the browser as closed
 // rather than finding a port nothing answers on.
-let quitting = false
+let browserShuttingDown = false
 app.on('before-quit', (event) => {
+  appQuitting = true
+  closeController.cancelPrompt()
   // Preferences live in localStorage, which Chromium writes to disk a little later; an update's
   // relaunch could otherwise start on the choice made just before it.
   session.defaultSession.flushStorageData()
   panelWindows.beginQuit()
   updater?.stop()
   backend.stop()
-  if (quitting || !browserHost) return
+  if (browserShuttingDown || !browserHost) return
   event.preventDefault()
-  quitting = true
+  browserShuttingDown = true
   void browserHost.shutdown().finally(() => app.quit())
 })
 
@@ -839,4 +965,9 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit()
   }
+})
+
+app.on('will-quit', () => {
+  tray?.destroy()
+  tray = null
 })
