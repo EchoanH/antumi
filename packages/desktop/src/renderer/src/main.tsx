@@ -9,8 +9,10 @@ import { startAppearance } from './appearance'
 import { startBackgroundRest } from './background-rest'
 import { startCodeFont } from './code-font'
 import { startCloseBehavior } from './close-behavior'
+import { followDesktopPet, DesktopPetWindow } from './components/DesktopPetWindow'
 import { followRequestPopup, RequestPopup } from './components/RequestPopup'
 import { startCoreConnection, useCore } from './core-store'
+import { startDesktopPetHost } from './desktop-pet-host'
 import { startPanelWindowHost } from './panel-window-host'
 import { startPanelWindowPage, thisPanelKind } from './panel-window-page'
 import { PanelWindow } from './components/PanelWindow'
@@ -32,6 +34,7 @@ import { startWorktreeUpdates } from './worktree-store'
 // The card of waiting requests (main's request-popup.ts) is this page too, with only what it needs:
 // the main window alone tells the user things, counts on the dock and keeps worktrees current.
 const popup = location.hash === '#request-popup'
+const desktopPet = location.hash === '#desktop-pet'
 const panelKind = thisPanelKind()
 // The pet's playground (components/PetPlayground.tsx): the stage with a stand-in for the app, no core.
 const settingsPreview = import.meta.env.DEV && ['#pet-settings', '#settings'].includes(location.hash)
@@ -47,6 +50,13 @@ if (playground) {
   if (new URLSearchParams(location.search).has('port')) startCoreConnection('requests')
   startAppearance()
   startBackgroundRest()
+  startCodeFont()
+} else if (desktopPet) {
+  document.documentElement.dataset.window = 'desktop-pet'
+  const stopDesktopPet = followDesktopPet()
+  window.addEventListener('beforeunload', stopDesktopPet, { once: true })
+  startCoreConnection('pet')
+  startAppearance()
   startCodeFont()
 } else if (popup) {
   document.documentElement.dataset.window = 'request-popup'
@@ -69,6 +79,8 @@ if (playground) {
   startUnsavedEditRetries()
   startWorktreeUpdates()
   startNotifications()
+  const stopDesktopPetHost = startDesktopPetHost()
+  window.addEventListener('beforeunload', stopDesktopPetHost, { once: true })
   startInboxSeen()
   startDisabledAgentsMirror()
   startPanelWindowHost()
@@ -82,11 +94,17 @@ if (!root) {
 createRoot(root).render(
   <StrictMode>
     <WindowErrorBoundary>
-      {settingsPreview ? <div className="app"><SettingsPage /></div> : playground ? <PetPlayground /> : popup ? <RequestPopup /> : panelKind ? <PanelWindow kind={panelKind} /> : <App />}
-      <ConfirmDialog />
-      <CloseConfirmDialog />
-      <ServerFolderDialog />
+      {desktopPet
+        ? <DesktopPetWindow />
+        : (
+          <>
+            {settingsPreview ? <div className="app"><SettingsPage /></div> : playground ? <PetPlayground /> : popup ? <RequestPopup /> : panelKind ? <PanelWindow kind={panelKind} /> : <App />}
+            <ConfirmDialog />
+            <CloseConfirmDialog />
+            <ServerFolderDialog />
+          </>
+        )}
     </WindowErrorBoundary>
-    <ContactAuthorDialog />
+    {!desktopPet && <ContactAuthorDialog />}
   </StrictMode>
 )

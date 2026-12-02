@@ -35,3 +35,9 @@
 @media (prefers-reduced-motion: reduce) {
   .pet-stage, .pet-bubble { transition: none; animation: none; }
 }
+
+.pet-inapp-overlay {
+  position: fixed;
+  z-index: 60;
+  pointer-events: auto;
+}

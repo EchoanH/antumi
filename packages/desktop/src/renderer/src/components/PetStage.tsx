@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react'
 import { useBackgroundRest } from '../background-rest'
 import { t } from '../i18n'
 import { petBits, type PetBit } from '../pet-bits'
@@ -27,13 +27,37 @@ type Relocation = { to: Spot; kind: 'hop' | 'fall' }
 const clamp = (n: number, lo: number, hi: number) => Math.min(Math.max(n, lo), Math.max(lo, hi))
 const rotation = (surface: Surface) => surface.kind === 'wall' ? surface.inward > 0 ? 90 : -90 : 0
 
-export function PetStage({ skin, level, mood, message = null, reduced = false, home = null, ref }: {
+export function PetStage({
+  skin,
+  level,
+  mood,
+  message = null,
+  reduced = false,
+  home = null,
+  opacity = 100,
+  dnd = false,
+  overlayOpen = false,
+  statusBadge = null,
+  onPetClick,
+  onPetContextMenu,
+  onPetHoverChange,
+  onSpotChange,
+  ref
+}: {
   skin: PetSkin
   level: PetLevel
   mood: Mood
   message?: Say | null
   reduced?: boolean
   home?: ((bounds: Rect) => Spot) | null
+  opacity?: number
+  dnd?: boolean
+  overlayOpen?: boolean
+  statusBadge?: ReactNode
+  onPetClick?: () => void
+  onPetContextMenu?: (spot: Spot) => void
+  onPetHoverChange?: (hovering: boolean) => void
+  onSpotChange?: (spot: Spot) => void
   ref?: Ref<PetStageHandle>
 }) {
   const stageRef = useRef<HTMLDivElement>(null)
@@ -43,8 +67,8 @@ export function PetStage({ skin, level, mood, message = null, reduced = false, h
   const bubbleRef = useRef<HTMLDivElement>(null)
   const commands = useRef<PetStageHandle | null>(null)
   const position = useRef<Spot | null>(null)
-  const latest = useRef({ mood, message, home })
-  latest.current = { mood, message, home }
+  const latest = useRef({ mood, message, home, dnd, overlayOpen, onPetClick, onPetContextMenu, onPetHoverChange, onSpotChange })
+  latest.current = { mood, message, home, dnd, overlayOpen, onPetClick, onPetContextMenu, onPetHoverChange, onSpotChange }
   const [pose, setPose] = useState<PetPose>(mood)
   const [walking, setWalking] = useState(false)
   const [look, setLook] = useState({ x: 0, y: 0 })
@@ -142,7 +166,11 @@ export function PetStage({ skin, level, mood, message = null, reduced = false, h
     }
     const avoid = () => avoidRects(document).map(local)
     const transform = (at = pos) => `translate(${at.x}px, ${at.y}px) rotate(${rotation(surface)}deg)`
-    const apply = () => { walker.style.transform = transform(); position.current = pos }
+    const apply = () => {
+      walker.style.transform = transform()
+      position.current = pos
+      latest.current.onSpotChange?.(pos)
+    }
     const guard = (expected: number) => { if (!alive || gen !== expected) throw new Interrupted() }
     const body = (at: Spot): Rect => ({ left: at.x - skin.width / 2, right: at.x + skin.width / 2, top: at.y - skin.height, bottom: at.y + (currentPose === 'sit' || currentPose === 'nap' ? skin.height * .22 : 0) })
     const occupied = (at: Spot): Rect | null => {
@@ -538,7 +566,7 @@ export function PetStage({ skin, level, mood, message = null, reduced = false, h
         if (placement) setBubble((was) => was ? { ...was, ...placement } : null)
         else saying.finish(false)
       }
-      if (pointer && hoverSince && Date.now() - hoverSince > 800 && !saying && !reduced && urge === null) {
+      if (pointer && hoverSince && Date.now() - hoverSince > 800 && !saying && !reduced && !latest.current.dnd && !latest.current.overlayOpen && !latest.current.onPetHoverChange && urge === null) {
         interrupt(); urge = 'flee'; hoverSince = 0
       }
     }
@@ -568,7 +596,25 @@ export function PetStage({ skin, level, mood, message = null, reduced = false, h
         if (live.size || peeking) interrupt()
       }
     }
-    const greet = () => { if (saying) { saying.message.open?.(); saying.finish(true) } else { interrupt(); urge = 'greet' } }
+    const greet = () => {
+      if (latest.current.onPetClick) {
+        latest.current.onPetClick()
+      } else if (saying) {
+        saying.message.open?.()
+        saying.finish(true)
+      } else {
+        interrupt()
+        urge = 'greet'
+      }
+    }
+    const onWalkerContextMenu = (event: MouseEvent) => {
+      if (!latest.current.onPetContextMenu) return
+      event.preventDefault()
+      interrupt()
+      latest.current.onPetContextMenu({ x: event.clientX, y: event.clientY })
+    }
+    const onWalkerEnter = () => latest.current.onPetHoverChange?.(true)
+    const onWalkerLeave = () => latest.current.onPetHoverChange?.(false)
     const onWalkerKey = (event: KeyboardEvent) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); greet() } }
     const onDown = (event: PointerEvent) => {
       if (event.button !== 0 || !alive) return
@@ -613,6 +659,9 @@ export function PetStage({ skin, level, mood, message = null, reduced = false, h
     }
     walker.addEventListener('pointerdown', onDown)
     walker.addEventListener('keydown', onWalkerKey)
+    walker.addEventListener('contextmenu', onWalkerContextMenu)
+    walker.addEventListener('pointerenter', onWalkerEnter)
+    walker.addEventListener('pointerleave', onWalkerLeave)
     window.addEventListener('pointermove', onMove)
     document.addEventListener('mouseleave', onLeave)
     window.addEventListener('keydown', onKey, true)
@@ -643,6 +692,12 @@ export function PetStage({ skin, level, mood, message = null, reduced = false, h
             continue
           }
           const now = Date.now()
+          if (latest.current.dnd || latest.current.overlayOpen) {
+            const calmPose: PetPose = latest.current.dnd && latest.current.mood === 'idle' ? 'sit' : latest.current.mood
+            if (currentPose !== calmPose) changePose(calmPose)
+            await wait(300, expected)
+            continue
+          }
           const c: Context = {
             now, level, mood: latest.current.mood, reduced, typingUntil, idleFor: now - activityAt,
             pointer, pointerDistance: pointer ? distance(pointer, pos) : null, urge,
@@ -666,6 +721,7 @@ export function PetStage({ skin, level, mood, message = null, reduced = false, h
       alive = false; releaseDrag?.(); interrupt(); commands.current = null
       clearInterval(ticker); cancelAnimationFrame(gazeFrame); resize.disconnect()
       walker.removeEventListener('pointerdown', onDown); walker.removeEventListener('keydown', onWalkerKey)
+      walker.removeEventListener('contextmenu', onWalkerContextMenu); walker.removeEventListener('pointerenter', onWalkerEnter); walker.removeEventListener('pointerleave', onWalkerLeave)
       window.removeEventListener('pointermove', onMove); document.removeEventListener('mouseleave', onLeave)
       window.removeEventListener('keydown', onKey, true); window.removeEventListener('resize', layoutChanged)
     }
@@ -678,8 +734,9 @@ export function PetStage({ skin, level, mood, message = null, reduced = false, h
     <div ref={stageRef} className="pet-stage" data-hidden={hidden ?? undefined} data-paused={hidden !== null || undefined}>
       <div className="pet-clip" style={clipStyle}>
         <div ref={walkerRef} className="pet-walker" role="button" tabIndex={hidden ? -1 : 0} aria-label={t('Pet.ariaName')} style={{ width: skin.width, height: skin.height, marginLeft: -skin.width / 2, marginTop: -skin.height }} data-dragging={dragging || undefined}>
-          <div ref={facingRef} className="pet-facing">{skin.render({ pose, walking, lookX: look.x, lookY: look.y, reduced })}</div>
+          <div ref={facingRef} className="pet-facing" style={opacity < 100 ? { opacity: opacity / 100 } : undefined}>{skin.render({ pose, walking, lookX: look.x, lookY: look.y, reduced })}</div>
           <div ref={turnRef} className="pet-turn" aria-hidden="true" />
+          {statusBadge}
         </div>
       </div>
       {bubble && <div ref={bubbleRef} className="pet-bubble" role="status" style={{ left: bubble.at.x, top: bubble.at.y }} data-below={bubble.below || undefined}>

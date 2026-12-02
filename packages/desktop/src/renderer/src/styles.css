@@ -10661,6 +10661,9 @@ summary.agent-group-head:focus-visible { outline: 2px solid var(--focus); outlin
    request-popup.ts). The window is clear: the card draws its edge and shadow inside a margin, and
    the window is as tall as the frame, so a taller card scrolls the page rather than squeezing. */
 :root[data-window='request-popup'] body { background: transparent; overflow-y: auto; }
+:root[data-window='desktop-pet'],
+:root[data-window='desktop-pet'] body,
+:root[data-window='desktop-pet'] #root { background: transparent; overflow: hidden; }
 .request-popup-frame { padding: 8px 24px 32px; }
 .request-popup.chat-view {
   flex: none;
@@ -11808,13 +11811,13 @@ button.squad-member-main { cursor: pointer; }
 .error-toast .toast-message { flex: 1 1 160px; }
 
 /* One wallpaper stage per window; region shells never repaint the wallpaper. */
-:root[data-backdrop]:not([data-window='request-popup']) .app {
+:root[data-backdrop]:not([data-window='request-popup'], [data-window='desktop-pet']) .app {
   position: relative;
   isolation: isolate;
   overflow: clip;
   background: var(--palette-bg);
 }
-:root[data-backdrop]:not([data-window='request-popup']) .app::before {
+:root[data-backdrop]:not([data-window='request-popup'], [data-window='desktop-pet']) .app::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -11829,7 +11832,7 @@ button.squad-member-main { cursor: pointer; }
   transform: scale(var(--backdrop-scale, 1));
   transition: opacity 0.2s ease, filter 0.2s ease, transform 0.2s ease;
 }
-:root[data-backdrop]:not([data-window='request-popup']) .app::after {
+:root[data-backdrop]:not([data-window='request-popup'], [data-window='desktop-pet']) .app::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -11838,8 +11841,8 @@ button.squad-member-main { cursor: pointer; }
   background: color-mix(in srgb, var(--palette-bg) var(--backdrop-scrim-alpha, 46%), transparent);
   transition: background-color 0.2s ease;
 }
-:root[data-backdrop][data-backdrop-scope='frame']:not([data-window='request-popup']) .app::after { backdrop-filter: blur(var(--backdrop-glass-blur, 12px)); }
-:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) {
+:root[data-backdrop][data-backdrop-scope='frame']:not([data-window='request-popup'], [data-window='desktop-pet']) .app::after { backdrop-filter: blur(var(--backdrop-glass-blur, 12px)); }
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) {
   --bg: color-mix(in srgb, var(--palette-bg) var(--backdrop-sidebar-alpha, 19%), transparent);
   --surface: color-mix(in srgb, var(--palette-surface) var(--backdrop-surface-alpha, 35%), transparent);
   --surface-elevated: color-mix(in srgb, var(--palette-surface) var(--backdrop-elevated-alpha, 49%), transparent);
@@ -11848,30 +11851,30 @@ button.squad-member-main { cursor: pointer; }
   --border: color-mix(in srgb, var(--text) 10%, transparent);
   --border-2: color-mix(in srgb, var(--text) 16%, transparent);
 }
-:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) :is(.sidebar, .statusbar, .title-bar, .settings-nav, .settings-content, .side-panel, .detail, .detail-empty, .task-board, .chat-view:not(.request-popup, .appearance-preview-chat)) {
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) :is(.sidebar, .statusbar, .title-bar, .settings-nav, .settings-content, .side-panel, .detail, .detail-empty, .task-board, .chat-view:not(.request-popup, .appearance-preview-chat)) {
   backdrop-filter: blur(var(--backdrop-glass-blur, 12px));
 }
-:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) :is(.sidebar .task-list-header, .conversation-split, .settings, .side-panel .terminal-frame, .terminal-body .terminal-frame) { background: transparent; }
-:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) .xterm .xterm-viewport { background-color: transparent !important; }
-:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) .conversation-view[data-pane-active='false'] { backdrop-filter: blur(var(--backdrop-glass-blur, 12px)); }
-:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) .conversation-view[data-pane-active='false'] .chat-view { background: transparent; backdrop-filter: none; }
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) :is(.sidebar .task-list-header, .conversation-split, .settings, .side-panel .terminal-frame, .terminal-body .terminal-frame) { background: transparent; }
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) .xterm .xterm-viewport { background-color: transparent !important; }
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) .conversation-view[data-pane-active='false'] { backdrop-filter: blur(var(--backdrop-glass-blur, 12px)); }
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) .conversation-view[data-pane-active='false'] .chat-view { background: transparent; backdrop-filter: none; }
 
-:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) :is(.chat-input-card, .chat-intervention, .button:not(.primary, .ghost), .stepper, .chat-picker:is([data-size='large'], [data-size='field']), .settings .settings-card, .settings .settings-search .input, .task-card, .overview-panel, .dashboard-panel, .dashboard-kpi, .squad-card, .todo-group, .task-row[aria-current='true']) { background: var(--surface-elevated); }
-:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) .settings .settings-card .settings-card { background: transparent; }
-:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) :is(.conversation-header, .file-diff-header, .session-import-list-actions, .session-import-actions, .git-history-columns, .source-updates-footer, .chat-plan .chat-approve-footer, .chat-picker-efforts, .chat-command-keys, .task-board-column-title) {
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) :is(.chat-input-card, .chat-intervention, .button:not(.primary, .ghost), .stepper, .chat-picker:is([data-size='large'], [data-size='field']), .settings .settings-card, .settings .settings-search .input, .task-card, .overview-panel, .dashboard-panel, .dashboard-kpi, .squad-card, .todo-group, .task-row[aria-current='true']) { background: var(--surface-elevated); }
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) .settings .settings-card .settings-card { background: transparent; }
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) :is(.conversation-header, .file-diff-header, .session-import-list-actions, .session-import-actions, .git-history-columns, .source-updates-footer, .chat-plan .chat-approve-footer, .chat-picker-efforts, .chat-command-keys, .task-board-column-title) {
   background: var(--surface-sticky);
   backdrop-filter: blur(max(var(--backdrop-glass-blur, 12px), 12px));
 }
-:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'])[data-titlebar='inset'] :is(.detail-header, .titlebar-drag) {
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet'])[data-titlebar='inset'] :is(.detail-header, .titlebar-drag) {
   background: var(--surface-sticky);
   backdrop-filter: blur(max(var(--backdrop-glass-blur, 12px), 12px));
 }
-:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) .task-board-column-title { background: linear-gradient(var(--column-tint), var(--column-tint)), var(--surface-sticky); }
-:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) :is(.menu, [role='menu'], [role='listbox'], .modal, dialog:not(.image-viewer), .conversation-peek, .terminal-selection-action, .usage-card-meter-tooltip, .usage-card-global-tooltip) {
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) .task-board-column-title { background: linear-gradient(var(--column-tint), var(--column-tint)), var(--surface-sticky); }
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) :is(.menu, [role='menu'], [role='listbox'], .modal, dialog:not(.image-viewer), .conversation-peek, .terminal-selection-action, .usage-card-meter-tooltip, .usage-card-global-tooltip) {
   background: var(--surface-float);
   backdrop-filter: blur(max(var(--backdrop-glass-blur, 12px), 16px));
 }
-:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup']) :is(.menu, [role='menu'], [role='listbox'], .modal, dialog:not(.image-viewer)) {
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) :is(.menu, [role='menu'], [role='listbox'], .modal, dialog:not(.image-viewer)) {
   --bg: var(--palette-bg);
   --surface: var(--palette-surface);
   --surface-elevated: var(--palette-surface);
@@ -11881,8 +11884,8 @@ button.squad-member-main { cursor: pointer; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root[data-backdrop]:not([data-window='request-popup']) .app::before,
-  :root[data-backdrop]:not([data-window='request-popup']) .app::after,
+  :root[data-backdrop]:not([data-window='request-popup'], [data-window='desktop-pet']) .app::before,
+  :root[data-backdrop]:not([data-window='request-popup'], [data-window='desktop-pet']) .app::after,
   .appearance-preview-window::before,
   .appearance-preview-window::after { transition: none; }
 }

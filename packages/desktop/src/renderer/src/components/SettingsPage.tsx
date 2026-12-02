@@ -667,7 +667,7 @@ const SECTIONS: readonly Section[] = localized(() => ([
     group: t('SettingsPage.interface'),
     title: t('Pet.title'),
     description: t('Pet.description'),
-    keywords: ['pet', 'pets', 'mascot', 'moss', 'zip', 'clay', '宠物', '蚂蚁', '吉祥物', '毛毡', '软陶', '漫画', 'custom', 'sprite', '自定义', '素材', '规范', t('Pet.size'), t('Pet.activity'), t('Pet.createYourOwn')],
+    keywords: ['pet', 'pets', 'mascot', 'companion', 'hud', 'dnd', 'mini', 'desktop', 'moss', 'zip', 'clay', '宠物', '桌面宠物', '伴侣', '蚂蚁', '吉祥物', '毛毡', '软陶', '漫画', '状态面板', '权限气泡', '勿扰', '迷你模式', '贴边', '透明度', '音效', '位置记忆', 'custom', 'sprite', '自定义', '素材', '规范', t('Pet.size'), t('Pet.opacity'), t('Pet.mode'), t('Pet.activity'), t('Pet.dnd'), t('Pet.hudToggle'), t('Pet.permissionBubbleToggle'), t('Pet.edgeSnap'), t('Pet.notifySound'), t('Pet.createYourOwn')],
     Icon: SparkIcon,
     Body: PetSettings,
     grouped: true

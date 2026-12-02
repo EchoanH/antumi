@@ -22,8 +22,10 @@ export function SetupGuide() {
   useLocale((state) => state.locale)
   const progress = usePreferences((state) => state.setup)
   const disabled = usePreferences((state) => state.disabledAgents)
+  const petMode = usePreferences((state) => state.petMode)
   const petLevel = usePreferences((state) => state.petLevel)
   const petStyle = usePreferences((state) => state.petStyle)
+  const petHidden = petMode === 'off' || petLevel === 'off'
   const environment = useCore((state) => state.environment)
   const providers = useCore((state) => state.modelProviders)
   const sources = useCore((state) => state.sources)
@@ -37,7 +39,7 @@ export function SetupGuide() {
   const features = useCore((state) => state.rpc?.features)
   const probes = useProviderProbes((state) => state.probes)
   const reduced = useReducedMotion()
-  const skin = usePetSkin(petStyle, 80, petLevel === 'off' || progress.status !== 'active' || readingGuide)
+  const skin = usePetSkin(petStyle, 80, petHidden || progress.status !== 'active' || readingGuide)
   const [refreshing, setRefreshing] = useState(false)
   const [sourceId, setSourceId] = useState<string | null>(null)
   // Looked for from the start, so it is there by the time the agent is.
@@ -78,7 +80,7 @@ export function SetupGuide() {
   return (
     <aside className="setup-guide" aria-label={t('SetupGuide.title')} data-pet-avoid data-blocked={loginOpen || newTaskOpen || taskLaunchId !== null || undefined}>
       <div className="setup-guide-inner">
-        {petLevel !== 'off' && <div className="setup-guide-pet" aria-hidden="true">{skin.render({ pose: step === 'done' ? 'review' : 'idle', walking: false, lookX: 0, lookY: 0, reduced })}</div>}
+        {!petHidden && <div className="setup-guide-pet" aria-hidden="true">{skin.render({ pose: step === 'done' ? 'review' : 'idle', walking: false, lookX: 0, lookY: 0, reduced })}</div>}
         <div className="setup-guide-speech">
           <PetSpeech text={<span className="setup-guide-heading">
               {step === 'agent' && agent && <ChatPicker
