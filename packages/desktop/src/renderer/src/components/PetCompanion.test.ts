@@ -206,3 +206,36 @@ describe('mergeDesktopPetUnseen', () => {
     expect(mergeDesktopPetUnseen(false, { a: true }, { b: true })).toEqual({ a: true, b: true })
   })
 })
+
+describe('desktop pet appearance isolation', () => {
+  it('does not query or clear custom wallpaper when running inside desktop-pet window', async () => {
+    const wallpaperGet = vi.fn(async () => null)
+    const setTheme = vi.fn(async () => {})
+    const wallpaper = { ext: 'png' as const, version: 'v1-42', size: 42 }
+    const styleProps = new Map<string, string>()
+    const dataset: Record<string, string | undefined> = { window: 'desktop-pet' }
+    vi.stubGlobal('window', {
+      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+      antumi: { wallpaperGet, wallpaperPick: async () => null, setTheme }
+    })
+    vi.stubGlobal('document', {
+      documentElement: {
+        dataset,
+        style: {
+          setProperty: (k: string, v: string) => styleProps.set(k, v),
+          removeProperty: (k: string) => styleProps.delete(k)
+        }
+      }
+    })
+    usePreferences.setState({ ...DEFAULT_PREFERENCES, backdropMode: 'image', wallpaper }, true)
+    vi.resetModules()
+    const { startAppearance } = await import('../appearance')
+    const { usePreferences: prefsAfter } = await import('../preferences')
+    prefsAfter.setState({ ...DEFAULT_PREFERENCES, backdropMode: 'image', wallpaper }, true)
+    startAppearance()
+    await Promise.resolve()
+    expect(wallpaperGet).not.toHaveBeenCalled()
+    expect(prefsAfter.getState().wallpaper).toEqual(wallpaper)
+    expect(dataset.backdrop).toBeUndefined()
+  })
+})

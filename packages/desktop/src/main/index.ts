@@ -856,9 +856,19 @@ ipcMain.on('antumi:desktop-pet-supported', (event) => {
   event.returnValue = supportsDesktopPetPlatform(process.platform, process.env)
 })
 ipcMain.handle('antumi:desktop-pet-sync', (event, config: unknown) => {
-  if (!fromMain(event.sender)) return
   const parsed = PetWindowConfig.safeParse(config)
-  if (parsed.success) desktopPet.syncConfig(parsed.data)
+  if (!parsed.success) return
+  if (fromMain(event.sender)) {
+    desktopPet.syncConfig(parsed.data)
+    return
+  }
+  // On macOS the desktop pet may outlive a closed main window; allow it to switch itself off or back to in-app.
+  if (desktopPet.owns(event.sender) && parsed.data.mode !== 'desktop') {
+    desktopPet.syncConfig(parsed.data)
+    if (parsed.data.mode === 'in-app' && (!mainWindow || mainWindow.isDestroyed())) {
+      revealMainWindow()
+    }
+  }
 })
 ipcMain.on('antumi:desktop-pet-attention', (event, unseen: unknown) => {
   if (!fromMain(event.sender)) return

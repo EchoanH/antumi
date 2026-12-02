@@ -81,6 +81,10 @@ describe('desktop pet window', () => {
     vi.mocked(f.window.isDestroyed).mockReturnValue(true)
     f.pet.setMainWindowAlive(false)
     f.pet.setAttention(['one'])
+    const boundsBefore = vi.mocked(f.window.setBounds).mock.calls.length
+    f.pet.setOverlay({ kind: 'hud', width: 320, height: 260 })
+    f.pet.handleDrag({ phase: 'start', screenX: 0, screenY: 0 })
+    expect(vi.mocked(f.window.setBounds).mock.calls.length).toBe(boundsBefore)
     expect(f.send).not.toHaveBeenCalled()
     vi.mocked(f.window.isDestroyed).mockReturnValue(false)
     vi.mocked(f.loaded.isDestroyed).mockReturnValue(true)
@@ -137,6 +141,16 @@ describe('desktop pet window', () => {
     expect(f.saved).toHaveBeenCalledOnce()
     expect(PetSavedPosition.safeParse(f.saved.mock.calls[0]?.[0]).success).toBe(true)
     for (const [bounds] of vi.mocked(f.window.setBounds).mock.calls) for (const value of Object.values(bounds)) expect(Number.isInteger(value)).toBe(true)
+  })
+  it('snaps cleanly when dragged firmly past the outer screen edge', () => {
+    f.pet.syncConfig(config); f.loaded.emit('did-finish-load')
+    f.screenApi.getCursorScreenPoint.mockReturnValue({ x: 1100, y: 500 })
+    f.pet.handleDrag({ phase: 'start', screenX: 0, screenY: 0 })
+    // Cursor pushed all the way to the right screen boundary while grabbing left of center.
+    f.screenApi.getCursorScreenPoint.mockReturnValue({ x: 1199, y: 500 })
+    f.pet.handleDrag({ phase: 'move', screenX: 0, screenY: 0 })
+    f.pet.handleDrag({ phase: 'end', screenX: 0, screenY: 0 })
+    expect(f.mini).toHaveBeenCalledWith('right')
   })
   it.each([true, false])('restores desired interactivity %s immediately after dragging', (desired) => {
     f.pet.syncConfig({ ...config, edgeSnap: false })

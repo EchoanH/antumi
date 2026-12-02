@@ -34,6 +34,10 @@ describe('desktop pet placement', () => {
     expect(detectSnapEdge({ x: -44, y: 400, displayId: 2 }, 80, displays, primary)).toBeNull()
     expect(detectSnapEdge({ x: -1556, y: 400, displayId: 2 }, 80, displays, primary)).toBe('left')
     expect(detectSnapEdge({ x: 1156, y: 400, displayId: 1 }, 80, displays, primary)).toBe('right')
+    // Pushing firmly past the outer edge or touching the edge with the cursor must still snap.
+    expect(detectSnapEdge({ x: 1240, y: 400, displayId: 1 }, 80, displays, primary, undefined, { x: 1199, y: 400 })).toBe('right')
+    expect(detectSnapEdge({ x: -1640, y: 400, displayId: 2 }, 80, displays, primary, undefined, { x: -1599, y: 400 })).toBe('left')
+    expect(detectSnapEdge({ x: 1090, y: 400, displayId: 1 }, 80, displays, primary, undefined, { x: 1195, y: 400 })).toBe('right')
     const upper = { ...left, bounds: { ...left.bounds, y: -1000, height: 900 } }
     expect(detectSnapEdge({ x: 44, y: 400, displayId: 1 }, 80, [primary, upper], primary)).toBe('left')
     expect(detectSnapEdge({ x: 1000, y: 400, displayId: 1 }, 80, displays, primary)).toBeNull()

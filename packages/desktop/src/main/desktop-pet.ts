@@ -28,7 +28,7 @@ export class DesktopPetWindow {
   private miniEdge: PetEdge | null = null
   private overlay: PetOverlayRequest = emptyOverlay
   private geometry: DesktopPetGeometry | null = null
-  private drag: { x: number; y: number; edge: PetEdge | null } | null = null
+  private drag: { x: number; y: number; edge: PetEdge | null; displayId: number } | null = null
   private desiredInteractive = false
   private interactive: boolean | null = null
   private unseen: string[] = []
@@ -73,15 +73,22 @@ export class DesktopPetWindow {
     this.applyInteractive()
   }
 
+  private liveWindow(): BrowserWindow | null {
+    const window = this.window
+    return window && !window.isDestroyed() && !window.webContents.isDestroyed() ? window : null
+  }
+
   private applyInteractive(): void {
+    const window = this.liveWindow()
     const next = this.drag ? true : this.desiredInteractive
-    if (!this.window || this.interactive === next) return
+    if (!window || this.interactive === next) return
     this.interactive = next
-    this.window.setIgnoreMouseEvents(!next, { forward: true })
+    window.setIgnoreMouseEvents(!next, { forward: true })
   }
 
   handleDrag(event: PetDragEvent): void {
-    if (!this.window || !this.anchor || !this.config) return
+    const window = this.liveWindow()
+    if (!window || !this.anchor || !this.config) return
     const cursor = this.screen.getCursorScreenPoint()
     if (event.phase === 'start') {
       if (this.drag) return
@@ -90,10 +97,14 @@ export class DesktopPetWindow {
         const display = findDisplayForPoint(cursor, this.screen.getAllDisplays(), this.screen.getPrimaryDisplay())
         this.anchor = { ...clampAnchorToWorkArea(cursor, display.workArea, this.config.size, null), displayId: display.id }
       } else if (edge && this.geometry) {
-        const bounds = this.window.getBounds()
-        this.anchor = { ...this.anchor, x: bounds.x + this.geometry.petLeft + this.config.size / 2 }
+        const bounds = window.getBounds()
+        this.anchor = {
+          ...this.anchor,
+          x: bounds.x + this.geometry.petLeft + this.config.size / 2,
+          y: bounds.y + this.geometry.petTop + this.config.size / 2
+        }
       }
-      this.drag = { x: cursor.x - this.anchor.x, y: cursor.y - this.anchor.y, edge }
+      this.drag = { x: cursor.x - this.anchor.x, y: cursor.y - this.anchor.y, edge, displayId: this.anchor.displayId }
       this.overlay = emptyOverlay
       this.applyInteractive()
       this.applyLayout()
@@ -104,11 +115,16 @@ export class DesktopPetWindow {
     const display = findDisplayForPoint(this.anchor, this.screen.getAllDisplays(), this.screen.getPrimaryDisplay())
     this.anchor.displayId = display.id
     const edge = this.miniEdge
-    if (edge && Math.abs(this.anchor.x - (edge === 'left' ? display.workArea.x : display.workArea.x + display.workArea.width)) > 48) this.miniEdge = null
+    if (edge && (display.id !== this.drag.displayId || Math.abs(this.anchor.x - (edge === 'left' ? display.workArea.x : display.workArea.x + display.workArea.width)) > 48)) {
+      this.miniEdge = null
+    }
     if (event.phase === 'move') { this.applyLayout(); return }
     const oldEdge = this.drag.edge
     this.drag = null
-    this.miniEdge = this.config.edgeSnap ? detectSnapEdge(this.anchor, this.config.size, this.screen.getAllDisplays(), this.screen.getPrimaryDisplay()) : null
+    this.miniEdge = this.config.edgeSnap
+      ? detectSnapEdge(this.anchor, this.config.size, this.screen.getAllDisplays(), this.screen.getPrimaryDisplay(), undefined, cursor)
+      : null
+    this.config = { ...this.config, miniEdge: this.miniEdge }
     this.clampAnchor()
     this.applyLayout()
     this.applyInteractive()
@@ -117,8 +133,9 @@ export class DesktopPetWindow {
   }
 
   setMiniEdge(edge: PetEdge | null): void {
-    if (!this.window || !this.anchor) return
+    if (!this.window || !this.anchor || !this.config) return
     this.miniEdge = edge
+    this.config = { ...this.config, miniEdge: edge }
     this.clampAnchor()
     this.applyLayout()
     this.options.onMiniChanged(edge)
@@ -128,6 +145,7 @@ export class DesktopPetWindow {
   resetPosition(): void {
     if (!this.config || !this.window) return
     this.miniEdge = null
+    this.config = { ...this.config, miniEdge: null }
     this.anchor = defaultPetAnchor(this.screen.getPrimaryDisplay(), this.config.size)
     this.clampAnchor()
     this.applyLayout()
@@ -137,15 +155,11 @@ export class DesktopPetWindow {
 
   setAttention(unseen: string[]): void {
     this.unseen = unseen
-    if (this.window && !this.window.isDestroyed() && !this.window.webContents.isDestroyed()) {
-      this.window.webContents.send('antumi:desktop-pet-attention', unseen)
-    }
+    this.liveWindow()?.webContents.send('antumi:desktop-pet-attention', unseen)
   }
   setMainWindowAlive(alive: boolean): void {
     this.mainAlive = alive
-    if (this.window && !this.window.isDestroyed() && !this.window.webContents.isDestroyed()) {
-      this.window.webContents.send('antumi:desktop-pet-main-state', { alive })
-    }
+    this.liveWindow()?.webContents.send('antumi:desktop-pet-main-state', { alive })
   }
 
   owns(contents: WebContents): boolean { return this.window?.webContents === contents }
@@ -192,12 +206,13 @@ export class DesktopPetWindow {
   }
 
   private applyLayout(): void {
-    if (!this.window || !this.anchor || !this.config) return
+    const window = this.liveWindow()
+    if (!window || !this.anchor || !this.config) return
     const layout = computeDesktopPetLayout({ anchor: this.anchor, petSize: this.config.size, overlay: this.overlay,
       miniEdge: this.drag ? null : this.miniEdge, displays: this.screen.getAllDisplays(), primary: this.screen.getPrimaryDisplay() })
     this.geometry = layout.geometry
-    this.window.setBounds(layout.bounds)
-    this.window.webContents.send('antumi:desktop-pet-geometry', layout.geometry)
+    window.setBounds(layout.bounds)
+    window.webContents.send('antumi:desktop-pet-geometry', layout.geometry)
   }
 
   private open(): void {
@@ -206,7 +221,10 @@ export class DesktopPetWindow {
     if (process.platform === 'darwin') {
       window.setAlwaysOnTop(true, 'floating')
       window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
-    } else { window.setAlwaysOnTop(true) }
+    } else {
+      // Standard topmost floats above desktop apps; exclusive fullscreen apps on Windows may still take precedence.
+      window.setAlwaysOnTop(true)
+    }
     window.once('ready-to-show', () => {
       if (this.window !== window) return
       this.applyLayout()

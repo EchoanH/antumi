@@ -11,7 +11,8 @@ import {
   onDesktopPetMainState,
   sendDesktopPetAction,
   setDesktopPetInteractive,
-  setDesktopPetMini
+  setDesktopPetMini,
+  syncDesktopPet
 } from '../desktop-bridge'
 import { t, useLocale } from '../i18n'
 import { deriveCompanionState, mergeDesktopPetUnseen } from '../pet-companion-state'
@@ -57,10 +58,34 @@ const DEFAULT_OVERLAY_SIZE: Record<Exclude<PetOverlayKind, 'none'>, { width: num
   hud: { width: 324, height: 300 },
   speech: { width: 284, height: 96 }
 }
+const MAX_OVERLAY_HEIGHT: Record<Exclude<PetOverlayKind, 'none'>, number> = {
+  menu: 380,
+  permission: 440,
+  hud: 390,
+  speech: 180
+}
+// Breathing room around measured overlay cards for border and drop shadow.
+const OVERLAY_MEASUREMENT_PADDING = 8
 const DRAG_THRESHOLD = 5
 const HOVER_OPEN_MS = 320
 const HOVER_CLOSE_MS = 280
 const CELEBRATE_MS = 1400
+
+// Measure natural desired height even while --pet-overlay-max-height caps the card to the window's granted space.
+function measureDesiredOverlayHeight(container: HTMLElement): number {
+  const card = container.firstElementChild
+  if (!(card instanceof HTMLElement)) return container.getBoundingClientRect().height
+  const scrollable = card.querySelector('.pet-permission-body, .pet-hud-list')
+  if (scrollable instanceof HTMLElement) {
+    let total = 4
+    for (const child of Array.from(card.children)) {
+      if (!(child instanceof HTMLElement)) continue
+      total += child === scrollable ? child.scrollHeight : child.getBoundingClientRect().height
+    }
+    return Math.max(total, card.scrollHeight)
+  }
+  return Math.max(card.getBoundingClientRect().height, card.scrollHeight)
+}
 
 export function DesktopPetWindow() {
   const locale = useLocale((s) => s.locale)
@@ -106,9 +131,11 @@ export function DesktopPetWindow() {
 
   const trackerRef = useRef<PetEventTracker | null>(null)
   trackerRef.current ??= new PetEventTracker()
+  useEffect(() => () => trackerRef.current?.reset(), [])
   const overlayRef = useRef<HTMLDivElement>(null)
   const petRef = useRef<HTMLDivElement>(null)
   const draggingRef = useRef(false)
+  const suppressPeekUntil = useRef(0)
   const hoverOpenTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const hoverCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pointerOverPet = useRef(false)
@@ -298,14 +325,20 @@ export function DesktopPetWindow() {
     }
     const report = () => {
       const rect = node.getBoundingClientRect()
-      const w = Math.max(fallback.width, Math.ceil(Math.max(rect.width, node.scrollWidth)) + 8)
-      const h = rect.height > 16 ? Math.ceil(rect.height) + 8 : fallback.height
+      const w = Math.max(fallback.width, Math.ceil(Math.max(rect.width, node.scrollWidth)) + OVERLAY_MEASUREMENT_PADDING)
+      const naturalH = measureDesiredOverlayHeight(node)
+      const h = naturalH > 16 ? Math.min(MAX_OVERLAY_HEIGHT[overlayKind], Math.ceil(naturalH) + OVERLAY_MEASUREMENT_PADDING) : fallback.height
       send(w, h)
     }
     report()
     const observer = new ResizeObserver(report)
     observer.observe(node)
-    return () => observer.disconnect()
+    const mutation = new MutationObserver(report)
+    mutation.observe(node, { childList: true, subtree: true })
+    return () => {
+      observer.disconnect()
+      mutation.disconnect()
+    }
   }, [overlayKind, peekExpanded])
 
   const clearHoverTimers = useCallback(() => {
@@ -328,8 +361,8 @@ export function DesktopPetWindow() {
     pointerOverPet.current = true
     syncInteractive(true)
     clearHoverTimers()
-    if (miniEdge) setPeekHovered(true)
-    if (petShowHud && !draggingRef.current && !menuOpen && !permissionVisible && hudMode === 'closed') {
+    if (miniEdge && Date.now() >= suppressPeekUntil.current) setPeekHovered(true)
+    if (petShowHud && !draggingRef.current && !menuOpen && !permissionVisible && hudMode === 'closed' && Date.now() >= suppressPeekUntil.current) {
       hoverOpenTimer.current = setTimeout(() => {
         if (pointerOverPet.current && !draggingRef.current) setHudMode('hover')
       }, HOVER_OPEN_MS)
@@ -338,6 +371,7 @@ export function DesktopPetWindow() {
 
   const handlePetLeave = () => {
     pointerOverPet.current = false
+    suppressPeekUntil.current = 0
     if (!pointerOverOverlay.current) syncInteractive(false)
     scheduleHoverClose()
   }
@@ -401,10 +435,22 @@ export function DesktopPetWindow() {
   }, [miniEdge, geometry?.position.relX])
 
   const switchMode = useCallback((nextMode: PetMode) => {
-    if (nextMode !== 'off' && usePreferences.getState().petLevel === 'off') {
+    const prefs = usePreferences.getState()
+    if (nextMode !== 'off' && prefs.petLevel === 'off') {
       setPreference('petLevel', 'medium')
     }
     setPreference('petMode', nextMode)
+    // Sync directly to main so closing or switching mode still works on macOS after the main window is closed.
+    if (nextMode !== 'desktop') {
+      syncDesktopPet({
+        mode: nextMode,
+        size: prefs.petSize,
+        rememberPosition: prefs.petRememberPosition,
+        savedPosition: prefs.petSavedPosition,
+        edgeSnap: prefs.petEdgeSnap,
+        miniEdge: prefs.petMiniEdge
+      })
+    }
   }, [])
 
   const openPendingRequests = useCallback(() => {
@@ -434,6 +480,9 @@ export function DesktopPetWindow() {
     if (!reduced) setOneShotPose('waving')
   }, [allPendingSummary.pendingQueue.length, petShowPermissionBubble, petDnd, permissionVisible, openPendingRequests, petShowHud, reduced])
 
+  const handlePetClickRef = useRef(handlePetClick)
+  handlePetClickRef.current = handlePetClick
+
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
     const target = event.currentTarget
@@ -441,6 +490,7 @@ export function DesktopPetWindow() {
     clearHoverTimers()
     const startX = event.clientX
     const startY = event.clientY
+    const startScreenX = event.screenX
     let moved = false
     let raf = 0
     let pendingScreen = { x: event.screenX, y: event.screenY }
@@ -458,11 +508,13 @@ export function DesktopPetWindow() {
         moved = true
         draggingRef.current = true
         setDragging(true)
+        setPeekHovered(false)
         setMenuOpen(false)
         setHudMode('closed')
         dragDesktopPet({ phase: 'start', screenX: e.screenX, screenY: e.screenY })
       }
-      if (Math.abs(dx) > 6) setFacing(dx >= 0 ? 1 : -1)
+      const screenDx = e.screenX - startScreenX
+      if (Math.abs(screenDx) > 6) setFacing(screenDx >= 0 ? 1 : -1)
       pendingScreen = { x: e.screenX, y: e.screenY }
       if (!raf) raf = requestAnimationFrame(flushMove)
     }
@@ -475,9 +527,12 @@ export function DesktopPetWindow() {
       if (moved) {
         draggingRef.current = false
         setDragging(false)
+        setPeekHovered(false)
+        // Prevent a pointerenter fired by post-snap window shrinking from immediately un-tucking the pet.
+        suppressPeekUntil.current = Date.now() + 650
         dragDesktopPet({ phase: 'end', screenX: e.screenX, screenY: e.screenY })
       } else {
-        handlePetClick()
+        handlePetClickRef.current()
       }
     }
 
@@ -507,8 +562,12 @@ export function DesktopPetWindow() {
   const windowHeight = geometry?.windowHeight ?? petSize + 48
   const overlaySide = geometry?.overlaySide ?? 'top'
   const overlayAlign = geometry?.overlayAlign ?? 'center'
+  const availableOverlayHeight = Math.max(
+    96,
+    overlaySide === 'top' ? petTop - 10 : windowHeight - petTop - petSize - 10
+  )
 
-  const overlayStyle: CSSProperties = {
+  const overlayStyle: CSSProperties & { '--pet-overlay-max-height'?: string } = {
     ...(overlaySide === 'top'
       ? { bottom: Math.max(4, windowHeight - petTop + 8) }
       : { top: Math.max(4, petTop + petSize + 8) }),
@@ -516,7 +575,8 @@ export function DesktopPetWindow() {
       ? { left: 4 }
       : overlayAlign === 'right'
         ? { right: 4 }
-        : { left: '50%', transform: 'translateX(-50%)' })
+        : { left: '50%', transform: 'translateX(-50%)' }),
+    '--pet-overlay-max-height': `${availableOverlayHeight}px`
   }
 
   return (

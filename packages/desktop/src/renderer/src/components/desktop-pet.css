@@ -111,12 +111,21 @@
 }
 
 /* The desktop pet window resizes to fit its active overlay (clamped to display workArea in main),
-   so overlays must not shrink to the collapsed pet window's 100vw before expansion completes. */
+   so overlays must not shrink to the collapsed pet window's 100vw before expansion completes,
+   while capping vertical height to the window's granted space so headers never clip on short screens. */
 :root[data-window='desktop-pet'] .pet-hud,
 :root[data-window='desktop-pet'] .pet-permission-card,
 :root[data-window='desktop-pet'] .pet-event-toast,
 :root[data-window='desktop-pet'] .pet-context-menu {
   max-width: none;
+  max-height: var(--pet-overlay-max-height, 430px);
+}
+
+:root[data-window='desktop-pet'] .pet-permission-body,
+:root[data-window='desktop-pet'] .pet-hud-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
 }
 
 @keyframes desktop-pet-overlay-in {

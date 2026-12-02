@@ -7,7 +7,7 @@ export type PetLayout = { bounds: Rect; geometry: DesktopPetGeometry }
 export const PET_PAD_X = 28
 export const PET_PAD_TOP = 32
 export const PET_PAD_BOTTOM = 16
-export const EDGE_SNAP_THRESHOLD = 28
+export const EDGE_SNAP_THRESHOLD = 36
 export const MINI_PEEK_RATIO = 0.56
 export const OVERLAY_GAP = 10
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(Math.max(lo, hi), n))
@@ -41,7 +41,10 @@ export function clampAnchorToWorkArea(anchor: { x: number; y: number }, a: Rect,
 }
 
 export function resolvePetAnchor(saved: PetSavedPosition | null, rememberPosition: boolean, displays: readonly PetDisplay[], primary: PetDisplay, petSize: number, miniEdge: PetEdge | null): PetAnchor {
-  if (!rememberPosition || !saved) return { ...defaultPetAnchor(primary, petSize), ...clampAnchorToWorkArea(defaultPetAnchor(primary, petSize), primary.workArea, petSize, miniEdge) }
+  if (!rememberPosition || !saved) {
+    const fallback = defaultPetAnchor(primary, petSize)
+    return { ...clampAnchorToWorkArea(fallback, primary.workArea, petSize, miniEdge), displayId: fallback.displayId }
+  }
   const display = displays.find((d) => d.id === saved.displayId) ?? displays.find((d) => contains(saved, d.workArea))
   const target = display ?? primary
   const point = display ? saved : { x: primary.workArea.x + saved.relX * primary.workArea.width, y: primary.workArea.y + saved.relY * primary.workArea.height }
@@ -53,12 +56,22 @@ export function toSavedPosition(anchor: PetAnchor, workArea: Rect): PetSavedPosi
     relX: clamp((anchor.x - workArea.x) / Math.max(1, workArea.width), 0, 1), relY: clamp((anchor.y - workArea.y) / Math.max(1, workArea.height), 0, 1) }
 }
 
-export function detectSnapEdge(anchor: PetAnchor, petSize: number, displays: readonly PetDisplay[], primary: PetDisplay, threshold = EDGE_SNAP_THRESHOLD): PetEdge | null {
-  const d = findDisplayForPoint(anchor, displays, primary)
-  const seam = (edge: PetEdge) => displays.some((other) => other.id !== d.id && anchor.y >= other.bounds.y && anchor.y < other.bounds.y + other.bounds.height &&
+export function detectSnapEdge(
+  anchor: PetAnchor,
+  petSize: number,
+  displays: readonly PetDisplay[],
+  primary: PetDisplay,
+  threshold = EDGE_SNAP_THRESHOLD,
+  cursor?: { x: number; y: number }
+): PetEdge | null {
+  const d = findDisplayForPoint(cursor ?? anchor, displays, primary)
+  const y = cursor?.y ?? anchor.y
+  const seam = (edge: PetEdge) => displays.some((other) => other.id !== d.id && y >= other.bounds.y && y < other.bounds.y + other.bounds.height &&
     Math.abs(edge === 'left' ? other.bounds.x + other.bounds.width - d.bounds.x : other.bounds.x - d.bounds.x - d.bounds.width) <= 8)
-  if (Math.abs(anchor.x - petSize / 2 - d.workArea.x) <= threshold && !seam('left')) return 'left'
-  if (Math.abs(anchor.x + petSize / 2 - d.workArea.x - d.workArea.width) <= threshold && !seam('right')) return 'right'
+  const leftHit = anchor.x - petSize / 2 <= d.workArea.x + threshold || (cursor !== undefined && cursor.x <= d.workArea.x + 16)
+  const rightHit = anchor.x + petSize / 2 >= d.workArea.x + d.workArea.width - threshold || (cursor !== undefined && cursor.x >= d.workArea.x + d.workArea.width - 16)
+  if (leftHit && !seam('left')) return 'left'
+  if (rightHit && !seam('right')) return 'right'
   return null
 }
 
@@ -95,7 +108,11 @@ export function computeDesktopPetLayout(params: { anchor: PetAnchor; petSize: nu
     left = Math.min(left, ox); right = Math.max(right, ox + width)
     top = Math.min(top, oy); bottom = Math.max(bottom, oy + height)
   }
-  const bounds = { x: Math.round(left), y: Math.round(top), width: Math.max(48, Math.round(right - left)), height: Math.max(48, Math.round(bottom - top)) }
+  const width = Math.max(48, Math.round(right - left))
+  const height = Math.max(48, Math.round(bottom - top))
+  const bx = clamp(Math.round(left), a.x, a.x + Math.max(0, a.width - width))
+  const by = clamp(Math.round(top), a.y, a.y + Math.max(0, a.height - height))
+  const bounds = { x: bx, y: by, width, height }
   return { bounds, geometry: { windowWidth: bounds.width, windowHeight: bounds.height,
     petLeft: Math.round(x - bounds.x), petTop: Math.round(y - bounds.y), petSize: size, overlaySide, overlayAlign,
     miniEdge, peekExpanded: expanded, displayId: display.id, position: toSavedPosition({ ...center, displayId: display.id }, a) } }
