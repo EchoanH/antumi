@@ -173,12 +173,14 @@ export function DesktopPetWindow() {
     () => deriveCompanionState(snapshot),
     [snapshot, locale]
   )
-  const activePermissionQueue = useMemo(
-    () => selectDesktopPetPendingRequests(summary.pendingQueue, viewing).backgroundPendingQueue,
+  // Active (non-dismissed) requests drive both the bubble and main-window fallback navigation so dismissed requests never navigate.
+  const { backgroundPendingQueue: activePermissionQueue, target: pendingRequestTarget } = useMemo(
+    () => selectDesktopPetPendingRequests(summary.pendingQueue, viewing),
     [summary.pendingQueue, viewing]
   )
-  const { backgroundPendingQueue, target: pendingRequestTarget } = useMemo(
-    () => selectDesktopPetPendingRequests(allPendingSummary.pendingQueue, viewing),
+  // Unfiltered background requests allow explicitly reopening a collapsed bubble without duplicating viewed chats.
+  const reopenPendingQueue = useMemo(
+    () => selectDesktopPetPendingRequests(allPendingSummary.pendingQueue, viewing).backgroundPendingQueue,
     [allPendingSummary.pendingQueue, viewing]
   )
   const permissionVisible = activePermissionQueue.length > 0 && (permissionForced || (petShowPermissionBubble && !petDnd))
@@ -499,13 +501,13 @@ export function DesktopPetWindow() {
   const openPendingRequests = useCallback(() => {
     setHudMode('closed')
     setMenuOpen(false)
-    if (backgroundPendingQueue.length === 0) {
+    if (reopenPendingQueue.length === 0) {
       if (pendingRequestTarget) openTarget(pendingRequestTarget)
       return
     }
     setDismissedRequests(new Set())
     setPermissionForced(true)
-  }, [backgroundPendingQueue.length, pendingRequestTarget, openTarget])
+  }, [reopenPendingQueue.length, pendingRequestTarget, openTarget])
 
   const dismissPermissionEntry = useCallback((entry: PopupEntry) => {
     const key = popupKey(entry.conversationId, entry.request)
@@ -515,7 +517,7 @@ export function DesktopPetWindow() {
 
   const handlePetClick = useCallback(() => {
     setMenuOpen(false)
-    if (backgroundPendingQueue.length > 0 && petShowPermissionBubble && !petDnd && !permissionVisible) {
+    if (reopenPendingQueue.length > 0 && petShowPermissionBubble && !petDnd && !permissionVisible) {
       openPendingRequests()
       return
     }
@@ -524,7 +526,7 @@ export function DesktopPetWindow() {
       return
     }
     if (!reduced) setOneShotPose('waving')
-  }, [backgroundPendingQueue.length, petShowPermissionBubble, petDnd, permissionVisible, openPendingRequests, petShowHud, reduced])
+  }, [reopenPendingQueue.length, petShowPermissionBubble, petDnd, permissionVisible, openPendingRequests, petShowHud, reduced])
 
   const handlePetClickRef = useRef(handlePetClick)
   handlePetClickRef.current = handlePetClick

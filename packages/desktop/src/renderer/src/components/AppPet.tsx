@@ -12,7 +12,7 @@ import {
 } from '../core-store'
 import { pickFolder } from '../desktop-bridge'
 import { useLocale } from '../i18n'
-import { computeInAppOverlayBounds, deriveCompanionState } from '../pet-companion-state'
+import { computeInAppOverlayBounds, deriveCompanionState, selectDesktopPetPendingRequests } from '../pet-companion-state'
 import { PetEventTracker, type PetNoticeEvent } from '../pet-events'
 import type { Spot } from '../pet-path'
 import { playPetSound } from '../pet-sound'
@@ -185,13 +185,14 @@ export function AppPet() {
     [activeInApp, snapshot, locale]
   )
 
-  // Never duplicate PendingRequests for a conversation the user is already viewing in ChatDock.
-  const activePermissionQueue = useMemo(
-    () => (summary?.pendingQueue ?? []).filter((entry) => !visibleIds.has(entry.conversationId)),
+  // Never duplicate PendingRequests for a conversation the user is already viewing in ChatDock,
+  // and never navigate to a request the user explicitly dismissed.
+  const { backgroundPendingQueue: activePermissionQueue, target: pendingRequestTarget } = useMemo(
+    () => selectDesktopPetPendingRequests(summary?.pendingQueue ?? [], visibleIds),
     [summary?.pendingQueue, visibleIds]
   )
-  const backgroundPendingCount = useMemo(
-    () => (allPendingSummary?.pendingQueue ?? []).filter((entry) => !visibleIds.has(entry.conversationId)).length,
+  const reopenPendingCount = useMemo(
+    () => selectDesktopPetPendingRequests(allPendingSummary?.pendingQueue ?? [], visibleIds).backgroundPendingQueue.length,
     [allPendingSummary?.pendingQueue, visibleIds]
   )
   const permissionVisible = activeInApp && !settingsOpen && !guiding && !stageHidden && activePermissionQueue.length > 0 && (permissionForced || (showPermissionBubble && !dnd))
@@ -282,14 +283,13 @@ export function AppPet() {
   const openPendingRequests = useCallback(() => {
     setHudMode('closed')
     setMenuAt(null)
-    if (backgroundPendingCount === 0) {
-      const first = allPendingSummary?.pendingQueue[0]
-      if (first) openTarget(first.target)
+    if (reopenPendingCount === 0) {
+      if (pendingRequestTarget) openTarget(pendingRequestTarget)
       return
     }
     setDismissedRequests(new Set())
     setPermissionForced(true)
-  }, [backgroundPendingCount, allPendingSummary?.pendingQueue, openTarget])
+  }, [reopenPendingCount, pendingRequestTarget, openTarget])
 
   const dismissPermissionEntry = useCallback((entry: PopupEntry) => {
     const key = popupKey(entry.conversationId, entry.request)
@@ -324,7 +324,7 @@ export function AppPet() {
 
   const handlePetClick = useCallback(() => {
     setMenuAt(null)
-    if (backgroundPendingCount > 0 && showPermissionBubble && !dnd && !permissionVisible) {
+    if (reopenPendingCount > 0 && showPermissionBubble && !dnd && !permissionVisible) {
       openPendingRequests()
       return
     }
@@ -333,7 +333,7 @@ export function AppPet() {
       return
     }
     stageRef.current?.play('greet')
-  }, [backgroundPendingCount, showPermissionBubble, dnd, permissionVisible, openPendingRequests, showHud])
+  }, [reopenPendingCount, showPermissionBubble, dnd, permissionVisible, openPendingRequests, showHud])
 
   if (!activeInApp || settingsOpen || guiding || !summary || !allPendingSummary) return null
 

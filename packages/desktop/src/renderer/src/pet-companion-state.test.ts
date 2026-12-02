@@ -39,8 +39,16 @@ describe('desktop pet pending requests', () => {
     expect(selectDesktopPetPendingRequests(pendingQueue, new Set())).toEqual({ backgroundPendingQueue: pendingQueue, target: null })
   })
 
-  it('has no bubble or navigation target when there are no pending requests', () => {
+  it('has no bubble or navigation target when there are no pending requests or all requests are dismissed', () => {
     expect(selectDesktopPetPendingRequests([], new Set(['viewed']))).toEqual({ backgroundPendingQueue: [], target: null })
+    const dismissed = new Set([popupKey('viewed', request), popupKey('background', request)])
+    const activeSummary = deriveCompanionState(snapshot([
+      chat('viewed', { chat: { turn: 'awaiting', request } }),
+      chat('background', { chat: { turn: 'awaiting', request } })
+    ]), dismissed)
+    expect(selectDesktopPetPendingRequests(activeSummary.pendingQueue, new Set(['viewed']))).toEqual({
+      backgroundPendingQueue: [], target: null
+    })
   })
 })
 
