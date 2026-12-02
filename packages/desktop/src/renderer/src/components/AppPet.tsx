@@ -7,11 +7,12 @@ import {
   openOverview,
   selectTask,
   setSettingsOpen,
-  useCore
+  useCore,
+  visibleConversationIds
 } from '../core-store'
 import { pickFolder } from '../desktop-bridge'
 import { useLocale } from '../i18n'
-import { deriveCompanionState } from '../pet-companion-state'
+import { computeInAppOverlayBounds, deriveCompanionState } from '../pet-companion-state'
 import { PetEventTracker, type PetNoticeEvent } from '../pet-events'
 import type { Spot } from '../pet-path'
 import { playPetSound } from '../pet-sound'
@@ -28,17 +29,27 @@ import { PetStatusBadge } from './PetStatusBadge'
 
 const HOVER_OPEN_MS = 320
 const HOVER_CLOSE_MS = 280
+const INAPP_OVERLAY_DIMS = {
+  permission: { width: 380, maxHeight: 430 },
+  hud: { width: 316, maxHeight: 380 },
+  speech: { width: 276, maxHeight: 160 }
+} as const
 
-function computeInAppOverlayStyle(spot: Spot, petSize: number, estWidth: number, estHeight: number): CSSProperties {
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 800
-  const left = Math.max(12, Math.min(vw - estWidth - 12, spot.x - estWidth / 2))
-  const aboveY = spot.y - petSize - 12
-  if (aboveY >= estHeight + 12) {
-    return { left, bottom: Math.max(12, vh - aboveY) }
+type OverlayStyle = CSSProperties & { '--pet-overlay-max-height'?: string }
+
+function toInAppOverlayStyle(
+  spot: Spot,
+  petSize: number,
+  estWidth: number,
+  targetHeight: number,
+  viewport: { width: number; height: number }
+): OverlayStyle {
+  const bounds = computeInAppOverlayBounds(spot, petSize, estWidth, targetHeight, viewport)
+  return {
+    left: bounds.left,
+    ...(bounds.bottom !== undefined ? { bottom: bounds.bottom } : { top: bounds.top }),
+    '--pet-overlay-max-height': `${bounds.maxHeight}px`
   }
-  const belowTop = Math.min(vh - estHeight - 12, Math.max(12, spot.y + 12))
-  return { left, top: belowTop }
 }
 
 export function AppPet() {
@@ -52,8 +63,19 @@ export function AppPet() {
   const notifyEvents = usePreferences((s) => s.petNotifyEvents)
   const notifySound = usePreferences((s) => s.petNotifySound)
   const dnd = usePreferences((s) => s.petDnd)
+  const splitPanes = usePreferences((s) => s.splitPanes)
 
   const settingsOpen = useCore((s) => s.settingsOpen)
+  const worktreesOpen = useCore((s) => s.worktreesOpen)
+  const routinesOpen = useCore((s) => s.routinesOpen)
+  const overviewOpen = useCore((s) => s.overviewOpen)
+  const inboxOpen = useCore((s) => s.inboxOpen)
+  const conversationDraft = useCore((s) => s.conversationDraft)
+  const section = useCore((s) => s.section)
+  const selectedConversationId = useCore((s) => s.selectedConversationId)
+  const selectedId = useCore((s) => s.selectedId)
+  const view = useCore((s) => s.view)
+  const taskMemberConversationId = useCore((s) => s.taskMemberConversationId)
   const guiding = usePreferences((s) => s.setup.status === 'active')
   const tasks = useCore((s) => s.tasks)
   const conversations = useCore((s) => s.conversations)
@@ -74,6 +96,12 @@ export function AppPet() {
   trackerRef.current ??= new PetEventTracker()
 
   const [spot, setSpot] = useState<Spot>({ x: 100, y: 680 })
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 800
+  }))
+  const [windowFocused, setWindowFocused] = useState(() => (typeof document !== 'undefined' ? document.hasFocus() : true))
+  const [stageHidden, setStageHidden] = useState(false)
   const [dismissedRequests, setDismissedRequests] = useState<ReadonlySet<string>>(() => new Set())
   const [pickedRequestId, setPickedRequestId] = useState<string | null>(null)
   const [permissionForced, setPermissionForced] = useState(false)
@@ -85,6 +113,64 @@ export function AppPet() {
   const hoverCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const hoveringPet = useRef(false)
   const hoveringOverlay = useRef(false)
+
+  useEffect(() => () => trackerRef.current?.reset(), [])
+
+  useEffect(() => {
+    const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight })
+    const syncFocus = () => setWindowFocused(!document.hidden && document.hasFocus())
+    window.addEventListener('resize', onResize)
+    window.addEventListener('focus', syncFocus)
+    window.addEventListener('blur', syncFocus)
+    document.addEventListener('visibilitychange', syncFocus)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      window.removeEventListener('focus', syncFocus)
+      window.removeEventListener('blur', syncFocus)
+      document.removeEventListener('visibilitychange', syncFocus)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!stageHidden) return
+    setMenuAt(null)
+    setHudMode((mode) => (mode === 'hover' ? 'closed' : mode))
+  }, [stageHidden])
+
+  const visibleIds = useMemo(
+    () =>
+      visibleConversationIds({
+        section,
+        selectedConversationId,
+        selectedId,
+        view,
+        taskMemberConversationId,
+        tasks,
+        conversations,
+        settingsOpen,
+        worktreesOpen,
+        routinesOpen,
+        overviewOpen,
+        inboxOpen,
+        conversationDraft
+      }),
+    [
+      section,
+      selectedConversationId,
+      selectedId,
+      view,
+      taskMemberConversationId,
+      tasks,
+      conversations,
+      settingsOpen,
+      worktreesOpen,
+      routinesOpen,
+      overviewOpen,
+      inboxOpen,
+      conversationDraft,
+      splitPanes
+    ]
+  )
 
   const snapshot = useMemo(
     () => ({ tasks, conversations, unseen, squadRuns, agentProfiles, workFailure }),
@@ -99,8 +185,16 @@ export function AppPet() {
     [activeInApp, snapshot, locale]
   )
 
-  const activePermissionQueue = summary?.pendingQueue ?? []
-  const permissionVisible = activeInApp && !settingsOpen && !guiding && activePermissionQueue.length > 0 && (permissionForced || (showPermissionBubble && !dnd))
+  // Never duplicate PendingRequests for a conversation the user is already viewing in ChatDock.
+  const activePermissionQueue = useMemo(
+    () => (summary?.pendingQueue ?? []).filter((entry) => !visibleIds.has(entry.conversationId)),
+    [summary?.pendingQueue, visibleIds]
+  )
+  const backgroundPendingCount = useMemo(
+    () => (allPendingSummary?.pendingQueue ?? []).filter((entry) => !visibleIds.has(entry.conversationId)).length,
+    [allPendingSummary?.pendingQueue, visibleIds]
+  )
+  const permissionVisible = activeInApp && !settingsOpen && !guiding && !stageHidden && activePermissionQueue.length > 0 && (permissionForced || (showPermissionBubble && !dnd))
 
   // Reset event tracker when leaving in-app mode so re-entering never replays old notices.
   useEffect(() => {
@@ -122,7 +216,8 @@ export function AppPet() {
     const events = trackerRef.current?.update(snapshot, {
       dnd,
       notifyEvents,
-      permissionBubbleActive: showPermissionBubble && !dnd
+      permissionBubbleActive: showPermissionBubble && !dnd,
+      suppressConversationIds: windowFocused ? visibleIds : undefined
     }) ?? []
     if (events.length === 0) return
     const latest = events[events.length - 1]
@@ -132,7 +227,7 @@ export function AppPet() {
     if (latest.kind === 'completed' && !dnd && !reduced) {
       stageRef.current?.play('greet')
     }
-  }, [activeInApp, snapshot, dnd, notifyEvents, notifySound, showPermissionBubble, reduced])
+  }, [activeInApp, snapshot, dnd, notifyEvents, notifySound, showPermissionBubble, reduced, windowFocused, visibleIds])
 
   useEffect(() => {
     if (!notice) return
@@ -185,12 +280,16 @@ export function AppPet() {
   }, [])
 
   const openPendingRequests = useCallback(() => {
-    if ((allPendingSummary?.pendingQueue.length ?? 0) === 0) return
-    setDismissedRequests(new Set())
     setHudMode('closed')
     setMenuAt(null)
+    if (backgroundPendingCount === 0) {
+      const first = allPendingSummary?.pendingQueue[0]
+      if (first) openTarget(first.target)
+      return
+    }
+    setDismissedRequests(new Set())
     setPermissionForced(true)
-  }, [allPendingSummary?.pendingQueue.length])
+  }, [backgroundPendingCount, allPendingSummary?.pendingQueue, openTarget])
 
   const dismissPermissionEntry = useCallback((entry: PopupEntry) => {
     const key = popupKey(entry.conversationId, entry.request)
@@ -209,7 +308,7 @@ export function AppPet() {
     hoveringPet.current = hovering
     clearHoverTimers()
     if (hovering) {
-      if (showHud && !menuAt && !permissionVisible && hudMode === 'closed') {
+      if (showHud && !stageHidden && !menuAt && !permissionVisible && hudMode === 'closed') {
         hoverOpenTimer.current = setTimeout(() => {
           if (hoveringPet.current) setHudMode('hover')
         }, HOVER_OPEN_MS)
@@ -221,11 +320,11 @@ export function AppPet() {
         }
       }, HOVER_CLOSE_MS)
     }
-  }, [clearHoverTimers, showHud, menuAt, permissionVisible, hudMode])
+  }, [clearHoverTimers, showHud, stageHidden, menuAt, permissionVisible, hudMode])
 
   const handlePetClick = useCallback(() => {
     setMenuAt(null)
-    if ((allPendingSummary?.pendingQueue.length ?? 0) > 0 && showPermissionBubble && !dnd && !permissionVisible) {
+    if (backgroundPendingCount > 0 && showPermissionBubble && !dnd && !permissionVisible) {
       openPendingRequests()
       return
     }
@@ -234,30 +333,34 @@ export function AppPet() {
       return
     }
     stageRef.current?.play('greet')
-  }, [allPendingSummary?.pendingQueue.length, showPermissionBubble, dnd, permissionVisible, openPendingRequests, showHud])
+  }, [backgroundPendingCount, showPermissionBubble, dnd, permissionVisible, openPendingRequests, showHud])
 
   if (!activeInApp || settingsOpen || guiding || !summary || !allPendingSummary) return null
 
-  const overlayKind = menuAt
-    ? 'menu'
-    : permissionVisible
-      ? 'permission'
-      : hudMode !== 'closed' && showHud
-        ? 'hud'
-        : notice && !dnd
-          ? 'speech'
-          : 'none'
+  const overlayKind = stageHidden
+    ? 'none'
+    : menuAt
+      ? 'menu'
+      : permissionVisible
+        ? 'permission'
+        : hudMode !== 'closed' && showHud
+          ? 'hud'
+          : notice && !dnd
+            ? 'speech'
+            : 'none'
 
-  const overlayStyle: CSSProperties = menuAt
+  const menuMaxHeight = Math.max(120, Math.min(360, viewport.height - 24))
+  const overlayStyle: OverlayStyle = menuAt
     ? {
-        left: Math.max(12, Math.min((typeof window !== 'undefined' ? window.innerWidth : 1280) - 248, menuAt.x)),
-        top: Math.max(12, Math.min((typeof window !== 'undefined' ? window.innerHeight : 800) - 340, menuAt.y))
+        left: Math.max(12, Math.min(viewport.width - 248, menuAt.x)),
+        top: Math.max(12, Math.min(viewport.height - menuMaxHeight - 12, menuAt.y)),
+        '--pet-overlay-max-height': `${menuMaxHeight}px`
       }
     : overlayKind === 'permission'
-      ? computeInAppOverlayStyle(spot, size, 380, 320)
+      ? toInAppOverlayStyle(spot, size, INAPP_OVERLAY_DIMS.permission.width, INAPP_OVERLAY_DIMS.permission.maxHeight, viewport)
       : overlayKind === 'hud'
-        ? computeInAppOverlayStyle(spot, size, 316, 320)
-        : computeInAppOverlayStyle(spot, size, 276, 92)
+        ? toInAppOverlayStyle(spot, size, INAPP_OVERLAY_DIMS.hud.width, INAPP_OVERLAY_DIMS.hud.maxHeight, viewport)
+        : toInAppOverlayStyle(spot, size, INAPP_OVERLAY_DIMS.speech.width, INAPP_OVERLAY_DIMS.speech.maxHeight, viewport)
 
   return (
     <>
@@ -276,6 +379,7 @@ export function AppPet() {
         onPetContextMenu={(at) => { setHudMode('closed'); setMenuAt(at) }}
         onPetHoverChange={handlePetHover}
         onSpotChange={setSpot}
+        onHiddenChange={setStageHidden}
       />
 
       {overlayKind !== 'none' && (

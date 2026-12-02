@@ -65,7 +65,7 @@ function RequestTabLabel({ item }: { item: RequestItem }) {
 
 // The requests waiting on the user, in the composer's place: one at a time, behind a tab each when
 // there are several, so the newest cannot push the rest out of reach.
-export function PendingRequests({ conversation, pending, tools, modes, escapeToSkip = true }: { conversation: Conversation; pending: readonly RequestItem[]; tools: ReadonlyMap<string, ToolItem>; modes: readonly string[]; escapeToSkip?: boolean }) {
+export function PendingRequests({ conversation, pending, tools, modes, escapeToSkip = true, autoFocus = true }: { conversation: Conversation; pending: readonly RequestItem[]; tools: ReadonlyMap<string, ToolItem>; modes: readonly string[]; escapeToSkip?: boolean; autoFocus?: boolean }) {
   const [activeKey, setActiveKey] = useState<string | null>(null)
   const shown = pending.find((item) => itemKey(item) === activeKey) ?? pending[0]
   if (!shown) return null
@@ -90,10 +90,10 @@ export function PendingRequests({ conversation, pending, tools, modes, escapeToS
         </div>
       )}
       {shown.kind === 'question'
-        ? <ChatQuestionCard key={itemKey(shown)} conversationId={conversation.id} item={shown} escapeToSkip={escapeToSkip} />
+        ? <ChatQuestionCard key={itemKey(shown)} conversationId={conversation.id} item={shown} escapeToSkip={escapeToSkip} autoFocus={autoFocus} />
         : isPlanApproval(shown)
           ? <ChatPlanCard key={itemKey(shown)} conversationId={conversation.id} item={shown} modes={modes} />
-          : <ChatApprovalCard singleApproval={Boolean(conversation.helperOf)} key={itemKey(shown)} conversationId={conversation.id} item={shown} tool={shown.toolItemId ? tools.get(shown.toolItemId) : undefined} />}
+          : <ChatApprovalCard singleApproval={Boolean(conversation.helperOf)} key={itemKey(shown)} conversationId={conversation.id} item={shown} tool={shown.toolItemId ? tools.get(shown.toolItemId) : undefined} autoFocus={autoFocus} />}
     </div>
   )
 }

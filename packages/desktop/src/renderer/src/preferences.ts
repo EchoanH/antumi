@@ -262,6 +262,8 @@ export const DEFAULT_PREFERENCES: Preferences = Preferences.parse({})
 
 export const usePreferences = create<Preferences>()(() => load())
 
+let syncingFromStorage = false
+
 // Another window of the app changed them (the card of waiting requests follows the main window's
 // theme and settings); storage events come only from other windows.
 export function followPreferences(): void {
@@ -273,13 +275,20 @@ export function followPreferences(): void {
     if (!islandChosen) usePreferences.setState({ island: mode })
   }).catch(() => {})
   window.addEventListener('storage', (event) => {
-    if (event.key === STORAGE_KEY) usePreferences.setState(load())
+    if (event.key !== STORAGE_KEY) return
+    syncingFromStorage = true
+    try {
+      usePreferences.setState(load())
+    } finally {
+      syncingFromStorage = false
+    }
   })
 }
 
 // Every window holds its own copy, so each writes only what it changed onto what is stored: a whole
 // copy would put back what another window changed a moment ago (or a version this one doesn't know).
 usePreferences.subscribe((preferences, previous) => {
+  if (syncingFromStorage) return
   const changed = Object.fromEntries(Object.entries(preferences).filter(([key, value]) => value !== Reflect.get(previous, key)))
   if (Object.keys(changed).length === 0) return
   try {

@@ -9,13 +9,16 @@ import {
   onDesktopPetAttention,
   onDesktopPetGeometry,
   onDesktopPetMainState,
+  onDesktopPetMiniChanged,
+  onDesktopPetPositionSaved,
+  onDesktopPetViewing,
   sendDesktopPetAction,
   setDesktopPetInteractive,
   setDesktopPetMini,
   syncDesktopPet
 } from '../desktop-bridge'
 import { t, useLocale } from '../i18n'
-import { deriveCompanionState, mergeDesktopPetUnseen } from '../pet-companion-state'
+import { deriveCompanionState, mergeDesktopPetUnseen, resolveEffectiveMiniEdge } from '../pet-companion-state'
 import { PetEventTracker, type PetNoticeEvent } from '../pet-events'
 import { playPetSound } from '../pet-sound'
 import { setPreference, usePreferences } from '../preferences'
@@ -33,6 +36,7 @@ import './desktop-pet.css'
 
 const useDesktopPetGeometry = create<DesktopPetGeometry | null>()(() => null)
 const useDesktopPetUnseen = create<Readonly<Record<string, true>>>()(() => ({}))
+const useDesktopPetViewing = create<ReadonlySet<string>>()(() => new Set())
 const useDesktopPetMainAlive = create<boolean>()(() => true)
 
 export function followDesktopPet(): () => void {
@@ -44,11 +48,23 @@ export function followDesktopPet(): () => void {
     // Authoritative unseen state from the main window supersedes any local fallback accumulated while main was closed.
     useCore.setState({ unseen: {} })
   })
-  const unsubMainState = onDesktopPetMainState((alive) => useDesktopPetMainAlive.setState(alive, true))
+  const unsubViewing = onDesktopPetViewing((ids) => useDesktopPetViewing.setState(new Set(ids), true))
+  const unsubMainState = onDesktopPetMainState((alive) => {
+    useDesktopPetMainAlive.setState(alive, true)
+    if (!alive) useDesktopPetViewing.setState(new Set(), true)
+  })
+  // When macOS closes the main window, main forwards saved drag/mini updates here so shared localStorage stays current.
+  const unsubPosition = onDesktopPetPositionSaved((position) => {
+    if (usePreferences.getState().petRememberPosition) setPreference('petSavedPosition', position)
+  })
+  const unsubMini = onDesktopPetMiniChanged((edge) => setPreference('petMiniEdge', edge))
   return () => {
     unsubGeometry()
     unsubAttention()
+    unsubViewing()
     unsubMainState()
+    unsubPosition()
+    unsubMini()
   }
 }
 
@@ -91,6 +107,7 @@ export function DesktopPetWindow() {
   const locale = useLocale((s) => s.locale)
   const geometry = useDesktopPetGeometry()
   const hostUnseen = useDesktopPetUnseen()
+  const viewing = useDesktopPetViewing()
   const mainAlive = useDesktopPetMainAlive()
   const coreUnseen = useCore((s) => s.unseen)
   const unseen = useMemo(
@@ -156,7 +173,10 @@ export function DesktopPetWindow() {
     () => deriveCompanionState(snapshot),
     [snapshot, locale]
   )
-  const activePermissionQueue = summary.pendingQueue
+  const activePermissionQueue = useMemo(
+    () => (permissionForced ? summary.pendingQueue : summary.pendingQueue.filter((entry) => !viewing.has(entry.conversationId))),
+    [permissionForced, summary.pendingQueue, viewing]
+  )
   const permissionVisible = activePermissionQueue.length > 0 && (permissionForced || (petShowPermissionBubble && !petDnd))
 
   // Release forced permission view once every pending request has been resolved or dismissed.
@@ -169,7 +189,8 @@ export function DesktopPetWindow() {
     const events = trackerRef.current?.update(snapshot, {
       dnd: petDnd,
       notifyEvents: petNotifyEvents,
-      permissionBubbleActive: petShowPermissionBubble && !petDnd
+      permissionBubbleActive: petShowPermissionBubble && !petDnd,
+      suppressConversationIds: viewing.size > 0 ? viewing : undefined
     }) ?? []
     if (events.length === 0) return
     const latest = events[events.length - 1]
@@ -179,7 +200,7 @@ export function DesktopPetWindow() {
     if (latest.kind === 'completed' && !petDnd && !reduced) {
       setOneShotPose('jumping')
     }
-  }, [snapshot, petDnd, petNotifyEvents, petNotifySound, petShowPermissionBubble, reduced])
+  }, [snapshot, petDnd, petNotifyEvents, petNotifySound, petShowPermissionBubble, reduced, viewing])
 
   useEffect(() => {
     if (!oneShotPose) return
@@ -225,7 +246,7 @@ export function DesktopPetWindow() {
     }
   }, [summary.state, dragging, menuOpen, hudMode, petDnd, petLevel, reduced])
 
-  const miniEdge = geometry?.miniEdge ?? petMiniEdge
+  const miniEdge = resolveEffectiveMiniEdge(geometry, petMiniEdge)
   const overlayKind: PetOverlayKind = dragging
     ? 'none'
     : menuOpen
@@ -239,12 +260,31 @@ export function DesktopPetWindow() {
             : 'none'
   const peekExpanded = Boolean(miniEdge && (peekHovered || overlayKind !== 'none'))
 
+  // Transparent space must keep passing clicks through even while an input inside an overlay holds focus;
+  // only an active drag or a pointer directly over an interactive surface enables mouse capture.
   const syncInteractive = useCallback((next: boolean) => {
-    const effective = draggingRef.current || focusedInside.current || next
+    const effective = draggingRef.current || next
     if (lastInteractive.current === effective) return
     lastInteractive.current = effective
     setDesktopPetInteractive(effective)
   }, [])
+
+  // When an overlay disappears (for example a permission resolved in main), release any stale hover/focus lock.
+  useEffect(() => {
+    if (overlayKind === 'none') {
+      pointerOverOverlay.current = false
+      const active = document.activeElement
+      if (!(active instanceof Element && active.closest('[data-pet-interactive]'))) {
+        focusedInside.current = false
+      }
+      syncInteractive(pointerOverPet.current)
+    }
+  }, [overlayKind, syncInteractive])
+
+  // On macOS panel windows, focus the window when the user explicitly opens the context menu so clicking elsewhere blurs and closes it.
+  useEffect(() => {
+    if (menuOpen && typeof window !== 'undefined') window.focus()
+  }, [menuOpen])
 
   // Hit-test transparent regions vs interactive surfaces using forwarded mousemove events.
   useEffect(() => {
@@ -267,7 +307,6 @@ export function DesktopPetWindow() {
     const onFocusIn = (event: FocusEvent) => {
       if (event.target instanceof Element && event.target.closest('[data-pet-interactive]')) {
         focusedInside.current = true
-        syncInteractive(true)
       }
     }
     const onFocusOut = (event: FocusEvent) => {
@@ -469,7 +508,8 @@ export function DesktopPetWindow() {
 
   const handlePetClick = useCallback(() => {
     setMenuOpen(false)
-    if (allPendingSummary.pendingQueue.length > 0 && petShowPermissionBubble && !petDnd && !permissionVisible) {
+    const unviewedPending = allPendingSummary.pendingQueue.some((entry) => !viewing.has(entry.conversationId))
+    if (unviewedPending && petShowPermissionBubble && !petDnd && !permissionVisible) {
       openPendingRequests()
       return
     }
@@ -478,7 +518,7 @@ export function DesktopPetWindow() {
       return
     }
     if (!reduced) setOneShotPose('waving')
-  }, [allPendingSummary.pendingQueue.length, petShowPermissionBubble, petDnd, permissionVisible, openPendingRequests, petShowHud, reduced])
+  }, [allPendingSummary.pendingQueue, viewing, petShowPermissionBubble, petDnd, permissionVisible, openPendingRequests, petShowHud, reduced])
 
   const handlePetClickRef = useRef(handlePetClick)
   handlePetClickRef.current = handlePetClick

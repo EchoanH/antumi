@@ -361,9 +361,11 @@ const desktopPet = new DesktopPetWindow({
   },
   onPositionSaved: (position) => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('antumi:desktop-pet-position-saved', position)
+    else desktopPet.notifyPositionSaved(position)
   },
   onMiniChanged: (edge) => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('antumi:desktop-pet-mini-changed', edge)
+    else desktopPet.notifyMiniChanged(edge)
   }
 })
 
@@ -874,6 +876,11 @@ ipcMain.on('antumi:desktop-pet-attention', (event, unseen: unknown) => {
   if (!fromMain(event.sender)) return
   const parsed = PopupAttention.safeParse(unseen)
   if (parsed.success) desktopPet.setAttention(parsed.data)
+})
+ipcMain.on('antumi:desktop-pet-viewing', (event, viewing: unknown) => {
+  if (!fromMain(event.sender)) return
+  const parsed = PopupAttention.safeParse(viewing)
+  if (parsed.success) desktopPet.setViewing(parsed.data)
 })
 ipcMain.handle('antumi:desktop-pet-reset-position', (event) => {
   if (fromMain(event.sender) || desktopPet.owns(event.sender)) desktopPet.resetPosition()

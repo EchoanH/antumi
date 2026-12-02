@@ -891,6 +891,49 @@ export function markRoutineRunSeen(conversationId: string): void {
   void rpc.call('routines.markSeen', { runId: conversationId }).catch(() => {})
 }
 
+// Conversations currently open in front of the user inside the main window (including split panes
+// and an active task's chat or inspected squad member chat). Empty while a full-pane view covers them.
+export function visibleConversationIds(
+  s: Pick<
+    CoreState,
+    | 'section'
+    | 'selectedConversationId'
+    | 'selectedId'
+    | 'view'
+    | 'taskMemberConversationId'
+    | 'tasks'
+    | 'conversations'
+    | 'settingsOpen'
+    | 'worktreesOpen'
+    | 'routinesOpen'
+    | 'overviewOpen'
+    | 'inboxOpen'
+    | 'conversationDraft'
+  >
+): ReadonlySet<string> {
+  const ids = new Set<string>()
+  if (s.settingsOpen || s.worktreesOpen || s.routinesOpen || s.overviewOpen || s.inboxOpen || s.conversationDraft) return ids
+  if (s.section === 'conversations') {
+    if (s.selectedConversationId) ids.add(s.selectedConversationId)
+    const panes = shownPanes(savedPanes(), s.selectedConversationId)
+    if (panes) {
+      for (const id of panes) if (s.conversations[id]) ids.add(id)
+    }
+  } else if (s.section === 'tasks' && s.view === 'chat' && s.selectedId !== null) {
+    const task = s.tasks[s.selectedId]
+    if (s.taskMemberConversationId && s.conversations[s.taskMemberConversationId]) {
+      ids.add(s.taskMemberConversationId)
+    }
+    if (task?.conversationId) {
+      ids.add(task.conversationId)
+    } else {
+      const owned = Object.values(s.conversations).find((c) => c.taskId === s.selectedId && !isHelper(c))
+      if (owned) ids.add(owned.id)
+    }
+  }
+  return ids
+}
+
 // A turn that was going and is now over, in a conversation the user is not looking at. A
 // routine's conversation is left out: core keeps whether its run was looked at.
 function finishedUnseen(s: CoreState, previous: Conversation | undefined, next: Conversation): boolean {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { AgentProfile, Squad, SquadRun, Task, type Conversation } from '@antumi/protocol'
-import { companionMood, deriveCompanionState, type CompanionSnapshot } from './pet-companion-state'
+import { companionMood, computeInAppOverlayBounds, deriveCompanionState, resolveEffectiveMiniEdge, type CompanionSnapshot } from './pet-companion-state'
 import { popupKey } from './request-popup'
 
 const chat = (id: string, patch: Partial<Conversation> = {}): Conversation => ({
@@ -95,5 +95,52 @@ describe('companion state', () => {
     const profile = AgentProfile.parse({ id: id(9), name: 'Architect', agent: 'claude', capability: 'readOnly', archivedAt: null, createdAt: 1, updatedAt: 1 })
     const result = deriveCompanionState(snapshot([chat('a', { profile, projectPaths: ['D:/project'] })]))
     expect(result.sessions[0]).toMatchObject({ agentName: 'Architect', profileId: profile.id, projectPath: 'D:/project', projectName: 'project' })
+  })
+  it('ignores non-zero exits and workFailure on done/abandoned tasks and exited stale questions', () => {
+    for (const status of ['done', 'abandoned'] as const) {
+      const task = Task.parse({ id: 't', title: 'Task', details: '', status, repos: [], dependsOn: [], agent: 'claude', conversationId: 'a', createdAt: 1, updatedAt: 1 })
+      const exited = chat('a', { taskId: 't', sessionId: null, lastExit: { code: 137, at: 5 } })
+      const workFailure = { id: 'wf', conversationId: 'a', kind: 'turn' as const }
+      expect(deriveCompanionState(snapshot([exited], { tasks: { t: task }, unseen: { a: true }, workFailure }))).toMatchObject({
+        state: 'idle', failedCount: 0, unreadCount: 0
+      })
+    }
+    const staleQuestion = chat('q', { sessionId: null, chat: { turn: 'idle', request: { ...request, kind: 'question', async: true } } })
+    expect(deriveCompanionState(snapshot([staleQuestion]))).toMatchObject({ state: 'idle', waitingCount: 0, sessions: [{ state: 'idle', pendingCount: 0 }] })
+  })
+  it('excludes discussions, channels, routines, subagent crashes and redundant squad member rows', () => {
+    const subagentCrash = chat('sub', { parentConversationId: 'parent', sessionId: null, lastExit: { code: 1, at: 3 } })
+    const discussion = chat('disc', { discussionId: id(10), chat: { turn: 'running' } })
+    const routine = chat('rt', { routineId: id(11), chat: { turn: 'running' } })
+    const channel = chat('ch', { channel: { platform: 'slack', channelId: 'C1', asker: 'alice', place: '#general' }, chat: { turn: 'running' } })
+    expect(deriveCompanionState(snapshot([subagentCrash, discussion, routine, channel]))).toMatchObject({ state: 'idle', failedCount: 0, activeCount: 0, sessions: [] })
+
+    const squadTask = Task.parse({ id: 'task', title: 'Release', details: '', status: 'running', repos: [], dependsOn: [], agent: 'claude', squadId: squad.id, conversationId: id(5), createdAt: 1, updatedAt: 1 })
+    const leader = chat(id(5), { taskId: 'task', squadRunId: run.id, title: 'Lead' })
+    const devIdle = chat('dev1', { squadRunId: run.id, title: 'Dev', sessionId: null, lastExit: { code: 1, at: 2 } })
+    const devAsking = chat('dev2', { squadRunId: run.id, title: 'Reviewer', chat: { turn: 'awaiting', request } })
+    const withoutAsking = deriveCompanionState(snapshot([leader, devIdle], { tasks: { task: squadTask }, squadRuns: { [run.id]: run } }))
+    expect(withoutAsking).toMatchObject({ state: 'collaborating', failedCount: 0 })
+    expect(withoutAsking.sessions.map((s) => s.conversationId)).toEqual([id(5)])
+
+    const withAsking = deriveCompanionState(snapshot([leader, devIdle, devAsking], { tasks: { task: squadTask }, squadRuns: { [run.id]: run } }))
+    expect(withAsking.state).toBe('awaiting_approval')
+    expect(withAsking.sessions.map((s) => s.title)).toEqual(['Release · Reviewer', 'Release'])
+  })
+  it('honors explicit null miniEdge from geometry and caps in-app overlay height to viewport space', () => {
+    expect(resolveEffectiveMiniEdge(null, 'right')).toBe('right')
+    expect(resolveEffectiveMiniEdge({ miniEdge: null }, 'right')).toBeNull()
+    expect(resolveEffectiveMiniEdge({ miniEdge: 'left' }, null)).toBe('left')
+
+    // Mid-screen pet on an 800px viewport: 430px permission card must fit within available space without top clipping.
+    const mid = computeInAppOverlayBounds({ x: 300, y: 430 }, 80, 380, 430, { width: 1280, height: 800 })
+    expect(mid.top).toBe(442)
+    expect(mid.maxHeight).toBe(346)
+    expect((mid.top ?? 0) + mid.maxHeight).toBeLessThanOrEqual(800 - 12)
+
+    const lower = computeInAppOverlayBounds({ x: 300, y: 480 }, 80, 380, 430, { width: 1280, height: 800 })
+    expect(lower.bottom).toBe(412)
+    expect(lower.maxHeight).toBe(376)
+    expect(800 - (lower.bottom ?? 0) - lower.maxHeight).toBeGreaterThanOrEqual(12)
   })
 })

@@ -11,7 +11,7 @@ const handlers = vi.hoisted(() => ({
 }))
 vi.mock('./desktop-bridge', async (importOriginal) => ({
   ...await importOriginal<typeof import('./desktop-bridge')>(),
-  canShowDesktopPet: vi.fn(() => true), syncDesktopPet: vi.fn(), tellDesktopPetAttention: vi.fn(), pickFolder: vi.fn(async (): Promise<string | null> => '/picked'),
+  canShowDesktopPet: vi.fn(() => true), syncDesktopPet: vi.fn(), tellDesktopPetAttention: vi.fn(), tellDesktopPetViewing: vi.fn(), pickFolder: vi.fn(async (): Promise<string | null> => '/picked'),
   onDesktopPetPositionSaved: (listener: typeof handlers.position) => { handlers.position = listener; return handlers.cleanup },
   onDesktopPetMiniChanged: (listener: typeof handlers.mini) => { handlers.mini = listener; return handlers.cleanup },
   onDesktopPetAction: (listener: typeof handlers.action) => { handlers.action = listener; return handlers.cleanup }
@@ -123,20 +123,21 @@ it('validates desktop bridge payloads and removes incoming IPC listeners', async
   const unsubscribe = vi.fn()
   const subscribe = (listener: typeof receive) => { receive = listener; return unsubscribe }
   vi.stubGlobal('window', { antumi: {
-    desktopPetSync: invoke, desktopPetAttention: send, desktopPetOverlay: send, desktopPetInteractive: send,
+    desktopPetSync: invoke, desktopPetAttention: send, desktopPetViewing: send, desktopPetOverlay: send, desktopPetInteractive: send,
     desktopPetDrag: send, desktopPetSetMini: invoke, desktopPetResetPosition: invoke, desktopPetAction: invoke,
-    onDesktopPetGeometry: subscribe, onDesktopPetAttention: subscribe, onDesktopPetPositionSaved: subscribe,
+    onDesktopPetGeometry: subscribe, onDesktopPetAttention: subscribe, onDesktopPetViewing: subscribe, onDesktopPetPositionSaved: subscribe,
     onDesktopPetMiniChanged: subscribe, onDesktopPetAction: subscribe
   } })
   expect(actual.canShowDesktopPet()).toBe(true)
   actual.syncDesktopPet({ mode: 'desktop', size: 80, rememberPosition: true, savedPosition: null, edgeSnap: true, miniEdge: null })
   actual.tellDesktopPetAttention(['one'])
+  actual.tellDesktopPetViewing(['two'])
   actual.layoutDesktopPetOverlay({ kind: 'hud', width: 300, height: 200 })
   actual.setDesktopPetInteractive(true)
   actual.dragDesktopPet({ phase: 'start', screenX: 10, screenY: 20 })
   actual.setDesktopPetMini('left'); actual.resetDesktopPetPosition(); actual.sendDesktopPetAction({ kind: 'reveal' })
   expect(invoke).toHaveBeenCalledTimes(4)
-  expect(send).toHaveBeenCalledTimes(4)
+  expect(send).toHaveBeenCalledTimes(5)
   const listener = vi.fn()
   const position = { x: 100, y: 200, displayId: 1, relX: 0.1, relY: 0.2 }
   const geometry = { windowWidth: 140, windowHeight: 140, petLeft: 28, petTop: 32, petSize: 80, overlaySide: 'top', overlayAlign: 'center', miniEdge: null, peekExpanded: false, displayId: 1, position }
@@ -147,6 +148,9 @@ it('validates desktop bridge payloads and removes incoming IPC listeners', async
   disposers.push(actual.onDesktopPetAttention(listener)); receive([5]); receive(['one'])
   expect(listener).toHaveBeenCalledExactlyOnceWith(['one'])
   listener.mockClear()
+  disposers.push(actual.onDesktopPetViewing(listener)); receive([5]); receive(['two'])
+  expect(listener).toHaveBeenCalledExactlyOnceWith(['two'])
+  listener.mockClear()
   disposers.push(actual.onDesktopPetPositionSaved(listener)); receive({ ...position, x: Infinity }); receive(position)
   expect(listener).toHaveBeenCalledExactlyOnceWith(position)
   listener.mockClear()
@@ -156,7 +160,7 @@ it('validates desktop bridge payloads and removes incoming IPC listeners', async
   disposers.push(actual.onDesktopPetAction(listener)); receive({ kind: 'delete' }); receive({ kind: 'reveal' })
   expect(listener).toHaveBeenCalledExactlyOnceWith({ kind: 'reveal' })
   disposers.forEach((dispose) => dispose())
-  expect(unsubscribe).toHaveBeenCalledTimes(5)
+  expect(unsubscribe).toHaveBeenCalledTimes(6)
 })
 
 it('honors platform support and forwards main window state through the desktop bridge', async () => {

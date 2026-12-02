@@ -78,6 +78,17 @@ describe('pet event tracker', () => {
     expect(tracker.update(snapshot([chat('a', { chat: { turn: 'awaiting', request: { ...request, requestId: '0' } } })]), options)).toHaveLength(1)
     expect(tracker.update(snapshot([chat('helper', { helperOf: 'a', chat: { turn: 'awaiting', request } }), chat('archived', { archivedAt: 1, chat: { turn: 'awaiting', request } })]), options)).toEqual([])
   })
+  it('suppresses foreground viewed conversations without replaying and ignores abandoned task exits', () => {
+    const runningTask = Task.parse({ id: 't', title: 'Task', details: '', status: 'running', repos: [], dependsOn: [], agent: 'claude', conversationId: 'tchat', createdAt: 1, updatedAt: 1 })
+    tracker.update(snapshot([chat('active', { chat: { turn: 'running' } }), chat('tchat', { taskId: 't', chat: { turn: 'running' } })], { tasks: { t: runningTask } }), options)
+    const next = snapshot([
+      chat('active', { chat: { turn: 'idle' }, lastTurn: { stageId: 's', id: 'turn1', state: 'completed' } }),
+      chat('tchat', { taskId: 't', sessionId: null, lastExit: { code: 137, at: 5 } })
+    ], { tasks: { t: { ...runningTask, status: 'abandoned' } } })
+    expect(tracker.update(next, { ...options, suppressConversationIds: new Set(['active']) })).toEqual([])
+    // Switching away from 'active' later must not replay the already-seen completion.
+    expect(tracker.update(next, options)).toEqual([])
+  })
 })
 
 describe('pet sounds', () => {

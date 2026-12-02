@@ -18,6 +18,7 @@ declare global {
       onDesktopPetMainState?(listener: (alive: boolean) => void): () => void
       desktopPetSync?(config: unknown): Promise<unknown>
       desktopPetAttention?(unseen: string[]): void
+      desktopPetViewing?(viewing: string[]): void
       desktopPetOverlay?(overlay: unknown): void
       desktopPetInteractive?(interactive: boolean): void
       desktopPetDrag?(event: unknown): void
@@ -26,6 +27,7 @@ declare global {
       desktopPetAction?(action: unknown): Promise<unknown>
       onDesktopPetGeometry?(listener: (value: unknown) => void): () => void
       onDesktopPetAttention?(listener: (value: unknown) => void): () => void
+      onDesktopPetViewing?(listener: (value: unknown) => void): () => void
       onDesktopPetPositionSaved?(listener: (value: unknown) => void): () => void
       onDesktopPetMiniChanged?(listener: (value: unknown) => void): () => void
       onDesktopPetAction?(listener: (value: unknown) => void): () => void
@@ -592,6 +594,10 @@ export function tellDesktopPetAttention(unseen: string[]): void {
   window.antumi?.desktopPetAttention?.(z.array(z.string()).max(10_000).parse(unseen))
 }
 
+export function tellDesktopPetViewing(viewing: string[]): void {
+  window.antumi?.desktopPetViewing?.(z.array(z.string()).max(10_000).parse(viewing))
+}
+
 export function layoutDesktopPetOverlay(overlay: PetOverlayRequest): void {
   window.antumi?.desktopPetOverlay?.(PetOverlayRequest.parse(overlay))
 }
@@ -625,6 +631,13 @@ export function onDesktopPetGeometry(listener: (value: DesktopPetGeometry) => vo
 
 export function onDesktopPetAttention(listener: (value: string[]) => void): () => void {
   return window.antumi?.onDesktopPetAttention?.((value) => {
+    const parsed = z.array(z.string()).max(10_000).safeParse(value)
+    if (parsed.success) listener(parsed.data)
+  }) ?? (() => {})
+}
+
+export function onDesktopPetViewing(listener: (value: string[]) => void): () => void {
+  return window.antumi?.onDesktopPetViewing?.((value) => {
     const parsed = z.array(z.string()).max(10_000).safeParse(value)
     if (parsed.success) listener(parsed.data)
   }) ?? (() => {})

@@ -174,7 +174,7 @@ export function PetPermissionBubble({
           <ChatPaths.Provider value={shorten}>
             <ChatRoots.Provider value={roots}>
               {pending.length > 0
-                ? <PendingRequests conversation={conversation} pending={pending} tools={tools} modes={state?.permissionModes ?? []} escapeToSkip={false} />
+                ? <PendingRequests conversation={conversation} pending={pending} tools={tools} modes={state?.permissionModes ?? []} escapeToSkip={false} autoFocus={false} />
                 : <p className="request-popup-loading">{t('DashboardPanel.loading')}</p>}
             </ChatRoots.Provider>
           </ChatPaths.Provider>

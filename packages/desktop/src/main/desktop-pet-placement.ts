@@ -64,12 +64,14 @@ export function detectSnapEdge(
   threshold = EDGE_SNAP_THRESHOLD,
   cursor?: { x: number; y: number }
 ): PetEdge | null {
-  const d = findDisplayForPoint(cursor ?? anchor, displays, primary)
-  const y = cursor?.y ?? anchor.y
+  // Always match the same display that clampAnchor will clamp into, avoiding cross-display teleports at staggered edges.
+  const d = findDisplayForPoint(anchor, displays, primary)
+  const cursorOnDisplay = cursor !== undefined && contains(cursor, d.bounds) ? cursor : undefined
+  const y = cursorOnDisplay?.y ?? anchor.y
   const seam = (edge: PetEdge) => displays.some((other) => other.id !== d.id && y >= other.bounds.y && y < other.bounds.y + other.bounds.height &&
     Math.abs(edge === 'left' ? other.bounds.x + other.bounds.width - d.bounds.x : other.bounds.x - d.bounds.x - d.bounds.width) <= 8)
-  const leftHit = anchor.x - petSize / 2 <= d.workArea.x + threshold || (cursor !== undefined && cursor.x <= d.workArea.x + 16)
-  const rightHit = anchor.x + petSize / 2 >= d.workArea.x + d.workArea.width - threshold || (cursor !== undefined && cursor.x >= d.workArea.x + d.workArea.width - 16)
+  const leftHit = anchor.x - petSize / 2 <= d.workArea.x + threshold || (cursorOnDisplay !== undefined && cursorOnDisplay.x <= d.workArea.x + 16)
+  const rightHit = anchor.x + petSize / 2 >= d.workArea.x + d.workArea.width - threshold || (cursorOnDisplay !== undefined && cursorOnDisplay.x >= d.workArea.x + d.workArea.width - 16)
   if (leftHit && !seam('left')) return 'left'
   if (rightHit && !seam('right')) return 'right'
   return null

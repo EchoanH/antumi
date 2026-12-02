@@ -42,6 +42,7 @@ export function PetStage({
   onPetContextMenu,
   onPetHoverChange,
   onSpotChange,
+  onHiddenChange,
   ref
 }: {
   skin: PetSkin
@@ -58,6 +59,7 @@ export function PetStage({
   onPetContextMenu?: (spot: Spot) => void
   onPetHoverChange?: (hovering: boolean) => void
   onSpotChange?: (spot: Spot) => void
+  onHiddenChange?: (hidden: boolean) => void
   ref?: Ref<PetStageHandle>
 }) {
   const stageRef = useRef<HTMLDivElement>(null)
@@ -67,8 +69,8 @@ export function PetStage({
   const bubbleRef = useRef<HTMLDivElement>(null)
   const commands = useRef<PetStageHandle | null>(null)
   const position = useRef<Spot | null>(null)
-  const latest = useRef({ mood, message, home, dnd, overlayOpen, onPetClick, onPetContextMenu, onPetHoverChange, onSpotChange })
-  latest.current = { mood, message, home, dnd, overlayOpen, onPetClick, onPetContextMenu, onPetHoverChange, onSpotChange }
+  const latest = useRef({ mood, message, home, dnd, overlayOpen, onPetClick, onPetContextMenu, onPetHoverChange, onSpotChange, onHiddenChange })
+  latest.current = { mood, message, home, dnd, overlayOpen, onPetClick, onPetContextMenu, onPetHoverChange, onSpotChange, onHiddenChange }
   const [pose, setPose] = useState<PetPose>(mood)
   const [walking, setWalking] = useState(false)
   const [look, setLook] = useState({ x: 0, y: 0 })
@@ -104,6 +106,7 @@ export function PetStage({
     let hoverSince = 0
     let draggingNow = false
     let still = false
+    let overlayHidden = false
     let urge: Urge = null
     let forced: PetBit | null = null
     let saying: { message: Say; finish(consume: boolean): void } | null = null
@@ -527,6 +530,11 @@ export function PetStage({
     const tick = () => {
       if (!alive) return
       const reason = hideReason(document)
+      const nextOverlayHidden = reason !== null
+      if (overlayHidden !== nextOverlayHidden) {
+        overlayHidden = nextOverlayHidden
+        latest.current.onHiddenChange?.(nextOverlayHidden)
+      }
       const nextStill = useBackgroundRest.getState().resting || reason !== null
       if (still !== nextStill) {
         still = nextStill
@@ -719,6 +727,7 @@ export function PetStage({
     })()
     return () => {
       alive = false; releaseDrag?.(); interrupt(); commands.current = null
+      if (overlayHidden) latest.current.onHiddenChange?.(false)
       clearInterval(ticker); cancelAnimationFrame(gazeFrame); resize.disconnect()
       walker.removeEventListener('pointerdown', onDown); walker.removeEventListener('keydown', onWalkerKey)
       walker.removeEventListener('contextmenu', onWalkerContextMenu); walker.removeEventListener('pointerenter', onWalkerEnter); walker.removeEventListener('pointerleave', onWalkerLeave)

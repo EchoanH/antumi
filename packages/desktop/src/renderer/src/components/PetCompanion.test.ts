@@ -1,6 +1,10 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { Task } from '@antumi/protocol'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { visibleConversationIds } from '../core-store'
 import { mergeDesktopPetUnseen, type CompanionSummary } from '../pet-companion-state'
 import { setLocale } from '../i18n'
 import { DEFAULT_PREFERENCES, usePreferences } from '../preferences'
@@ -237,5 +241,50 @@ describe('desktop pet appearance isolation', () => {
     expect(wallpaperGet).not.toHaveBeenCalled()
     expect(prefsAfter.getState().wallpaper).toEqual(wallpaper)
     expect(dataset.backdrop).toBeUndefined()
+  })
+})
+
+describe('pet companion CSS and visible conversation guards', () => {
+  it('explicitly constrains dismiss icon SVG dimensions in pet-stage.css', () => {
+    const css = readFileSync(fileURLToPath(new URL('./pet-stage.css', import.meta.url)), 'utf8')
+    expect(css).toMatch(/\.pet-bubble-dismiss\s+svg\s*\{[^}]*width:\s*14px[^}]*height:\s*14px/)
+  })
+
+  it('tracks visible conversations across single chat, split panes, task chat, and modal views', () => {
+    const conv = (id: string) => ({
+      id, title: id, titleLocked: false, agent: 'claude' as const, workspacePath: '/w', projectPaths: [],
+      managedWorkspace: true, sessionId: 's', createdAt: 1, updatedAt: 1, lastExit: null
+    })
+    const base = {
+      section: 'conversations' as const,
+      selectedConversationId: 'c1',
+      selectedId: null,
+      view: 'chat' as const,
+      taskMemberConversationId: null,
+      tasks: {},
+      conversations: { c1: conv('c1'), c2: conv('c2'), m1: conv('m1') },
+      settingsOpen: false,
+      worktreesOpen: false,
+      routinesOpen: false,
+      overviewOpen: false,
+      inboxOpen: false,
+      conversationDraft: false
+    }
+    expect([...visibleConversationIds(base)]).toEqual(['c1'])
+    usePreferences.setState({ ...DEFAULT_PREFERENCES, splitPanes: ['c1', 'c2'] }, true)
+    expect([...visibleConversationIds(base)].sort()).toEqual(['c1', 'c2'])
+    expect([...visibleConversationIds({ ...base, settingsOpen: true })]).toEqual([])
+    expect([...visibleConversationIds({
+      ...base,
+      section: 'tasks',
+      selectedId: 't1',
+      taskMemberConversationId: 'm1',
+      tasks: {
+        t1: Task.parse({
+          id: 't1', title: 'T', details: '', status: 'running', repos: [], dependsOn: [], agent: 'claude',
+          conversationId: 'c1', createdAt: 1, updatedAt: 1
+        })
+      }
+    })].sort()).toEqual(['c1', 'm1'])
   })
 })

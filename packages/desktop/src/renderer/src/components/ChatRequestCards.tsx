@@ -133,7 +133,7 @@ function approvalOptions(item: ApprovalItem): ApprovalOption[] {
   }))
 }
 
-export function ChatApprovalCard({ conversationId, item, tool, singleApproval = false }: { conversationId: string; item: ApprovalItem; tool: ToolItem | undefined; singleApproval?: boolean }) {
+export function ChatApprovalCard({ conversationId, item, tool, singleApproval = false, autoFocus = true }: { conversationId: string; item: ApprovalItem; tool: ToolItem | undefined; singleApproval?: boolean; autoFocus?: boolean }) {
   const { busy, respond } = useResponder(conversationId, item.requestId)
   const [reason, setReason] = useState('')
   const options = approvalOptions(item).filter((option) => !singleApproval || (option.decision !== 'allowForSession' && !item.choices?.find((choice) => choice.id === option.choice)?.grants.some((grant) => grant.behavior === 'allow')))
@@ -144,13 +144,14 @@ export function ChatApprovalCard({ conversationId, item, tool, singleApproval = 
   const reasonInput = useRef<HTMLInputElement>(null)
   const card = useRef<HTMLDivElement>(null)
   useEffect(() => {
+    if (!autoFocus) return
     const active = document.activeElement
     const editor = active instanceof HTMLElement && active.isContentEditable
     const writing = active instanceof HTMLTextAreaElement ? active.value !== '' : editor && !active.querySelector('.cm-placeholder') && active.textContent !== ''
     const within = active === document.body || (active !== null && card.current?.closest('[data-pending-hotkey-scope]')?.contains(active))
     // Take keys from an idle composer or the request tabs, without interrupting typing elsewhere.
     if (!writing && (within || active instanceof HTMLTextAreaElement || editor)) card.current?.focus()
-  }, [])
+  }, [autoFocus])
   const shorten = useContext(ChatPaths)
   const command = isCommandTool(item.tool)
   const host = isHostApproval(item)
@@ -279,7 +280,7 @@ function OptionLabel({ label }: { label: string }) {
 // A question waiting in the dock, one at a time behind a tab per question: each option a row with
 // its number, which becomes a check when picked, and a last row to type an answer of one's own.
 // Picking one of a single choice moves on; the number keys pick, Enter goes on from what is typed.
-export function ChatQuestionCard({ conversationId, item, escapeToSkip = true }: { conversationId: string; item: QuestionItem; escapeToSkip?: boolean }) {
+export function ChatQuestionCard({ conversationId, item, escapeToSkip = true, autoFocus = true }: { conversationId: string; item: QuestionItem; escapeToSkip?: boolean; autoFocus?: boolean }) {
   const { busy, respond } = useResponder(conversationId, item.requestId)
   const { questions } = item
   const [index, setIndex] = useState(0)
@@ -296,6 +297,7 @@ export function ChatQuestionCard({ conversationId, item, escapeToSkip = true }: 
   // The card takes the keys when it comes up, unless the user is writing something; and it keeps
   // them from one question to the next.
   useEffect(() => {
+    if (!autoFocus) return
     const active = document.activeElement
     const editor = active instanceof HTMLElement && active.isContentEditable
     const writing = active instanceof HTMLTextAreaElement ? active.value !== '' : editor && !active.querySelector('.cm-placeholder') && active.textContent !== ''
@@ -303,7 +305,7 @@ export function ChatQuestionCard({ conversationId, item, escapeToSkip = true }: 
     if (!writing && (within || active instanceof HTMLTextAreaElement || editor)) {
       card.current?.querySelector<HTMLElement>('[data-option]')?.focus()
     }
-  }, [index])
+  }, [index, autoFocus])
 
   const question = questions[index]
   if (!question) return null

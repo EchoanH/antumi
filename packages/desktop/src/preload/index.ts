@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('antumi', {
   desktopPetSupported: ipcRenderer.sendSync('antumi:desktop-pet-supported') === true,
   desktopPetSync: (config: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:desktop-pet-sync', config),
   desktopPetAttention: (unseen: string[]): void => ipcRenderer.send('antumi:desktop-pet-attention', unseen),
+  desktopPetViewing: (viewing: string[]): void => ipcRenderer.send('antumi:desktop-pet-viewing', viewing),
   desktopPetOverlay: (overlay: unknown): void => ipcRenderer.send('antumi:desktop-pet-overlay', overlay),
   desktopPetInteractive: (interactive: boolean): void => ipcRenderer.send('antumi:desktop-pet-interactive', interactive),
   desktopPetDrag: (event: unknown): void => ipcRenderer.send('antumi:desktop-pet-drag', event),
@@ -27,6 +28,11 @@ contextBridge.exposeInMainWorld('antumi', {
     const handler = (_event: IpcRendererEvent, value: unknown) => listener(value)
     ipcRenderer.on('antumi:desktop-pet-attention', handler)
     return () => ipcRenderer.removeListener('antumi:desktop-pet-attention', handler)
+  },
+  onDesktopPetViewing: (listener: (value: unknown) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, value: unknown) => listener(value)
+    ipcRenderer.on('antumi:desktop-pet-viewing', handler)
+    return () => ipcRenderer.removeListener('antumi:desktop-pet-viewing', handler)
   },
   onDesktopPetPositionSaved: (listener: (value: unknown) => void): (() => void) => {
     const handler = (_event: IpcRendererEvent, value: unknown) => listener(value)

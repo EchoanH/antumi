@@ -592,6 +592,14 @@
   color: var(--text-3);
 }
 
+.pet-permission-header .request-popup-step svg,
+.pet-permission-header .request-popup-open svg,
+.pet-permission-header .request-popup-close svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
 .pet-permission-body {
   overflow-y: auto;
   max-height: 360px;

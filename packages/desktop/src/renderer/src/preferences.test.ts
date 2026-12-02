@@ -303,4 +303,29 @@ describe('companion preferences', () => {
     const restarted = await import('./preferences')
     expect(restarted.usePreferences.getState()).toMatchObject({ petMode: 'desktop', petLevel: 'medium', petOpacity: 40, petSavedPosition: { x: -100, displayId: 2 } })
   })
+  it('syncs cross-window storage events without echoing reference fields back to localStorage', async () => {
+    const storageListeners: Array<(event: { key: string | null }) => void> = []
+    const setItemSpy = vi.spyOn(globalThis.localStorage, 'setItem')
+    vi.stubGlobal('window', {
+      addEventListener: (event: string, listener: (e: { key: string | null }) => void) => {
+        if (event === 'storage') storageListeners.push(listener)
+      }
+    })
+    const { followPreferences, usePreferences } = await import('./preferences')
+    followPreferences()
+    setItemSpy.mockClear()
+    storage.set('antumi.preferences', JSON.stringify({
+      conversationKinds: 'all',
+      showArchivedConversations: false,
+      sidebarMenuCollapsed: false,
+      conversationListWidth: 264,
+      petMode: 'desktop',
+      petOpacity: 65,
+      petSavedPosition: { x: 10, y: 20, displayId: 1, relX: 0.1, relY: 0.2 }
+    }))
+    for (const listener of storageListeners) listener({ key: 'antumi.preferences' })
+    expect(usePreferences.getState()).toMatchObject({ petMode: 'desktop', petOpacity: 65, petSavedPosition: { x: 10, y: 20, displayId: 1 } })
+    expect(setItemSpy).not.toHaveBeenCalled()
+    setItemSpy.mockRestore()
+  })
 })

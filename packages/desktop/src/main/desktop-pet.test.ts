@@ -117,8 +117,16 @@ describe('desktop pet window', () => {
     expect(f.displays.eventNames()).toEqual([])
   })
   it('sends attention on load and deduplicates click-through calls', () => {
-    f.pet.setAttention(['one']); f.pet.syncConfig(config); f.loaded.emit('did-finish-load')
+    f.pet.setAttention(['one']); f.pet.setViewing(['two']); f.pet.syncConfig(config); f.loaded.emit('did-finish-load')
     expect(f.send).toHaveBeenCalledWith('antumi:desktop-pet-attention', ['one'])
+    expect(f.send).toHaveBeenCalledWith('antumi:desktop-pet-viewing', ['two'])
+    f.pet.setMainWindowAlive(false)
+    expect(f.send).toHaveBeenCalledWith('antumi:desktop-pet-viewing', [])
+    const pos = { x: 120, y: 240, displayId: 1, relX: 0.1, relY: 0.3 }
+    f.pet.notifyPositionSaved(pos)
+    f.pet.notifyMiniChanged('left')
+    expect(f.send).toHaveBeenCalledWith('antumi:desktop-pet-position-saved', pos)
+    expect(f.send).toHaveBeenCalledWith('antumi:desktop-pet-mini-changed', 'left')
     f.pet.setInteractive(false); f.pet.setInteractive(false)
     expect(f.window.setIgnoreMouseEvents).toHaveBeenCalledExactlyOnceWith(true, { forward: true })
     f.pet.setInteractive(true); f.pet.setInteractive(true)

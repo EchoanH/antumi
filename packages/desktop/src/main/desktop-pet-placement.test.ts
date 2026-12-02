@@ -41,6 +41,9 @@ describe('desktop pet placement', () => {
     const upper = { ...left, bounds: { ...left.bounds, y: -1000, height: 900 } }
     expect(detectSnapEdge({ x: 44, y: 400, displayId: 1 }, 80, [primary, upper], primary)).toBe('left')
     expect(detectSnapEdge({ x: 1000, y: 400, displayId: 1 }, 80, displays, primary)).toBeNull()
+    // Cursor peeking into an adjacent staggered display's outer edge must not falsely snap an anchor on primary.
+    const staggered: PetDisplay = { id: 3, bounds: { x: 400, y: -800, width: 1200, height: 800 }, workArea: { x: 400, y: -800, width: 1200, height: 800 } }
+    expect(detectSnapEdge({ x: 420, y: 20, displayId: 1 }, 80, [primary, staggered], primary, undefined, { x: 405, y: -5 })).toBeNull()
   })
   it('flips overlays below near the top and aligns inward at screen edges', () => {
     expect(layout(600, 100, overlay).geometry.overlaySide).toBe('bottom')

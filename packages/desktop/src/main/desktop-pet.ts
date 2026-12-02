@@ -32,6 +32,7 @@ export class DesktopPetWindow {
   private desiredInteractive = false
   private interactive: boolean | null = null
   private unseen: string[] = []
+  private viewing: string[] = []
   private mainAlive = true
   private readonly supported: boolean
   private readonly screen: ScreenApi
@@ -157,9 +158,20 @@ export class DesktopPetWindow {
     this.unseen = unseen
     this.liveWindow()?.webContents.send('antumi:desktop-pet-attention', unseen)
   }
+  setViewing(viewing: string[]): void {
+    this.viewing = viewing
+    this.liveWindow()?.webContents.send('antumi:desktop-pet-viewing', viewing)
+  }
   setMainWindowAlive(alive: boolean): void {
     this.mainAlive = alive
+    if (!alive) this.setViewing([])
     this.liveWindow()?.webContents.send('antumi:desktop-pet-main-state', { alive })
+  }
+  notifyPositionSaved(position: PetSavedPosition): void {
+    this.liveWindow()?.webContents.send('antumi:desktop-pet-position-saved', position)
+  }
+  notifyMiniChanged(edge: PetEdge | null): void {
+    this.liveWindow()?.webContents.send('antumi:desktop-pet-mini-changed', edge)
   }
 
   owns(contents: WebContents): boolean { return this.window?.webContents === contents }
@@ -234,6 +246,7 @@ export class DesktopPetWindow {
       if (this.window !== window) return
       this.applyLayout()
       window.webContents.send('antumi:desktop-pet-attention', this.unseen)
+      window.webContents.send('antumi:desktop-pet-viewing', this.viewing)
       window.webContents.send('antumi:desktop-pet-main-state', { alive: this.mainAlive })
       this.desiredInteractive = false
       this.interactive = null

@@ -1,5 +1,5 @@
-import { canShowDesktopPet, onDesktopPetAction, onDesktopPetMiniChanged, onDesktopPetPositionSaved, pickFolder, syncDesktopPet, tellDesktopPetAttention } from './desktop-bridge'
-import { openConversationDraft, openConversationTarget, selectTask, setSettingsOpen, useCore } from './core-store'
+import { canShowDesktopPet, onDesktopPetAction, onDesktopPetMiniChanged, onDesktopPetPositionSaved, pickFolder, syncDesktopPet, tellDesktopPetAttention, tellDesktopPetViewing } from './desktop-bridge'
+import { openConversationDraft, openConversationTarget, selectTask, setSettingsOpen, useCore, visibleConversationIds } from './core-store'
 import { setPreference, usePreferences } from './preferences'
 import { unseenConversations } from './attention'
 import type { PetWindowConfig } from '../../shared/desktop-pet'
@@ -9,6 +9,7 @@ export function startDesktopPetHost(): () => void {
   let stopped = false
   let sent = ''
   let attentionKey: string | null = null
+  let viewingKey: string | null = null
   const sync = () => {
     const p = usePreferences.getState()
     const config: PetWindowConfig = { mode: p.petMode, size: p.petSize, rememberPosition: p.petRememberPosition,
@@ -26,15 +27,52 @@ export function startDesktopPetHost(): () => void {
     attentionKey = key
     tellDesktopPetAttention(unseen)
   }
+  const viewing = () => {
+    if (usePreferences.getState().petMode !== 'desktop') { viewingKey = null; return }
+    const focused = typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? document.hasFocus() : false
+    const ids = focused ? [...visibleConversationIds(useCore.getState())] : []
+    const key = ids.join('\n')
+    if (key === viewingKey) return
+    viewingKey = key
+    tellDesktopPetViewing(ids)
+  }
   sync()
   attention()
+  viewing()
+  const hasWindowEvents = typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+  if (hasWindowEvents) {
+    window.addEventListener('focus', viewing)
+    window.addEventListener('blur', viewing)
+  }
   const unsubscribes = [
+    () => {
+      if (hasWindowEvents) {
+        window.removeEventListener('focus', viewing)
+        window.removeEventListener('blur', viewing)
+      }
+    },
     usePreferences.subscribe((next, prev) => {
       sync()
-      if (next.petMode !== prev.petMode) attention()
+      if (next.petMode !== prev.petMode) { attention(); viewing() }
+      else if (next.splitPanes !== prev.splitPanes) viewing()
     }),
     useCore.subscribe((next, prev) => {
       if (next.conversations !== prev.conversations || next.tasks !== prev.tasks || next.unseen !== prev.unseen) attention()
+      if (
+        next.section !== prev.section ||
+        next.selectedConversationId !== prev.selectedConversationId ||
+        next.selectedId !== prev.selectedId ||
+        next.view !== prev.view ||
+        next.taskMemberConversationId !== prev.taskMemberConversationId ||
+        next.settingsOpen !== prev.settingsOpen ||
+        next.worktreesOpen !== prev.worktreesOpen ||
+        next.routinesOpen !== prev.routinesOpen ||
+        next.overviewOpen !== prev.overviewOpen ||
+        next.inboxOpen !== prev.inboxOpen ||
+        next.conversationDraft !== prev.conversationDraft ||
+        next.tasks !== prev.tasks ||
+        next.conversations !== prev.conversations
+      ) viewing()
     }),
     onDesktopPetPositionSaved((position) => {
       if (usePreferences.getState().petRememberPosition) setPreference('petSavedPosition', position)
