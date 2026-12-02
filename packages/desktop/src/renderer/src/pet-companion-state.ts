@@ -45,6 +45,14 @@ export function mergeDesktopPetUnseen(
   return mainAlive ? hostUnseen : { ...hostUnseen, ...coreUnseen }
 }
 
+export function selectDesktopPetPendingRequests(pendingQueue: readonly PopupEntry[], viewing: ReadonlySet<string>) {
+  const backgroundPendingQueue = pendingQueue.filter((entry) => !viewing.has(entry.conversationId))
+  return {
+    backgroundPendingQueue,
+    target: backgroundPendingQueue.length === 0 ? pendingQueue[0]?.target ?? null : null
+  }
+}
+
 // Once main has delivered geometry, geometry.miniEdge (including explicit null for normal mode)
 // is authoritative over a possibly stale preference value while the main window is closed.
 export function resolveEffectiveMiniEdge(

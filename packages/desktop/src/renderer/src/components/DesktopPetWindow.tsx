@@ -18,7 +18,7 @@ import {
   syncDesktopPet
 } from '../desktop-bridge'
 import { t, useLocale } from '../i18n'
-import { deriveCompanionState, mergeDesktopPetUnseen, resolveEffectiveMiniEdge } from '../pet-companion-state'
+import { deriveCompanionState, mergeDesktopPetUnseen, resolveEffectiveMiniEdge, selectDesktopPetPendingRequests } from '../pet-companion-state'
 import { PetEventTracker, type PetNoticeEvent } from '../pet-events'
 import { playPetSound } from '../pet-sound'
 import { setPreference, usePreferences } from '../preferences'
@@ -174,8 +174,12 @@ export function DesktopPetWindow() {
     [snapshot, locale]
   )
   const activePermissionQueue = useMemo(
-    () => (permissionForced ? summary.pendingQueue : summary.pendingQueue.filter((entry) => !viewing.has(entry.conversationId))),
-    [permissionForced, summary.pendingQueue, viewing]
+    () => selectDesktopPetPendingRequests(summary.pendingQueue, viewing).backgroundPendingQueue,
+    [summary.pendingQueue, viewing]
+  )
+  const { backgroundPendingQueue, target: pendingRequestTarget } = useMemo(
+    () => selectDesktopPetPendingRequests(allPendingSummary.pendingQueue, viewing),
+    [allPendingSummary.pendingQueue, viewing]
   )
   const permissionVisible = activePermissionQueue.length > 0 && (permissionForced || (petShowPermissionBubble && !petDnd))
 
@@ -493,12 +497,15 @@ export function DesktopPetWindow() {
   }, [])
 
   const openPendingRequests = useCallback(() => {
-    if (allPendingSummary.pendingQueue.length === 0) return
-    setDismissedRequests(new Set())
     setHudMode('closed')
     setMenuOpen(false)
+    if (backgroundPendingQueue.length === 0) {
+      if (pendingRequestTarget) openTarget(pendingRequestTarget)
+      return
+    }
+    setDismissedRequests(new Set())
     setPermissionForced(true)
-  }, [allPendingSummary.pendingQueue.length])
+  }, [backgroundPendingQueue.length, pendingRequestTarget, openTarget])
 
   const dismissPermissionEntry = useCallback((entry: PopupEntry) => {
     const key = popupKey(entry.conversationId, entry.request)
@@ -508,8 +515,7 @@ export function DesktopPetWindow() {
 
   const handlePetClick = useCallback(() => {
     setMenuOpen(false)
-    const unviewedPending = allPendingSummary.pendingQueue.some((entry) => !viewing.has(entry.conversationId))
-    if (unviewedPending && petShowPermissionBubble && !petDnd && !permissionVisible) {
+    if (backgroundPendingQueue.length > 0 && petShowPermissionBubble && !petDnd && !permissionVisible) {
       openPendingRequests()
       return
     }
@@ -518,7 +524,7 @@ export function DesktopPetWindow() {
       return
     }
     if (!reduced) setOneShotPose('waving')
-  }, [allPendingSummary.pendingQueue, viewing, petShowPermissionBubble, petDnd, permissionVisible, openPendingRequests, petShowHud, reduced])
+  }, [backgroundPendingQueue.length, petShowPermissionBubble, petDnd, permissionVisible, openPendingRequests, petShowHud, reduced])
 
   const handlePetClickRef = useRef(handlePetClick)
   handlePetClickRef.current = handlePetClick

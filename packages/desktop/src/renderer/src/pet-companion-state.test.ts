@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { AgentProfile, Squad, SquadRun, Task, type Conversation } from '@antumi/protocol'
-import { companionMood, computeInAppOverlayBounds, deriveCompanionState, resolveEffectiveMiniEdge, type CompanionSnapshot } from './pet-companion-state'
+import { companionMood, computeInAppOverlayBounds, deriveCompanionState, resolveEffectiveMiniEdge, selectDesktopPetPendingRequests, type CompanionSnapshot } from './pet-companion-state'
 import { popupKey } from './request-popup'
 
 const chat = (id: string, patch: Partial<Conversation> = {}): Conversation => ({
@@ -14,6 +14,35 @@ const request = { requestId: 'req', kind: 'approval' as const, tool: 'shell', ti
 const id = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`
 const squad = Squad.parse({ id: id(1), name: 'Team', leaderId: id(2), archivedAt: null, createdAt: 0, updatedAt: 0, members: [{ id: id(2), name: 'Lead', agent: 'claude', capability: 'readOnly' }, { id: id(4), name: 'Dev', agent: 'claude', capability: 'develop' }] })
 const run = SquadRun.parse({ id: id(3), taskId: 'task', squad, leaderConversationId: id(5), state: 'running', permissionMode: 'ask', allowBypass: false, summary: null, works: [], createdAt: 0, updatedAt: 0 })
+
+describe('desktop pet pending requests', () => {
+  const pendingQueue = deriveCompanionState(snapshot([
+    chat('viewed', { chat: { turn: 'awaiting', request } }),
+    chat('background', { chat: { turn: 'awaiting', request } })
+  ])).pendingQueue
+
+  it('selects only background requests for permission bubbles, including forced display', () => {
+    const selected = selectDesktopPetPendingRequests(pendingQueue, new Set(['viewed']))
+    expect(selected.backgroundPendingQueue.map((entry) => entry.conversationId)).toEqual(['background'])
+    expect(selected.target).toBeNull()
+  })
+
+  it('selects the first viewed request target for opening the main window instead of a duplicate bubble', () => {
+    const first = pendingQueue[0]
+    expect(first).toBeDefined()
+    expect(selectDesktopPetPendingRequests(pendingQueue, new Set(['viewed', 'background']))).toEqual({
+      backgroundPendingQueue: [], target: first?.target
+    })
+  })
+
+  it('makes requests eligible again when the main window loses focus and viewing clears', () => {
+    expect(selectDesktopPetPendingRequests(pendingQueue, new Set())).toEqual({ backgroundPendingQueue: pendingQueue, target: null })
+  })
+
+  it('has no bubble or navigation target when there are no pending requests', () => {
+    expect(selectDesktopPetPendingRequests([], new Set(['viewed']))).toEqual({ backgroundPendingQueue: [], target: null })
+  })
+})
 
 describe('companion state', () => {
   it('maps every activity to its compatible mood', () => {

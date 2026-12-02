@@ -153,7 +153,7 @@ export function AppPet() {
         overviewOpen,
         inboxOpen,
         conversationDraft
-      }),
+      }, splitPanes),
     [
       section,
       selectedConversationId,

@@ -250,41 +250,70 @@ describe('pet companion CSS and visible conversation guards', () => {
     expect(css).toMatch(/\.pet-bubble-dismiss\s+svg\s*\{[^}]*width:\s*14px[^}]*height:\s*14px/)
   })
 
-  it('tracks visible conversations across single chat, split panes, task chat, and modal views', () => {
-    const conv = (id: string) => ({
-      id, title: id, titleLocked: false, agent: 'claude' as const, workspacePath: '/w', projectPaths: [],
-      managedWorkspace: true, sessionId: 's', createdAt: 1, updatedAt: 1, lastExit: null
-    })
-    const base = {
-      section: 'conversations' as const,
-      selectedConversationId: 'c1',
-      selectedId: null,
-      view: 'chat' as const,
-      taskMemberConversationId: null,
-      tasks: {},
-      conversations: { c1: conv('c1'), c2: conv('c2'), m1: conv('m1') },
-      settingsOpen: false,
-      worktreesOpen: false,
-      routinesOpen: false,
-      overviewOpen: false,
-      inboxOpen: false,
-      conversationDraft: false
+  const conv = (id: string) => ({
+    id, title: id, titleLocked: false, agent: 'claude' as const, workspacePath: '/w', projectPaths: [],
+    managedWorkspace: true, sessionId: 's', createdAt: 1, updatedAt: 1, lastExit: null
+  })
+  const base = {
+    section: 'conversations' as const,
+    selectedConversationId: 'c1',
+    selectedId: null,
+    view: 'chat' as const,
+    taskMemberConversationId: null,
+    tasks: {},
+    conversations: { c1: conv('c1'), c2: conv('c2'), m1: conv('m1') },
+    settingsOpen: false,
+    worktreesOpen: false,
+    routinesOpen: false,
+    overviewOpen: false,
+    inboxOpen: false,
+    conversationDraft: false
+  }
+  const taskState = {
+    ...base,
+    section: 'tasks' as const,
+    selectedId: 't1',
+    tasks: {
+      t1: Task.parse({
+        id: 't1', title: 'T', details: '', status: 'running', repos: [], dependsOn: [], agent: 'claude',
+        conversationId: 'c1', createdAt: 1, updatedAt: 1
+      })
     }
+  }
+
+  it('tracks visible conversations across single chat, split panes, task chat, and modal views', () => {
     expect([...visibleConversationIds(base)]).toEqual(['c1'])
     usePreferences.setState({ ...DEFAULT_PREFERENCES, splitPanes: ['c1', 'c2'] }, true)
     expect([...visibleConversationIds(base)].sort()).toEqual(['c1', 'c2'])
     expect([...visibleConversationIds({ ...base, settingsOpen: true })]).toEqual([])
-    expect([...visibleConversationIds({
-      ...base,
-      section: 'tasks',
-      selectedId: 't1',
-      taskMemberConversationId: 'm1',
-      tasks: {
-        t1: Task.parse({
-          id: 't1', title: 'T', details: '', status: 'running', repos: [], dependsOn: [], agent: 'claude',
-          conversationId: 'c1', createdAt: 1, updatedAt: 1
-        })
-      }
-    })].sort()).toEqual(['c1', 'm1'])
+    expect([...visibleConversationIds(taskState)]).toEqual(['c1'])
+  })
+
+  it('uses explicit split panes instead of saved preferences, including an empty override', () => {
+    usePreferences.setState({ splitPanes: ['c1', 'm1'] })
+    expect([...visibleConversationIds(base, ['c1', 'c2'])].sort()).toEqual(['c1', 'c2'])
+    expect([...visibleConversationIds(base, [])]).toEqual(['c1'])
+    expect([...visibleConversationIds(base)].sort()).toEqual(['c1', 'm1'])
+  })
+
+  it('shows only an inspected squad member and never falls back to the hidden leader while loading', () => {
+    expect([...visibleConversationIds({ ...taskState, taskMemberConversationId: 'm1' })]).toEqual(['m1'])
+    expect([...visibleConversationIds({ ...taskState, taskMemberConversationId: 'loading' })]).toEqual([])
+    const ownedState = {
+      ...taskState,
+      tasks: { t1: { ...taskState.tasks.t1, conversationId: null } },
+      conversations: { ...base.conversations, c1: { ...conv('c1'), taskId: 't1' } }
+    }
+    expect([...visibleConversationIds(ownedState)]).toEqual(['c1'])
+    expect([...visibleConversationIds({ ...ownedState, taskMemberConversationId: 'm1' })]).toEqual(['m1'])
+    expect([...visibleConversationIds({ ...ownedState, taskMemberConversationId: 'loading' })]).toEqual([])
+  })
+
+  it('limits draft hiding to conversations after switching to task chat', () => {
+    expect([...visibleConversationIds({ ...base, conversationDraft: true }, ['c1', 'c2'])]).toEqual([])
+    expect([...visibleConversationIds({ ...taskState, conversationDraft: true })]).toEqual(['c1'])
+    for (const pane of ['settingsOpen', 'worktreesOpen', 'routinesOpen', 'overviewOpen', 'inboxOpen'] as const) {
+      expect([...visibleConversationIds({ ...taskState, conversationDraft: true, [pane]: true })]).toEqual([])
+    }
   })
 })

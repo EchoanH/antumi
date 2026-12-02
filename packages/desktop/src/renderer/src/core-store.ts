@@ -909,22 +909,23 @@ export function visibleConversationIds(
     | 'overviewOpen'
     | 'inboxOpen'
     | 'conversationDraft'
-  >
+  >,
+  splitPanes?: readonly string[]
 ): ReadonlySet<string> {
   const ids = new Set<string>()
-  if (s.settingsOpen || s.worktreesOpen || s.routinesOpen || s.overviewOpen || s.inboxOpen || s.conversationDraft) return ids
+  if (s.settingsOpen || s.worktreesOpen || s.routinesOpen || s.overviewOpen || s.inboxOpen) return ids
   if (s.section === 'conversations') {
+    if (s.conversationDraft) return ids
     if (s.selectedConversationId) ids.add(s.selectedConversationId)
-    const panes = shownPanes(savedPanes(), s.selectedConversationId)
+    const panes = shownPanes(splitPanes !== undefined ? splitPanesOf(splitPanes) : savedPanes(), s.selectedConversationId)
     if (panes) {
       for (const id of panes) if (s.conversations[id]) ids.add(id)
     }
   } else if (s.section === 'tasks' && s.view === 'chat' && s.selectedId !== null) {
     const task = s.tasks[s.selectedId]
-    if (s.taskMemberConversationId && s.conversations[s.taskMemberConversationId]) {
-      ids.add(s.taskMemberConversationId)
-    }
-    if (task?.conversationId) {
+    if (s.taskMemberConversationId) {
+      if (s.conversations[s.taskMemberConversationId]) ids.add(s.taskMemberConversationId)
+    } else if (task?.conversationId) {
       ids.add(task.conversationId)
     } else {
       const owned = Object.values(s.conversations).find((c) => c.taskId === s.selectedId && !isHelper(c))
