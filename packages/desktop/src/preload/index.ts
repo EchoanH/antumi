@@ -1,7 +1,49 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 
+declare const location: { readonly hash: string } | undefined
+
 contextBridge.exposeInMainWorld('antumi', {
   platform: process.platform,
+  desktopPetSupported: ipcRenderer.sendSync('antumi:desktop-pet-supported') === true,
+  desktopPetSync: (config: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:desktop-pet-sync', config),
+  desktopPetAttention: (unseen: string[]): void => ipcRenderer.send('antumi:desktop-pet-attention', unseen),
+  desktopPetOverlay: (overlay: unknown): void => ipcRenderer.send('antumi:desktop-pet-overlay', overlay),
+  desktopPetInteractive: (interactive: boolean): void => ipcRenderer.send('antumi:desktop-pet-interactive', interactive),
+  desktopPetDrag: (event: unknown): void => ipcRenderer.send('antumi:desktop-pet-drag', event),
+  desktopPetSetMini: (edge: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:desktop-pet-mini', edge),
+  desktopPetResetPosition: (): Promise<unknown> => ipcRenderer.invoke('antumi:desktop-pet-reset-position'),
+  desktopPetAction: (action: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:desktop-pet-action', action),
+  onDesktopPetMainState: (listener: (alive: boolean) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, payload: unknown) => listener(typeof payload === 'object' && payload !== null && 'alive' in payload && payload.alive === true)
+    ipcRenderer.on('antumi:desktop-pet-main-state', handler)
+    return () => ipcRenderer.removeListener('antumi:desktop-pet-main-state', handler)
+  },
+  onDesktopPetGeometry: (listener: (value: unknown) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, value: unknown) => listener(value)
+    ipcRenderer.on('antumi:desktop-pet-geometry', handler)
+    return () => ipcRenderer.removeListener('antumi:desktop-pet-geometry', handler)
+  },
+  onDesktopPetAttention: (listener: (value: unknown) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, value: unknown) => listener(value)
+    ipcRenderer.on('antumi:desktop-pet-attention', handler)
+    return () => ipcRenderer.removeListener('antumi:desktop-pet-attention', handler)
+  },
+  onDesktopPetPositionSaved: (listener: (value: unknown) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, value: unknown) => listener(value)
+    ipcRenderer.on('antumi:desktop-pet-position-saved', handler)
+    return () => ipcRenderer.removeListener('antumi:desktop-pet-position-saved', handler)
+  },
+  onDesktopPetMiniChanged: (listener: (value: unknown) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, value: unknown) => listener(value)
+    ipcRenderer.on('antumi:desktop-pet-mini-changed', handler)
+    return () => ipcRenderer.removeListener('antumi:desktop-pet-mini-changed', handler)
+  },
+  onDesktopPetAction: (listener: (value: unknown) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, value: unknown) => listener(value)
+    ipcRenderer.on('antumi:desktop-pet-action', handler)
+    return () => ipcRenderer.removeListener('antumi:desktop-pet-action', handler)
+  },
+
   onFullScreenChange: (listener: (fullScreen: boolean) => void): (() => void) => {
     const handler = (_event: IpcRendererEvent, fullScreen: unknown) => listener(fullScreen === true)
     ipcRenderer.on('antumi:full-screen', handler)
@@ -35,7 +77,9 @@ contextBridge.exposeInMainWorld('antumi', {
     ipcRenderer.on('antumi:close-confirm-request', handler)
     return () => ipcRenderer.removeListener('antumi:close-confirm-request', handler)
   },
-  setLanguage: (locale: string): Promise<unknown> => ipcRenderer.invoke('antumi:set-language', locale),
+  ...(typeof location === 'undefined' || location.hash !== '#desktop-pet' ? {
+    setLanguage: (locale: string): Promise<unknown> => ipcRenderer.invoke('antumi:set-language', locale)
+  } : {}),
   setTheme: (theme: string): Promise<unknown> => ipcRenderer.invoke('antumi:set-theme', theme),
   revealFile: (candidates: string[]): Promise<unknown> => ipcRenderer.invoke('antumi:reveal-file', candidates),
   openFile: (path: string): Promise<unknown> => ipcRenderer.invoke('antumi:open-file', path),

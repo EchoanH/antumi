@@ -273,3 +273,34 @@ describe('backdrop preferences', () => {
     expect(parsePreferences({ backdrop: 'funky-fresh', translateModels: { codex: 'small' }, requestPopup: false, sidebarDiscussions: false, showArchivedDiscussions: true, sidebarHidden: true, sidebarWidth: 400 })).toMatchObject({ backdropMode: 'preset', backdropPreset: 'funky-fresh', quickModels: { codex: 'small' }, island: 'off', conversationKinds: 'conversations', showArchivedConversations: true, sidebarMenuCollapsed: true, conversationListWidth: 344 })
   })
 })
+
+describe('companion preferences', () => {
+  it('defaults every new field and falls back independently', async () => {
+    const { parsePreferences } = await import('./preferences')
+    const defaults = { petMode: 'in-app', petOpacity: 100, petShowHud: true, petShowPermissionBubble: true, petNotifyEvents: true, petNotifySound: false, petEdgeSnap: true, petDnd: false, petRememberPosition: true, petSavedPosition: null, petMiniEdge: null }
+    expect(parsePreferences({})).toMatchObject(defaults)
+    expect(parsePreferences(Object.fromEntries(Object.keys(defaults).map((key) => [key, 'invalid'])))).toMatchObject(defaults)
+    expect(parsePreferences({ petMode: 'desktop', petOpacity: 40, petSize: 192, petDnd: true, petShowHud: false, petShowPermissionBubble: false, petNotifyEvents: false, petNotifySound: true, petEdgeSnap: false, petRememberPosition: false, petMiniEdge: 'right' })).toMatchObject({ petMode: 'desktop', petOpacity: 40, petSize: 192, petDnd: true, petShowHud: false, petShowPermissionBubble: false, petNotifyEvents: false, petNotifySound: true, petEdgeSnap: false, petRememberPosition: false, petMiniEdge: 'right' })
+  })
+  it('migrates only legacy off and preserves already migrated record identity', async () => {
+    const { migratePreferencesRecord, parsePreferences } = await import('./preferences')
+    const base = { conversationKinds: 'all', sidebarMenuCollapsed: true }
+    const old = { ...base, petLevel: 'off' }
+    expect(migratePreferencesRecord(old)).toEqual({ ...old, petMode: 'off', petLevel: 'medium' })
+    expect(old.petLevel).toBe('off')
+    for (const saved of [{ ...base, petLevel: 'medium' }, { ...base }, { ...old, petMode: 'desktop' }]) expect(migratePreferencesRecord(saved)).toBe(saved)
+    expect(parsePreferences(old)).toMatchObject({ petMode: 'off', petLevel: 'medium' })
+    expect(parsePreferences({ ...old, petMode: 'desktop' })).toMatchObject({ petMode: 'desktop', petLevel: 'off' })
+  })
+  it('persists the migration and new fields across restart', async () => {
+    storage.set('antumi.preferences', JSON.stringify({ petLevel: 'off' }))
+    const { usePreferences, setPreference } = await import('./preferences')
+    expect(usePreferences.getState()).toMatchObject({ petMode: 'off', petLevel: 'medium' })
+    setPreference('petMode', 'desktop')
+    setPreference('petSavedPosition', { x: -100, y: 200, displayId: 2, relX: 0.5, relY: 0.5 })
+    setPreference('petOpacity', 40)
+    vi.resetModules()
+    const restarted = await import('./preferences')
+    expect(restarted.usePreferences.getState()).toMatchObject({ petMode: 'desktop', petLevel: 'medium', petOpacity: 40, petSavedPosition: { x: -100, displayId: 2 } })
+  })
+})

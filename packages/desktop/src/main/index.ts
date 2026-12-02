@@ -1,3 +1,5 @@
+import { DesktopPetWindow, desktopPetWindowOptions, supportsDesktopPetPlatform } from './desktop-pet'
+import { DesktopPetAction, PetDragEvent, PetEdge, PetOverlayRequest, PetWindowConfig } from '../shared/desktop-pet'
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
@@ -262,7 +264,7 @@ function createWindow(): void {
   mainRendererReady = false
   win.on('close', (event) => { void closeController.handleClose(event).catch((error: unknown) => console.error('[antumi] window close failed', error)) })
   win.webContents.on('render-process-gone', () => {
-    if (mainWindow === win) { mainRendererReady = false; closeController.cancelPrompt() }
+    if (mainWindow === win) { mainRendererReady = false; closeController.cancelPrompt(); desktopPet.setMainWindowAlive(false) }
   })
   win.webContents.on('did-start-navigation', (_event, _url, inPlace, isMainFrame) => {
     if (mainWindow === win && isMainFrame && !inPlace) {
@@ -286,11 +288,13 @@ function createWindow(): void {
     closeController.cancelPrompt()
     if (mainWindow === win) { mainRendererReady = false; mainWindow = null }
     requestPopup.destroy()
+    desktopPet.setMainWindowAlive(false)
+    if (appQuitting || process.platform !== 'darwin') desktopPet.destroy()
   })
   loadRenderer(win)
   slot.attachWindow(win)
   win.webContents.on('did-finish-load', () => {
-    if (mainWindow === win) { mainRendererReady = true; panelWindows.announce() }
+    if (mainWindow === win) { mainRendererReady = true; desktopPet.setMainWindowAlive(true); panelWindows.announce() }
   })
 }
 
@@ -347,6 +351,20 @@ const requestPopup = new RequestPopup(() => {
   const win = new BrowserWindow(popupWindowOptions(PRELOAD))
   loadRenderer(win, 'request-popup')
   return win
+})
+
+const desktopPet = new DesktopPetWindow({
+  create: () => {
+    const win = new BrowserWindow(desktopPetWindowOptions(PRELOAD))
+    loadRenderer(win, 'desktop-pet')
+    return win
+  },
+  onPositionSaved: (position) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('antumi:desktop-pet-position-saved', position)
+  },
+  onMiniChanged: (edge) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('antumi:desktop-pet-mini-changed', edge)
+  }
 })
 
 const PANEL_TITLE: Record<PanelKind, { en: string; zh: string }> = {
@@ -522,7 +540,7 @@ ipcMain.handle('antumi:plugin-page-remove', (event, url: unknown) => {
   if (typeof url === 'string') pluginPages.remove(event.sender.id, url)
 })
 
-const validWallpaperSender = (event: Electron.IpcMainInvokeEvent) => event.senderFrame === event.sender.mainFrame && !requestPopup.owns(event.sender)
+const validWallpaperSender = (event: Electron.IpcMainInvokeEvent) => event.senderFrame === event.sender.mainFrame && !requestPopup.owns(event.sender) && !desktopPet.owns(event.sender)
 ipcMain.handle('antumi:wallpaper-get', (event) => validWallpaperSender(event) ? wallpaperStore.getState() : null)
 ipcMain.handle('antumi:wallpaper-pick', async (event) => {
   if (!validWallpaperSender(event)) return { ok: false, reason: 'invalid-file' }
@@ -834,6 +852,54 @@ ipcMain.handle('antumi:request-popup-open', (event, target: unknown) => {
   revealMainWindow(target)
 })
 
+ipcMain.on('antumi:desktop-pet-supported', (event) => {
+  event.returnValue = supportsDesktopPetPlatform(process.platform, process.env)
+})
+ipcMain.handle('antumi:desktop-pet-sync', (event, config: unknown) => {
+  if (!fromMain(event.sender)) return
+  const parsed = PetWindowConfig.safeParse(config)
+  if (parsed.success) desktopPet.syncConfig(parsed.data)
+})
+ipcMain.on('antumi:desktop-pet-attention', (event, unseen: unknown) => {
+  if (!fromMain(event.sender)) return
+  const parsed = PopupAttention.safeParse(unseen)
+  if (parsed.success) desktopPet.setAttention(parsed.data)
+})
+ipcMain.handle('antumi:desktop-pet-reset-position', (event) => {
+  if (fromMain(event.sender) || desktopPet.owns(event.sender)) desktopPet.resetPosition()
+})
+ipcMain.on('antumi:desktop-pet-overlay', (event, overlay: unknown) => {
+  if (!desktopPet.owns(event.sender)) return
+  const parsed = PetOverlayRequest.safeParse(overlay)
+  if (parsed.success) desktopPet.setOverlay(parsed.data)
+})
+ipcMain.on('antumi:desktop-pet-interactive', (event, interactive: unknown) => {
+  if (desktopPet.owns(event.sender) && typeof interactive === 'boolean') desktopPet.setInteractive(interactive)
+})
+ipcMain.on('antumi:desktop-pet-drag', (event, drag: unknown) => {
+  if (!desktopPet.owns(event.sender)) return
+  const parsed = PetDragEvent.safeParse(drag)
+  if (parsed.success) desktopPet.handleDrag(parsed.data)
+})
+ipcMain.handle('antumi:desktop-pet-mini', (event, edge: unknown) => {
+  if (!fromMain(event.sender) && !desktopPet.owns(event.sender)) return
+  const parsed = PetEdge.nullable().safeParse(edge)
+  if (parsed.success) desktopPet.setMiniEdge(parsed.data)
+})
+ipcMain.handle('antumi:desktop-pet-action', (event, action: unknown) => {
+  if (!desktopPet.owns(event.sender)) return
+  const parsed = DesktopPetAction.safeParse(action)
+  if (!parsed.success || appQuitting) return
+  revealMainWindow()
+  const win = mainWindow
+  if (!win || parsed.data.kind === 'reveal') return
+  const deliver = () => {
+    if (!win.isDestroyed()) win.webContents.send('antumi:desktop-pet-action', parsed.data)
+  }
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', deliver)
+  else deliver()
+})
+
 // Newer Antumi releases on GitHub. Only a packaged app looks, unless ANTUMI_UPDATE_API points it at
 // a stand-in for GitHub's API (to try an update by hand). On macOS the app replaces its own bundle;
 // elsewhere the user downloads the installer.
@@ -1004,6 +1070,7 @@ void app.whenReady().then(async () => {
 let browserShuttingDown = false
 app.on('before-quit', (event) => {
   appQuitting = true
+  desktopPet.destroy()
   closeController.cancelPrompt()
   // Preferences live in localStorage, which Chromium writes to disk a little later; an update's
   // relaunch could otherwise start on the choice made just before it.
