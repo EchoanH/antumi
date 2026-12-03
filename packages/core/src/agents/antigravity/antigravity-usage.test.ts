@@ -48,6 +48,28 @@ describe('Antigravity usage', () => {
     expect(parseAntigravityQuota({ groups: 'nope' })).toEqual([])
   })
 
+  it('orders short windows first within each group and account-wide limits before model groups', () => {
+    const thirdParty = { displayName: 'Claude and GPT Models', buckets: [
+      { bucketId: '3p-weekly', remainingFraction: 0.8 },
+      { bucketId: '3p-5h', remainingFraction: 0.6 }
+    ] }
+    const gemini = { displayName: 'Gemini Models', buckets: [
+      { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.9 },
+      { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.7 }
+    ] }
+    for (const groups of [[gemini, thirdParty], [thirdParty, gemini]]) {
+      const body = { groups }
+      const before = structuredClone(body)
+      expect(parseAntigravityQuota(body)).toEqual([
+        { kind: 'session', model: null, usedPercent: 30, windowMinutes: 300, resetsAt: null },
+        { kind: 'weekly', model: null, usedPercent: 10, windowMinutes: 10_080, resetsAt: null },
+        { kind: 'session', model: 'Claude and GPT Models', usedPercent: 40, windowMinutes: 300, resetsAt: null },
+        { kind: 'weekly', model: 'Claude and GPT Models', usedPercent: 20, windowMinutes: 10_080, resetsAt: null }
+      ])
+      expect(body).toEqual(before)
+    }
+  })
+
   it('names Antumi the way the server names its client', () => {
     expect(antigravityUserAgent('darwin', 'x64')).toBe('antigravity/acp/1.4.1 (aidev_client; os_type=darwin; arch=amd64; host_path=antumi/1; proxy_client=antigravity/sdk)')
   })
