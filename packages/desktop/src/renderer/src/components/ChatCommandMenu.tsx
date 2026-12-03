@@ -75,7 +75,8 @@ export function useChatCommandMenu({ text, caret = text.length, mentions = [], e
     const agent = matches.flatMap((entry) => entry.source === 'agent' ? [entry] : [])
     return [...matches.filter((entry) => entry.source === 'antumi'), ...agent.filter((entry) => entry.kind !== 'skill'), ...agent.filter((entry) => entry.kind === 'skill')]
   }, [entries, range?.leading, query, getLocale()])
-  const open = query !== null && text !== closedAt && (shown.length > 0 || loading)
+  // Mid-text, a list still loading would take the Enter meant to send the message.
+  const open = query !== null && text !== closedAt && (shown.length > 0 || (loading && range?.leading === true))
   const active = Math.min(highlight, shown.length - 1)
   useEffect(() => setHighlight(0), [query, range?.leading])
   useEffect(() => {

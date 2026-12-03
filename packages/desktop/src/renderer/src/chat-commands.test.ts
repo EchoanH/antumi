@@ -19,7 +19,10 @@ describe('commandQuery & commandRange', () => {
     expect(commandRange('/', 1)).toEqual({ start: 0, end: 1, query: '', leading: true })
     expect(commandRange('/rev 检查方案', 4)).toEqual({ start: 0, end: 4, query: 'rev', leading: true })
     expect(commandRange('hi /rev', 7)).toEqual({ start: 3, end: 7, query: 'rev', leading: false })
-    expect(commandRange('先用/rev检查方案', 6)).toEqual({ start: 2, end: 6, query: 'rev', leading: false })
+    expect(commandRange('先用 /rev检查方案', 7)).toEqual({ start: 3, end: 7, query: 'rev', leading: false })
+    expect(commandRange('先用/rev检查方案', 6)).toBeNull()
+    expect(commandRange('前端/后端', 5)).toBeNull()
+    expect(commandRange('(/rev', 5)).toBeNull()
     expect(commandRange('/skill-a /sk', 12)).toEqual({ start: 9, end: 12, query: 'sk', leading: false })
     expect(commandRange('请检查 /tmp/rev', 12)).toBeNull()
     expect(commandRange('https://example.com/docs', 24)).toBeNull()
@@ -51,12 +54,12 @@ describe('offeredCommands & insertCommand', () => {
   })
 
   it('replaces only the active /query, preserves surrounding text, and supports consecutive skill picks', () => {
-    const firstRange = commandRange('先用/sk检查方案', 5)!
-    const first = insertCommand('先用/sk检查方案', firstRange, '/skill-a ')
+    const firstRange = commandRange('先用 /sk检查方案', 6)!
+    const first = insertCommand('先用 /sk检查方案', firstRange, '/skill-a ')
     expect(first).toEqual({
-      from: 2,
-      to: 5,
-      insert: ' /skill-a ',
+      from: 3,
+      to: 6,
+      insert: '/skill-a ',
       text: '先用 /skill-a 检查方案',
       caret: 12
     })

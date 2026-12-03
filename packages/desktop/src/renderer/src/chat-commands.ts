@@ -57,16 +57,16 @@ export function takesArguments(command: Pick<SavedChatCommand, 'prompt'>): boole
 
 export type CommandRange = { start: number; end: number; query: string; leading: boolean }
 
-// The /name the caret is in: at the start of the input, or after whitespace or non-path text
-// (so URLs, paths like /tmp/rev, and @/path mentions stay literal). Only up to the caret is
-// replaced so text to the right stays put.
+// The /name the caret is in: at the start of the input or after whitespace, so URLs, paths like
+// /tmp/rev, @/path mentions and prose like 前端/后端 stay literal. Only up to the caret is replaced
+// so text to the right stays put.
 export function commandRange(
   text: string,
   caret: number = text.length,
   mentions: readonly { start: number; end: number }[] = []
 ): CommandRange | null {
   const end = Math.max(0, Math.min(caret, text.length))
-  const match = /(?:^|[^\w.:/\\~@-])\/([^\s/]*)$/.exec(text.slice(0, end))
+  const match = /(?:^|\s)\/([^\s/]*)$/.exec(text.slice(0, end))
   if (!match) return null
   const query = match[1] ?? ''
   const start = end - query.length - 1
