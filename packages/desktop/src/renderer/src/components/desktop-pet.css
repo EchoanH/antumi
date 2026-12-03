@@ -64,9 +64,10 @@
   right: auto;
 }
 
+/* Below the status badge, which takes the same corner in mini mode. */
 .desktop-pet-mini-restore {
   position: absolute;
-  top: -8px;
+  top: 16px;
   left: -8px;
   z-index: 5;
   display: grid;

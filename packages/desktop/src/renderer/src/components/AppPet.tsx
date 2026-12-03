@@ -377,7 +377,7 @@ export function AppPet() {
         statusBadge={<PetStatusBadge summary={summary} dnd={dnd} reduced={reduced} />}
         onPetClick={handlePetClick}
         onPetContextMenu={(at) => { setHudMode('closed'); setMenuAt(at) }}
-        onPetHoverChange={handlePetHover}
+        onPetHoverChange={showHud ? handlePetHover : undefined}
         onSpotChange={setSpot}
         onHiddenChange={setStageHidden}
       />

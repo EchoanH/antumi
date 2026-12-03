@@ -1,4 +1,5 @@
 .pet-style-section { margin-bottom: 24px; }
+.settings-subsection + .pet-style-section { margin-top: 28px; }
 .pet-style-picker { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .pet-style-option { display: flex; flex-direction: column; min-width: 0; align-items: stretch; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); color: var(--text); text-align: left; font: inherit; cursor: pointer; }
 .pet-style-option:hover { background: var(--fill); border-color: var(--border-2); }

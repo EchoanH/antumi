@@ -279,10 +279,7 @@ export function DesktopPetWindow() {
   useEffect(() => {
     if (overlayKind === 'none') {
       pointerOverOverlay.current = false
-      const active = document.activeElement
-      if (!(active instanceof Element && active.closest('[data-pet-interactive]'))) {
-        focusedInside.current = false
-      }
+      focusedInside.current = false
       syncInteractive(pointerOverPet.current)
     }
   }, [overlayKind, syncInteractive])
@@ -310,13 +307,13 @@ export function DesktopPetWindow() {
       setLook({ x: 0, y: 0 })
       syncInteractive(false)
     }
+    // Only focus inside an overlay holds it open: the pet itself keeps focus after a click, and must not pin a hovered panel.
+    const inOverlay = (node: EventTarget | null) => node instanceof Element && Boolean(node.closest('.desktop-pet-overlay'))
     const onFocusIn = (event: FocusEvent) => {
-      if (event.target instanceof Element && event.target.closest('[data-pet-interactive]')) {
-        focusedInside.current = true
-      }
+      if (inOverlay(event.target)) focusedInside.current = true
     }
     const onFocusOut = (event: FocusEvent) => {
-      const next = event.relatedTarget instanceof Element && Boolean(event.relatedTarget.closest('[data-pet-interactive]'))
+      const next = inOverlay(event.relatedTarget)
       focusedInside.current = next
       if (!next) syncInteractive(pointerOverPet.current || pointerOverOverlay.current)
     }
