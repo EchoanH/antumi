@@ -9,6 +9,7 @@ import { Rejection } from '../../rejection'
 import type { AgentDetection } from '../agent-adapter'
 import { AcpDriver } from '../acp/acp-driver'
 import { codebuddyDialect } from './codebuddy-dialect'
+import { codebuddyAuthDir, codebuddySignedIn } from './codebuddy-account'
 
 const execute = promisify(execFile)
 
@@ -19,12 +20,12 @@ async function codebuddyVersion(command: string): Promise<string | null> {
   return parseVersion(result?.stdout ?? '')
 }
 
-// Whether it is signed in is not read: the sign-in sits in its own encrypted store.
+// Sign-in markers live in the machine's shared data folder rather than its CLI config.
 export async function detectCodebuddy(pathEnv: string, platform: NodeJS.Platform): Promise<AgentDetection> {
   const path = await findOnPath('codebuddy', pathEnv, platform)
   if (!path) return { status: 'missing', version: null, path: null, signedIn: null }
   const version = await codebuddyVersion(path)
-  return version ? { status: 'ok', version, path, signedIn: null } : { status: 'unknown', version: null, path, signedIn: null, problem: 'probe-failed' }
+  return version ? { status: 'ok', version, path, signedIn: await codebuddySignedIn(codebuddyAuthDir(platform), platform) } : { status: 'unknown', version: null, path, signedIn: null, problem: 'probe-failed' }
 }
 
 export async function requireCodebuddy(): Promise<string> {

@@ -177,14 +177,27 @@ export class EnvironmentService {
       ...checks.flatMap((check) => {
         if (check.tool === 'git' || !check.path) return []
         const discovered = otherAgents.find((agent) => agent.id === check.tool)
+        const authoritative = isAgentKind(check.tool) && Boolean(adapterOf(check.tool).detect)
+        const firstCli = discovered?.locations.find((location) => location.source === 'cli')?.path
+        const locations = authoritative
+          ? [{ source: 'cli' as const, path: check.path }, ...(discovered?.locations.filter((location) => location.source !== 'cli') ?? [])]
+          : [...(discovered?.locations ?? []), ...(!discovered?.locations.some((location) => location.source === 'cli' && location.path === check.path) ? [{ source: 'cli' as const, path: check.path }] : [])]
         return [{
-          ...discovered,
+          ...(discovered?.cliCheck && (!authoritative || firstCli === check.path) ? { cliCheck: discovered.cliCheck } : {}),
           id: check.tool,
           name: agentDescriptor(check.tool).label,
-          locations: [...(discovered?.locations ?? []), ...(!discovered?.locations.some((location) => location.source === 'cli' && location.path === check.path) ? [{ source: 'cli' as const, path: check.path }] : [])]
+          locations
         }]
       }),
-      ...otherAgents.filter((agent) => !checks.some((check) => check.tool === agent.id && check.path))
+      ...otherAgents.flatMap((agent) => {
+        const check = checks.find((each) => each.tool === agent.id)
+        if (check?.path) return []
+        if (isAgentKind(agent.id) && adapterOf(agent.id).detect) {
+          const apps = agent.locations.filter((location) => location.source !== 'cli')
+          return apps.length > 0 ? [{ id: agent.id, name: agent.name, locations: apps }] : []
+        }
+        return [agent]
+      })
     ]
     const previous = this.last
     const cliInstallations = agentCliInstallations({ checks, detectedAgents }, platform)
@@ -205,7 +218,15 @@ export class EnvironmentService {
   private async detectTool(tool: EnvironmentTool): Promise<EnvironmentCheck> {
     const { pathEnv, platform, signedIn, authentication } = this.options
     const detect = isAgentKind(tool) ? adapterOf(tool).detect : undefined
-    if (detect) return { tool, ...await detect(pathEnv, platform) }
+    if (detect) {
+      const detected = await detect(pathEnv, platform)
+      if (detected.status === 'ok' && detected.signedIn !== true) {
+        const auth = authentication?.[tool]
+        const identity = auth ? await auth().catch(() => ({ signedIn: null })) : { signedIn: signedIn[tool] ? await signedIn[tool]().catch(() => null) : null }
+        if (identity.signedIn === true || (detected.signedIn === null && identity.signedIn !== null)) return { tool, ...detected, ...identity }
+      }
+      return { tool, ...detected }
+    }
     const path = await findOnPath(tool, pathEnv, platform)
     if (!path) return { tool, status: 'missing', version: null, path: null, signedIn: null }
     const version = await this.version(path)

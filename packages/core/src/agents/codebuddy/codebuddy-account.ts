@@ -14,11 +14,17 @@ export function codebuddyAuthDir(platform: NodeJS.Platform = process.platform, h
   return path.join(data, 'CodeBuddyExtension', 'Data', 'Public', 'auth')
 }
 
-// Signed in: a <hash>.info file, with no <hash>.info.logged-out beside it. A signed-out one is
-// renamed with a timestamp, so it no longer reads <hash>.info.
-export async function codebuddySignedIn(dir = codebuddyAuthDir()): Promise<boolean> {
-  const names = await readdir(dir).catch((): string[] => [])
-  return names.some((name) => /^[^.]+\.info$/.test(name) && !names.includes(`${name}.logged-out`))
+// Signed-out records are marked beside the file or renamed with a timestamp.
+export async function codebuddySignedIn(dir = codebuddyAuthDir(), platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (env.CODEBUDDY_API_KEY?.trim()) return true
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+  const norm = (name: string) => (platform === 'win32' ? name.toLowerCase() : name)
+  const files = entries.filter((entry) => entry.isFile()).map((entry) => norm(entry.name))
+  const names = new Set(files)
+  return files.some((name) => !name.startsWith('.') && name.endsWith('.info') && name.length > '.info'.length
+    && !/\.\d{4}-\d{2}-\d{2}t\d{2}-\d{2}-\d{2}(?:-\d{1,6})?z(?:\.[^.]+)*\.info$/i.test(name)
+    && !/\.\d{10,}(?:\.[^.]+)*\.info$/.test(name)
+    && !names.has(`${name}.logged-out`))
 }
 
 // What is the user's rather than the account's: the sessions, so one switched to another account

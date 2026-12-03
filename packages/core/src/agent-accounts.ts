@@ -154,6 +154,17 @@ export class AgentAccountStore {
     return id === DEFAULT_ACCOUNT ? undefined : path.join(this.root, agent, id)
   }
 
+  // Whether the active account has credentials to run with: stored key for a key account, else the adapter's check.
+  async activeSignedIn(agent: AgentKind): Promise<boolean | null> {
+    const adapter = adapterOf(agent)
+    if (accountsSupported(agent)) {
+      const id = this.activeOf(agent)
+      if (this.find(agent, id)?.edition) return Boolean(this.deps.credentials?.get(KEY_CREDENTIAL, keyInstance(agent, id)))
+      return adapter.signedIn ? adapter.signedIn(this.home(agent, id)) : null
+    }
+    return adapter.signedIn ? adapter.signedIn(undefined) : null
+  }
+
   // Where the agent's next process runs, its folder readied; null for an agent without accounts.
   async launch(agent: AgentKind, picked?: string): Promise<AccountLaunch | null> {
     const accounts = adapterOf(agent).accounts

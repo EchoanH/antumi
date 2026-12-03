@@ -30,6 +30,34 @@ function opened(options: ChatStageOptions = OPTIONS): AcpDriver {
 }
 
 describe('ACP without a dialect of its own', () => {
+  it.each([false, true])('opens a catalog session only when model listing requires it: %s', (afterSession) => {
+    const driver = new AcpDriver({ ...plain, models: { method: 'plain/models', parse: () => [], ...(afterSession ? { afterSession: true } : {}) } }, 'catalog', OPTIONS, true)
+    due(driver)
+    receive(driver, { id: 'plain-init', result: { protocolVersion: 1 } })
+    expect(due(driver).map((frame) => frame.method)).toEqual([afterSession ? 'session/new' : 'plain/models'])
+    if (afterSession) {
+      receive(driver, { id: 'plain-session', result: { sessionId: 'session' } })
+      expect(due(driver).map((frame) => frame.method)).toEqual(['plain/models'])
+    }
+    receive(driver, { id: 'plain-models', result: {} })
+    expect(driver.providerSessionId()).toBe(afterSession ? 'session' : null)
+    expect(due(driver)).toEqual([])
+  })
+
+  it('probes session model options in catalog mode when no listing method exists', () => {
+    const driver = new AcpDriver(plain, 'catalog', OPTIONS, true)
+    due(driver)
+    receive(driver, { id: 'plain-init', result: { protocolVersion: 1 } })
+    expect(due(driver).map((frame) => frame.method)).toEqual(['session/new'])
+    receive(driver, { id: 'plain-session', result: { sessionId: 'session', configOptions: [
+      { id: 'model', category: 'model', name: 'Model', currentValue: 'a', options: [{ value: 'a', name: 'A' }, { value: 'b', name: 'B' }] }
+    ] } })
+    expect(due(driver)).toMatchObject([{ method: 'session/set_config_option', params: { configId: 'model', value: 'b' } }])
+    receive(driver, { id: 'plain-probe-1', result: {} })
+    expect(due(driver)).toEqual([])
+    expect(items(driver, 'state').at(-1)?.models.map((entry) => ({ id: entry.id, isDefault: entry.isDefault }))).toEqual([{ id: 'a', isDefault: true }, { id: 'b', isDefault: false }])
+  })
+
   it('opens a session with nothing but the standard handshake', () => {
     const driver = new AcpDriver(plain, 'stage', OPTIONS)
     const [init] = due(driver)

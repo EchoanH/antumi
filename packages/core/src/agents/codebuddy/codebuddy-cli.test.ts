@@ -1,23 +1,37 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { codebuddyInstallation, detectCodebuddy } from './codebuddy-cli'
 import { codebuddy } from './codebuddy-adapter'
+import { codebuddyAuthDir } from './codebuddy-account'
+import { writeTestNodeCommand } from '../../test-node-command'
 
 let root: string
-beforeEach(() => { root = mkdtempSync(path.join(os.tmpdir(), 'antumi-codebuddy-cli-')) })
-afterEach(() => { rmSync(root, { recursive: true, force: true }) })
-const executable = (body: string) => writeFileSync(path.join(root, 'codebuddy'), `#!${process.execPath}\n${body}`, { mode: 0o755 })
+beforeEach(() => {
+  root = mkdtempSync(path.join(os.tmpdir(), 'antumi-codebuddy-cli-'))
+  vi.spyOn(os, 'homedir').mockReturnValue(root)
+  vi.stubEnv('HOME', root)
+  vi.stubEnv('USERPROFILE', root)
+  vi.stubEnv('CODEBUDDY_API_KEY', '')
+})
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }) })
 
 describe('CodeBuddy Code CLI', () => {
-  it.skipIf(process.platform === 'win32')('tells a missing, an unresponsive and a working executable apart without claiming a sign-in', async () => {
-    expect(await detectCodebuddy(root, process.platform)).toMatchObject({ status: 'missing', path: null })
-    executable('process.exit(1)')
-    expect(await detectCodebuddy(root, process.platform)).toMatchObject({ status: 'unknown', problem: 'probe-failed' })
-    executable("console.log('2.185.0')")
-    expect(await detectCodebuddy(root, process.platform)).toEqual({ status: 'ok', version: '2.185.0', path: path.join(root, 'codebuddy'), signedIn: null })
-  })
+  it('tells missing, unresponsive, signed-out and signed-in executables apart', async () => {
+    expect(await detectCodebuddy(root, process.platform)).toEqual({ status: 'missing', version: null, path: null, signedIn: null })
+    const command = writeTestNodeCommand(root, 'codebuddy', 'process.exit(1)')
+    expect(await detectCodebuddy(root, process.platform)).toEqual({ status: 'unknown', version: null, path: command, signedIn: null, problem: 'probe-failed' })
+    writeTestNodeCommand(root, 'codebuddy', "console.log('2.185.0')")
+    expect(await detectCodebuddy(root, process.platform)).toEqual({ status: 'ok', version: '2.185.0', path: command, signedIn: false })
+    vi.stubEnv('CODEBUDDY_API_KEY', 'cb-env-key')
+    expect(await detectCodebuddy(root, process.platform)).toEqual({ status: 'ok', version: '2.185.0', path: command, signedIn: true })
+    vi.stubEnv('CODEBUDDY_API_KEY', '')
+    const auth = codebuddyAuthDir(process.platform, root)
+    mkdirSync(auth, { recursive: true })
+    writeFileSync(path.join(auth, 'Tencent-Cloud.coding-copilot.info'), '')
+    expect(await detectCodebuddy(root, process.platform)).toEqual({ status: 'ok', version: '2.185.0', path: command, signedIn: true })
+  }, 15_000)
 
   it('offers the official npm package, starts ACP with the other folders on its command line and finds its user skills', () => {
     expect(codebuddyInstallation('win32')).toMatchObject({ shell: 'powershell', command: 'npm install -g @tencent-ai/codebuddy-code' })

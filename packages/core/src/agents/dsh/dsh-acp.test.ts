@@ -32,7 +32,81 @@ function start(options: Partial<ChatStageOptions> = {}) {
   return { driver, records, receive, apply, due, opening, stage }
 }
 
+function catalog(configOptions = configs, options: Partial<ChatStageOptions> = {}) {
+  const driver = new AcpDriver(dshDialect, 'catalog', { cwd: '/project', extraDirs: [], resume: null, ...options }, true)
+  const sent: string[] = []
+  const receive = (frame: unknown) => driver.apply({ dir: 'in', at: 2, frame })
+  const due = () => driver.due().map((frame) => {
+    driver.apply({ dir: 'out', at: 1, frame })
+    const request = Request.parse(frame)
+    sent.push(request.method ?? '')
+    return request
+  })
+  expect(due().map((frame) => frame.method)).toEqual(['initialize'])
+  receive({ id: 'dsh-init', result: initialized })
+  expect(due()).toEqual([expect.objectContaining({ method: 'session/new', params: { cwd: '/project', mcpServers: [] } })])
+  receive({ id: 'dsh-session', result: { sessionId: 'catalog-session', configOptions } })
+  expect(items(driver, 'state').at(-1)?.models ?? []).toEqual([])
+  expect(due().map((frame) => frame.method)).toEqual(['_antumi/models'])
+  expect(items(driver, 'state').at(-1)?.models ?? []).toEqual([])
+  return { driver, receive, due, sent }
+}
+
 describe('DeepSeek Harness ACP', () => {
+  it('opens a catalog session before listing models and publishes their efforts without probing', () => {
+    const second = 'second-model'
+    const extra = 'catalog-only-model'
+    const configOptions = configs.map((entry) => entry.category === 'model' ? { ...entry, options: [...entry.options, { value: second, name: 'Second' }] } : entry)
+    const { driver, receive, due, sent } = catalog(configOptions, { extraDirs: ['/extra'], mcp: { command: 'antumi-mcp', args: [], env: {} } })
+    receive({ id: 'dsh-models', result: { models: [
+      { value: model, name: 'Test model', configOptions: [configs[1]] },
+      { value: second, name: 'Second', configOptions: [{ ...configs[1], options: [{ value: 'medium', name: 'Medium' }] }] },
+      { value: extra, name: 'Extra', configOptions: [] }
+    ] } })
+    expect(due()).toEqual([])
+    expect(sent).toEqual(['initialize', 'session/new', '_antumi/models'])
+    expect(items(driver, 'state').at(-1)?.models).toEqual([
+      expect.objectContaining({ id: model, isDefault: true, efforts: ['low', 'high'] }),
+      expect.objectContaining({ id: second, isDefault: false, efforts: ['medium'] }),
+      expect.objectContaining({ id: extra, isDefault: false, efforts: [] })
+    ])
+  })
+
+  it.each([
+    { result: { models: [] } },
+    { error: { code: -32603, message: 'catalog unavailable' } }
+  ])('falls back to session models when the listing settles with $0', (reply) => {
+    const { driver, receive, due, sent } = catalog()
+    receive({ id: 'dsh-models', ...reply })
+    expect(due()).toEqual([])
+    expect(sent).toEqual(['initialize', 'session/new', '_antumi/models'])
+    expect(driver.failure()).toBeNull()
+    expect(items(driver, 'state').at(-1)?.models).toEqual([
+      expect.objectContaining({ id: model, isDefault: true, efforts: ['low', 'high'] })
+    ])
+  })
+
+  it('keeps listed models when the session has no model option', () => {
+    const { driver, receive, due } = catalog(configs.filter((entry) => entry.category !== 'model'))
+    receive({ id: 'dsh-models', result: { models: [{ value: model, name: 'Test model', configOptions: [configs[1]] }] } })
+    expect(due()).toEqual([])
+    expect(items(driver, 'state').at(-1)?.models).toEqual([
+      expect.objectContaining({ id: model, efforts: ['low', 'high'] })
+    ])
+  })
+
+  it.each([true, false])('filters listed models and applies provider labels with a session model option: %s', (hasModel) => {
+    const extra = 'provider-model'
+    const { driver, receive } = catalog(hasModel ? configs : [], { providerModels: [{ id: extra, label: 'Custom Provider Label', description: null, efforts: [], isDefault: true }] })
+    receive({ id: 'dsh-models', result: { models: [
+      { value: model, name: 'Test model', configOptions: [] },
+      { value: extra, name: 'Raw Catalog Label', configOptions: [] }
+    ] } })
+    expect(items(driver, 'state').at(-1)?.models.map((entry) => ({ id: entry.id, label: entry.label }))).toEqual([
+      { id: extra, label: 'Custom Provider Label' }
+    ])
+  })
+
   it('negotiates resume and preserves the original id when the response has none', () => {
     const { driver, receive, opening } = start({ resume: 'persisted' })
     expect(opening).toMatchObject([{ method: 'session/resume', params: { sessionId: 'persisted' } }])

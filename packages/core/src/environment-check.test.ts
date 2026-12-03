@@ -3,6 +3,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EnvironmentService, findOnPath, parseVersion } from './environment-check'
+import { codebuddy } from './agents/codebuddy/codebuddy-adapter'
+import { codebuddyAuthDir } from './agents/codebuddy/codebuddy-account'
+import { AgentAccountStore } from './agent-accounts'
+import type { CredentialRecord } from './credential-store'
+import { writeTestNodeCommand } from './test-node-command'
 
 describe('environment check', () => {
   let root: string
@@ -21,10 +26,12 @@ describe('environment check', () => {
     vi.stubEnv('ANTUMI_HOME', root)
     // Its agy CLI is also looked for in the user's own ~/.local/bin, whatever the path says: a machine
     // that has it would add a runtime to the Antigravity check. The user's folder is an empty one here.
+    vi.spyOn(os, 'homedir').mockReturnValue(root)
     vi.stubEnv('HOME', root)
     vi.stubEnv('USERPROFILE', root)
+    vi.stubEnv('CODEBUDDY_API_KEY', '')
   })
-  afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }) })
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }) })
   // These agents offer installation even when no companion app is present.
   const others = (installations: readonly { agent: string }[] = []) => installations.filter((each) => each.agent !== 'antigravity' && each.agent !== 'kimi' && each.agent !== 'gemini' && each.agent !== 'codebuddy' && each.agent !== 'codearts' && each.agent !== 'trae' && each.agent !== 'omp')
 
@@ -34,6 +41,117 @@ describe('environment check', () => {
     expect(parseVersion('codex-cli 0.156.1')).toBe('0.156.1')
     expect(parseVersion('nothing here')).toBeNull()
   })
+
+  it('uses the sign-in hook when a custom detector leaves authentication unknown', async () => {
+    vi.spyOn(codebuddy, 'detect').mockResolvedValue({ status: 'ok', version: '2.185.0', path: '/codebuddy', signedIn: null })
+    const signedIn = vi.fn(async () => true)
+    const service = new EnvironmentService({ pathEnv: bin, platform: process.platform, applicationDirs: [], signedIn: { codebuddy: signedIn } })
+    expect((await service.check()).checks.find((check) => check.tool === 'codebuddy')).toMatchObject({ status: 'ok', signedIn: true })
+    expect(signedIn).toHaveBeenCalledOnce()
+  })
+
+  it('prefers authentication over the legacy hook for a successful custom detector', async () => {
+    vi.spyOn(codebuddy, 'detect').mockResolvedValue({ status: 'ok', version: '2.185.0', path: '/codebuddy', signedIn: null })
+    const signedIn = vi.fn(async () => false)
+    const authentication = vi.fn(async () => ({ signedIn: true, authSource: 'account' as const }))
+    const service = new EnvironmentService({ pathEnv: bin, platform: process.platform, applicationDirs: [], signedIn: { codebuddy: signedIn }, authentication: { codebuddy: authentication } })
+    expect((await service.check()).checks.find((check) => check.tool === 'codebuddy')).toMatchObject({ signedIn: true, authSource: 'account' })
+    expect(authentication).toHaveBeenCalledOnce()
+    expect(signedIn).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { status: 'missing', version: null, path: null, signedIn: null },
+    { status: 'unknown', version: null, path: '/codebuddy', signedIn: null, problem: 'probe-failed' },
+    { status: 'unknown', version: '1.0.0', path: '/codebuddy', signedIn: null, problem: 'incompatible-version' },
+    { status: 'ok', version: '2.185.0', path: '/codebuddy', signedIn: true }
+  ] as const)('keeps custom detection intact for $status / $signedIn', async (detected) => {
+    vi.spyOn(codebuddy, 'detect').mockResolvedValue(detected)
+    const signedIn = vi.fn(async () => false)
+    const authentication = vi.fn(async () => ({ signedIn: false }))
+    const service = new EnvironmentService({ pathEnv: bin, platform: process.platform, applicationDirs: [], signedIn: { codebuddy: signedIn }, authentication: { codebuddy: authentication } })
+    expect((await service.check()).checks.find((check) => check.tool === 'codebuddy')).toEqual({ tool: 'codebuddy', ...detected })
+    expect(signedIn).not.toHaveBeenCalled()
+    expect(authentication).not.toHaveBeenCalled()
+  })
+
+  it('upgrades a signed-out custom detector when an active stored key account is signed in', async () => {
+    writeTestNodeCommand(bin, 'codebuddy', "console.log('2.185.0')")
+    const kept = new Map<string, CredentialRecord>()
+    const accounts = new AgentAccountStore(path.join(root, 'accounts.json'), path.join(root, 'account-homes'), {
+      signIn: async () => { throw new Error('unused') }, waitForExit: async () => 0, accountChanged: () => {}, changed: () => {},
+      newId: () => 'work',
+      credentials: {
+        get: (kind, instance) => kept.get(`${kind}:${instance}`) ?? null,
+        set: async (kind, instance, record) => { kept.set(`${kind}:${instance}`, record) },
+        delete: async (kind, instance) => { kept.delete(`${kind}:${instance}`) }
+      }
+    })
+    await accounts.load()
+    await accounts.add('codebuddy', 'CN', { apiKey: 'stored-key', edition: 'china' })
+    await accounts.activate('codebuddy', 'work')
+    const service = new EnvironmentService({
+      pathEnv: bin, platform: process.platform, applicationDirs: [],
+      signedIn: { codebuddy: () => accounts.activeSignedIn('codebuddy') }
+    })
+    expect((await service.check()).checks.find((check) => check.tool === 'codebuddy')).toMatchObject({ status: 'ok', version: '2.185.0', signedIn: true })
+    kept.clear()
+    expect((await service.check(true)).checks.find((check) => check.tool === 'codebuddy')).toMatchObject({ status: 'ok', version: '2.185.0', signedIn: false })
+  }, 15_000)
+
+  it.each(['signedIn', 'authentication'] as const)('keeps unknown authentication when the $0 hook fails', async (hook) => {
+    vi.spyOn(codebuddy, 'detect').mockResolvedValue({ status: 'ok', version: '2.185.0', path: '/codebuddy', signedIn: null })
+    const fail = async (): Promise<never> => { throw new Error('unavailable') }
+    const service = new EnvironmentService({ pathEnv: bin, platform: process.platform, applicationDirs: [], signedIn: hook === 'signedIn' ? { codebuddy: fail } : {}, ...(hook === 'authentication' ? { authentication: { codebuddy: fail } } : {}) })
+    expect((await service.check()).checks.find((check) => check.tool === 'codebuddy')).toMatchObject({ status: 'ok', signedIn: null })
+  })
+
+  it('reports CodeBuddy sign-in markers through its own detector', async () => {
+    writeTestNodeCommand(bin, 'codebuddy', "console.log('2.185.0')")
+    const auth = codebuddyAuthDir(process.platform, root)
+    mkdirSync(auth, { recursive: true })
+    writeFileSync(path.join(auth, 'Tencent-Cloud.coding-copilot.info'), '')
+    const signedIn = vi.fn(async () => false)
+    const service = new EnvironmentService({ pathEnv: bin, platform: process.platform, applicationDirs: [], signedIn: { codebuddy: signedIn } })
+    expect((await service.check()).checks.find((check) => check.tool === 'codebuddy')).toMatchObject({ status: 'ok', version: '2.185.0', signedIn: true })
+    expect(signedIn).not.toHaveBeenCalled()
+  }, 15_000)
+
+  it('excludes rejected Grok launchers from Cursor discovery and preserves the CLI install offer', async () => {
+    const grokBin = path.join(root, 'grok-bin')
+    const cursorBin = path.join(root, 'cursor-bin')
+    mkdirSync(grokBin)
+    mkdirSync(cursorBin)
+    writeTestNodeCommand(grokBin, 'cursor-agent', "console.log('grok 2.0.7 (11c359439e88, public 1.0.98) [unified]')")
+    const appPath = process.platform === 'win32'
+      ? path.join(root, 'cursor', 'Cursor.exe')
+      : process.platform === 'darwin'
+        ? path.join(root, 'Cursor.app', 'Contents', 'Info.plist')
+        : path.join(root, 'cursor', 'cursor')
+    mkdirSync(path.dirname(appPath), { recursive: true })
+    writeFileSync(appPath, 'cursor', { mode: 0o755 })
+    const expectedApp = process.platform === 'darwin' ? path.join(root, 'Cursor.app') : appPath
+
+    const grokOnly = new EnvironmentService({ pathEnv: grokBin, platform: process.platform, applicationDirs: [root], signedIn: {} })
+    const envWithGrok = await grokOnly.check()
+    expect(envWithGrok.checks.find((check) => check.tool === 'cursor')).toMatchObject({ status: 'missing', path: null })
+    expect(envWithGrok.detectedAgents?.find((agent) => agent.id === 'cursor')).toEqual({
+      id: 'cursor', name: 'Cursor', locations: [{ source: 'application', path: expectedApp }]
+    })
+    expect(others(envWithGrok.cliInstallations)).toEqual([expect.objectContaining({ agent: 'cursor' })])
+
+    const realCursor = writeTestNodeCommand(
+      cursorBin, 'cursor-agent',
+      "console.log(process.argv[2]==='--version'?'2026.12.02-5c6ebdc':process.argv[2]==='acp'?'Usage: cursor-agent acp':JSON.stringify({userEmail:'dev@example.invalid'}))"
+    )
+    const both = new EnvironmentService({ pathEnv: [grokBin, cursorBin].join(path.delimiter), platform: process.platform, applicationDirs: [root], signedIn: {} })
+    const envWithBoth = await both.check()
+    expect(envWithBoth.checks.find((check) => check.tool === 'cursor')).toMatchObject({ status: 'ok', version: '2026.12.02-5c6ebdc', path: realCursor, signedIn: true })
+    expect(envWithBoth.detectedAgents?.find((agent) => agent.id === 'cursor')).toEqual({
+      id: 'cursor', name: 'Cursor',
+      locations: [{ source: 'cli', path: realCursor }, { source: 'application', path: expectedApp }]
+    })
+  }, 15_000)
 
   it.skipIf(process.platform === 'win32')('reports the active authentication source and notices a switch back to an account', async () => {
     fakeTool('codex', 'codex-cli 0.170.0')

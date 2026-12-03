@@ -599,7 +599,7 @@ for (const kind of AGENT_KINDS) {
   if (adapter.useResetCredit) resetCreditUses[kind] = adapter.useResetCredit
   const check = adapter.signedIn
   // The account its next process starts on.
-  if (check) signedIn[kind] = () => check(accounts.home(kind, accounts.activeOf(kind)))
+  if (check) signedIn[kind] = () => accounts.activeSignedIn(kind)
   const identify = adapter.authentication
   if (identify) authentication[kind] = () => identify(accounts.home(kind, accounts.activeOf(kind)))
 }
