@@ -296,19 +296,25 @@ ANTUMI_HOME=~/.antumi-demo pnpm dev
 
 <table>
   <tr>
-    <td>
-      <strong>微信交流群</strong><br />
-      <sub>扫码加入，聊用法、提反馈、看更新。</sub>
-      <ul>
-        <li><sub>用下来哪里别扭、想接哪个 Agent，欢迎提 <a href="https://github.com/flyhero/antumi/issues">issue</a></sub></li>
-        <li><sub>感谢 <a href="https://linux.do">LINUX DO</a> 和 <a href="https://www.v2ex.com">V2EX</a> 社区的支持</sub></li>
-      </ul>
-    </td>
+    <th>微信交流群</th>
+    <th>个人微信 · Mr.Wang</th>
+  </tr>
+  <tr>
     <td align="center">
       <img src="docs/assets/wechat-group.jpg" alt="Antumi 微信交流群" width="200" />
     </td>
+    <td align="center">
+      <img src="docs/assets/wechat-contact.jpg" alt="Mr.Wang 个人微信二维码" width="260" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center"><sub>扫码加入，聊用法、提反馈、看更新。</sub></td>
+    <td align="center"><sub>扫码添加好友。</sub></td>
   </tr>
 </table>
+
+- 用下来哪里别扭、想接哪个 Agent，欢迎提 [issue](https://github.com/flyhero/antumi/issues)。
+- 感谢 [LINUX DO](https://linux.do) 和 [V2EX](https://www.v2ex.com) 社区的支持。
 
 ## 参与
 

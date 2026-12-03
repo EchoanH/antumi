@@ -386,7 +386,11 @@ export function createRpcHandlers(
       if (!conversationId) throw new Rejection('no-chat')
       guardTaskChat(id, conversationId)
     }
-    return conversationId ? userActed(conversationId, () => service.resumeChat(id, allowBypass, true)) : service.resumeChat(id, allowBypass, true)
+    if (!conversationId) return service.resumeChat(id, allowBypass, true)
+    return userActed(conversationId, () => {
+      sources.automatic?.userResuming(conversationId)
+      return service.resumeChat(id, allowBypass, true)
+    })
   }
   const sendUserMessage = ({ id, text, images, queue, steer, ref, references, deliveryAttempt }: RpcParsedParams<'conversations.send'>, beforeSend?: () => void) => {
     notChannel(id)
@@ -443,6 +447,7 @@ export function createRpcHandlers(
     return userActed(id, () => {
       profiles?.guardUser(id, true)
       squads?.guardUser(id, true)
+      sources.automatic?.userResuming(id)
       return conversations.continue(id, allowBypass, undefined, skipProjectSetup, true, beforeStart)
     })
   }

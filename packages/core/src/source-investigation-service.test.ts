@@ -42,6 +42,11 @@ describe('automatic source investigations', () => {
   let onStop: ((id: string) => Promise<void>) | null
   let resumed: string[]
   let resumeFails: boolean
+  // What happens while the agent starts again, before it is ready.
+  let onResume: ((id: string) => Promise<void>) | null
+  // Conversations whose task core stopped for its issue's change, and the tasks taken over.
+  let haltedFixes: Set<string>
+  let takenOverFixes: string[]
   let continuedWith: Array<[string, unknown]>
   let runEvents: () => SourceRunEvents
   let onSnapshot: (() => void) | null
@@ -77,13 +82,20 @@ describe('automatic source investigations', () => {
       reportOutcome: (id) => reports.get(id),
       finishTask: (id, status) => tasks.update(tasks.taskForInvestigation(id)!.id, { status }),
       createTask,
+      takeoverFix: (id) => { takenOverFixes.push(id) },
+      fixHalted: (id) => haltedFixes.has(id),
       changed: () => {},
       checks: new SourceRunChecks(async () => { if (issueFacts instanceof Error) throw issueFacts; return issueFacts }, () => clock),
       events: runEvents(),
       stopTurn: async (id) => { stoppedTurns.push(id); if (onStop) await onStop(id); else { idle.add(id); edit(id, { chat: { turn: 'idle' } }) } },
       send: async (id, _text, ref) => { sends.push(ref); idle.delete(id); edit(id, { chat: { turn: 'running' } }) },
       sent: (_id, ref) => sends.includes(ref),
-      resume: async (id) => { if (resumeFails) throw new Error('the agent would not start'); resumed.push(id); idle.add(id); edit(id, { sessionId: `session-${id}`, chat: { turn: 'idle' } }) },
+      resume: async (id) => {
+        if (resumeFails) throw new Error('the agent would not start')
+        resumed.push(id)
+        if (onResume) await onResume(id)
+        idle.add(id); edit(id, { sessionId: `session-${id}`, starting: undefined, chat: { turn: 'idle' } })
+      },
       analysisContinued: (id, startFacts) => { continuedWith.push([id, startFacts]) },
       questions: new SourceQuestionLoop(questionStore, {
         options: () => askOptions,
@@ -151,7 +163,7 @@ describe('automatic source investigations', () => {
     onSnapshot = null
     saved = new Map(); askOptions = { ...NO_WRITEBACK_OPTIONS, askOnIssue: true }; posted = []; postState = 'sent'; writes = new Map(); issueComments = []; delivered = []; sending = 'submitted'
     questionStore = new SourceQuestionStore(path.join(dir, 'core.db'))
-    issueFacts = null; stoppedTurns = []; sends = []; onStop = null; resumed = []; resumeFails = false; continuedWith = []
+    issueFacts = null; stoppedTurns = []; sends = []; onStop = null; resumed = []; resumeFails = false; onResume = null; haltedFixes = new Set(); takenOverFixes = []; continuedWith = []
     events = new SourceRunEvents(path.join(dir, 'core.db'))
     runEvents = () => events
     createTask.mockClear()
@@ -932,6 +944,44 @@ describe('automatic source investigations', () => {
       expect(sends).toHaveLength(1)
       await service.tick()
       expect(store.run(id)?.status).toBe('running')
+    })
+
+    it('does not stop again the agent it starts to go on', async () => {
+      onStop = exits
+      const id = await changed(mine({ statusCategory: 'done' }))
+      // Starting announces the conversation, which runs a pass while the stop still stands.
+      onResume = async (resuming) => {
+        edit(resuming, { sessionId: `session-${resuming}`, starting: true })
+        await service.tick()
+      }
+      await service.proceed(id)
+      expect(stoppedTurns).toEqual([id])
+      expect(sends).toHaveLength(1)
+      expect(store.run(id)?.status).toBe('running')
+    })
+
+    it('hands the run over when the user starts its stopped agent again', async () => {
+      onStop = exits
+      const id = await changed(mine({ statusCategory: 'done' }))
+      service.userResuming(id)
+      expect(store.run(id)).toMatchObject({ status: 'handed-over', reason: null })
+      expect(service.halted(id)).toBe(false)
+      edit(id, { sessionId: `session-${id}`, starting: true })
+      await service.tick()
+      expect(stoppedTurns).toEqual([id])
+    })
+
+    it('leaves a run that is not stopped to itself when its agent starts again', async () => {
+      issueFacts = mine()
+      const id = await running()
+      await settle()
+      service.userResuming(id)
+      expect(store.run(id)?.status).toBe('running')
+      expect(takenOverFixes).toEqual([])
+      // A task chat whose task core stopped is the user's from there, as its analysis is.
+      haltedFixes.add('task-chat')
+      service.userResuming('task-chat')
+      expect(takenOverFixes).toEqual(['task-chat'])
     })
 
     it('stays stopped, with a reason to try again, where the agent cannot be started again', async () => {

@@ -792,8 +792,6 @@ export const MESSAGES = {
   "AgentMarkdown.warningUnmatchedMcp": {"zh":"未在本机 MCP 配置中找到以下服务，已跳过：{names}","en":"Skipped MCP servers not configured locally: {names}"},
   "AgentMarkdown.exportButton": {"zh":"导出 Markdown","en":"Export Markdown"},
   "AgentMarkdown.exportShort": {"zh":"导出 .md","en":"Export .md"},
-  "AgentMarkdown.discardTransientQuestion": {"zh":"放弃未保存的配置？离开后本次修改不会保留。","en":"Discard unsaved changes? Leaving will drop this draft."},
-  "AgentMarkdown.transientUnsavedHint": {"zh":"保存后生效；取消或离开将放弃本次未保存的修改。","en":"Save to create this agent; cancelling or leaving discards these unsaved changes."},
   "AgentTemplates.fromTemplate": {"zh":"从「{name}」模板创建","en":"Created from the {name} template"},
   "AgentTemplates.editHint": {"zh":"配置可以自由修改，保存后成为独立智能体。","en":"Customize freely. Saving creates an independent agent."},
   "AgentTemplates.back": {"zh":"返回智能体模板","en":"Back to agent templates"},
@@ -3616,6 +3614,10 @@ export const MESSAGES = {
   "ChatQuoteCards.commentOnThisQuote": {
     "zh": "对这段引用的说明",
     "en": "Comment on this quote"
+  },
+  "ChatQuoteCards.addNote": {
+    "zh": "加备注",
+    "en": "Add note"
   },
   "ChatQuoteCards.removeQuote": {
     "zh": "移除这段引用",

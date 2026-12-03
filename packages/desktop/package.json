@@ -69,6 +69,7 @@
     "typescript": "catalog:",
     "vite": "^7.3.0",
     "ws": "catalog:",
+    "yaml": "^2.9.1",
     "zod": "catalog:",
     "zustand": "5.0.15"
   }

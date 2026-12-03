@@ -70,4 +70,80 @@ describe('agent profile drafts', () => {
     expect(drafts.profileFieldsEqual(fields, { ...saved, callableSquads: [] })).toBe(true)
     expect(drafts.profileFieldsEqual(fields, { ...fields, instructions: 'Changed' })).toBe(false)
   })
+
+  it('normalizes baseline and current without dirtying clean forms, and re-renders when only baseline changes', async () => {
+    const slots = new Map<number, unknown>()
+    let cursor = 0
+    let renders = 0
+    const react = await vi.importActual<typeof import('react')>('react')
+    vi.doMock('react', () => ({
+      ...react,
+      useCallback: (fn: unknown) => fn,
+      useRef: (initial: unknown) => {
+        const index = cursor++
+        if (!slots.has(index)) slots.set(index, { current: initial })
+        return slots.get(index)
+      },
+      useState: (initial: unknown) => {
+        const index = cursor++
+        if (!slots.has(index)) slots.set(index, typeof initial === 'function' ? initial() : initial)
+        const set = (next: unknown) => {
+          const prev = slots.get(index)
+          const value = typeof next === 'function' ? next(prev) : next
+          if (!Object.is(prev, value)) {
+            slots.set(index, value)
+            renders++
+          }
+        }
+        return [slots.get(index), set]
+      }
+    }))
+    try {
+      const drafts = await import('./agent-profile-drafts')
+      const seed = { ...fields, model: 'unavailable-model', effort: 'high' }
+      const render = () => {
+        cursor = 0
+        return drafts.useAgentProfileDraft(null, seed, undefined, 'codex', null, drafts.PROFILE_IMPORT_DRAFT_KEY)
+      }
+
+      // Clean form: dropping an unavailable model keeps dirty false and writes no draft.
+      let state = render()
+      state.replaceBaseline((current) => (current.model ? { ...current, model: null, effort: null } : current))
+      state = render()
+      expect(state.fields.model).toBeNull()
+      expect(state.dirty).toBe(false)
+      expect(drafts.readProfileDraft(drafts.PROFILE_IMPORT_DRAFT_KEY)).toBeNull()
+
+      // Remount with a stored draft that already cleared model: updating only baseline must still
+      // trigger a state update so dirty flips back to false and clears the stored draft.
+      slots.clear()
+      renders = 0
+      drafts.saveProfileDraft(drafts.PROFILE_IMPORT_DRAFT_KEY, { ...fields, model: null, effort: null })
+      state = render()
+      expect(state.dirty).toBe(true)
+      const before = renders
+      state.replaceBaseline((current) => (current.model ? { ...current, model: null, effort: null } : current))
+      expect(renders).toBeGreaterThan(before)
+      state = render()
+      expect(state.dirty).toBe(false)
+      expect(drafts.readProfileDraft(drafts.PROFILE_IMPORT_DRAFT_KEY)).toBeNull()
+
+      // User edits made before normalization are preserved, and reset restores the normalized baseline.
+      slots.clear()
+      state = render()
+      state.setFields((current) => ({ ...current, name: 'Edited' }))
+      state = render()
+      state.replaceBaseline((current) => (current.model ? { ...current, model: null, effort: null } : current))
+      state = render()
+      expect(state.fields).toMatchObject({ name: 'Edited', model: null, effort: null })
+      expect(state.dirty).toBe(true)
+      expect(drafts.readProfileDraft(drafts.PROFILE_IMPORT_DRAFT_KEY)).toMatchObject({ name: 'Edited', model: null, effort: null })
+      state.reset()
+      state = render()
+      expect(state.fields).toMatchObject({ name: 'Researcher', model: null, effort: null })
+      expect(state.dirty).toBe(false)
+    } finally {
+      vi.doUnmock('react')
+    }
+  })
 })

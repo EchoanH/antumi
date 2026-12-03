@@ -1,3 +1,4 @@
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import {
   AGENT_KINDS,
   AgentKind,
@@ -15,6 +16,7 @@ export const MAX_AGENT_PROFILE_MARKDOWN_BYTES = 128 * 1024
 const NAME_LIMIT = 60
 const DESCRIPTION_LIMIT = 2000
 const INSTRUCTIONS_LIMIT = 20000
+const MODEL_LIMIT = 200
 const LIST_LIMIT = 100
 const FILENAME_LIMIT = 60
 
@@ -41,14 +43,9 @@ const WRITE_TOOLS = new Set([
 ])
 
 const CORE_WRITE_TOOLS = ['write', 'edit', 'bash'] as const
-
-const YAML_NEEDS_QUOTES = /^[\s'"!&*?|>%@`,{}\[\]#:\\-]|\s$|:\s|:$|\s#|[\r\n\t\u2028\u2029]|^(?:true|false|yes|no|y|n|on|off|null|~|[+-]?\.(?:inf|nan)|0x[0-9a-f]+|0o[0-7]+|\d{4}-\d{2}-\d{2}(?:[T\s].*)?|[-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?)$/i
 const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 const FRONTMATTER_OPEN = /^---[ \t]*$/
 const FRONTMATTER_CLOSE = /^(?:---|\.\.\.)[ \t]*$/
-const BLOCK_SCALAR_HEADER = /^[|>](?:[+-]\d?|\d[+-]?)?$/
-
-type FrontmatterValue = string | null | readonly string[] | Readonly<Record<string, boolean>>
 
 export type AgentProfileMarkdownWarning =
   | { kind: 'truncated'; field: 'name' | 'description' | 'instructions' | 'skills' | 'mcpServers'; limit: number }
@@ -67,6 +64,15 @@ export type ParseAgentProfileMarkdownResult =
   | { ok: true; fields: AgentProfileFields; warnings: readonly AgentProfileMarkdownWarning[]; sourceName: string | null }
   | { ok: false; error: 'empty' | 'too-large' }
 
+type PortableAgentProfile = Pick<
+  AgentProfileFields,
+  'name' | 'description' | 'instructions' | 'agent' | 'model' | 'effort' | 'capability' | 'delegationMode' | 'skills' | 'mcpServers' | 'audience'
+>
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
 function truncateByGrapheme(value: string, limit: number): { text: string; truncated: boolean } {
   const clean = value.trim()
   if (clean.length <= limit) return { text: clean, truncated: false }
@@ -79,290 +85,81 @@ function truncateByGrapheme(value: string, limit: number): { text: string; trunc
   return { text: result.trimEnd(), truncated: true }
 }
 
-function stripYamlComment(raw: string): string {
-  let quote: '"' | "'" | null = null
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i] ?? ''
-    if (quote === '"') {
-      if (ch === '\\' && i + 1 < raw.length) i++
-      else if (ch === '"') quote = null
-      continue
-    }
-    if (quote === "'") {
-      if (ch === "'" && raw[i + 1] === "'") i++
-      else if (ch === "'") quote = null
-      continue
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch
-    } else if (ch === '#' && (i === 0 || /\s/.test(raw[i - 1] ?? ''))) {
-      return raw.slice(0, i).trim()
-    }
+function parseFrontmatterYaml(raw: string): unknown {
+  try {
+    return parseYaml(raw, { uniqueKeys: false })
+  } catch {
+    return undefined
   }
-  return raw.trim()
 }
 
-function unescapeDoubleQuotedYaml(inner: string): string {
-  return inner.replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|(.))/g, (whole, hex2?: string, hex4?: string, esc?: string) => {
-    if (hex2) return String.fromCharCode(parseInt(hex2, 16))
-    if (hex4) return String.fromCharCode(parseInt(hex4, 16))
-    switch (esc) {
-      case 'n': return '\n'
-      case 'r': return '\r'
-      case 't': return '\t'
-      case '0': return '\0'
-      case '\\': return '\\'
-      case '"': return '"'
-      case "'": return "'"
-      case '/': return '/'
-      default: return whole
-    }
-  })
+// Claude Code accepts unquoted top-level values that strict YAML rejects, such as the
+// `description: Use this agent when ... Examples: <example>Context: ...` it writes itself.
+function quotePlainTopLevelValues(raw: string): string {
+  return raw.split('\n').map((line) => {
+    const match = /^([A-Za-z_][\w-]*):[ \t]+(.*?)\s*$/.exec(line)
+    const value = match?.[2] ?? ''
+    if (!match || !value || /^["'[{|>&*!#]/.test(value)) return line
+    return `${match[1]}: ${JSON.stringify(value)}`
+  }).join('\n')
 }
 
-function unquoteYamlString(raw: string): string {
-  const value = raw.trim()
-  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
-    try {
-      const parsed: unknown = JSON.parse(value)
-      if (typeof parsed === 'string') return parsed
-    } catch {
-      return unescapeDoubleQuotedYaml(value.slice(1, -1))
-    }
-  }
-  if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
-    return value.slice(1, -1).replace(/''/g, "'")
-  }
-  return value
-}
-
-function parseYamlScalar(raw: string): string | null {
-  const cleaned = stripYamlComment(raw)
-  if (!cleaned) return null
-  const quoted = (cleaned.length >= 2 && cleaned.startsWith('"') && cleaned.endsWith('"'))
-    || (cleaned.length >= 2 && cleaned.startsWith("'") && cleaned.endsWith("'"))
-  if (quoted) return unquoteYamlString(cleaned)
-  if (/^(?:null|~)$/i.test(cleaned)) return null
-  return cleaned
-}
-
-function parseInlineList(raw: string): string[] {
-  const inner = raw.slice(1, -1).trim()
-  if (!inner) return []
-  const items: string[] = []
-  let current = ''
-  let quote: '"' | "'" | null = null
-  for (let i = 0; i < inner.length; i++) {
-    const ch = inner[i] ?? ''
-    if (quote === '"') {
-      if (ch === '\\' && i + 1 < inner.length) current += ch + (inner[++i] ?? '')
-      else if (ch === '"') { current += ch; quote = null }
-      else current += ch
-      continue
-    }
-    if (quote === "'") {
-      if (ch === "'" && inner[i + 1] === "'") current += ch + (inner[++i] ?? '')
-      else if (ch === "'") { current += ch; quote = null }
-      else current += ch
-      continue
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch
-      current += ch
-    } else if (ch === ',') {
-      const item = parseYamlScalar(current)
-      if (item) items.push(item)
-      current = ''
-    } else {
-      current += ch
-    }
-  }
-  const tail = parseYamlScalar(current)
-  if (tail) items.push(tail)
-  return items
-}
-
-function parseBooleanLiteral(raw: string): boolean | null {
-  const lower = stripYamlComment(raw).toLowerCase()
-  if (lower === 'true' || lower === 'yes') return true
-  if (lower === 'false' || lower === 'no') return false
-  return null
-}
-
-function parseMappingLine(trimmed: string): { key: string; rest: string } | null {
-  const quotedDouble = /^"((?:\\.|[^"\\])+)"\s*:(?:\s*(.*))?$/.exec(trimmed)
-  if (quotedDouble) return { key: unquoteYamlString(`"${quotedDouble[1] ?? ''}"`), rest: quotedDouble[2] ?? '' }
-  const quotedSingle = /^'((?:''|[^'])+)'\s*:(?:\s*(.*))?$/.exec(trimmed)
-  if (quotedSingle) return { key: unquoteYamlString(`'${quotedSingle[1] ?? ''}'`), rest: quotedSingle[2] ?? '' }
-  const bare = /^([A-Za-z0-9_.*-]+)\s*:(?:\s*(.*))?$/.exec(trimmed)
-  if (bare) return { key: bare[1] ?? '', rest: bare[2] ?? '' }
-  return null
-}
-
-function foldBlockLines(lines: readonly string[]): string {
-  const paragraphs: string[] = []
-  let current: string[] = []
-  for (const line of lines) {
-    if (line.trim() === '') {
-      if (current.length > 0) {
-        paragraphs.push(current.join(' '))
-        current = []
-      }
-    } else {
-      current.push(line)
-    }
-  }
-  if (current.length > 0) paragraphs.push(current.join(' '))
-  return paragraphs.join('\n\n').trim()
-}
-
-function indentOf(line: string): number {
-  return line.match(/^(\s*)/)?.[1]?.length ?? 0
-}
-
-// Parses the subset of YAML frontmatter common to agent markdown definitions (Claude Code,
-// OpenCode, Antumi exports): scalars, |/> blocks, inline/block lists, and boolean or nested maps.
-function splitFrontmatter(text: string): { fields: Record<string, FrontmatterValue>; body: string } {
-  const normalized = text.replace(/^\uFEFF/, '')
-  const lines = normalized.split(/\r?\n/)
-  if (!FRONTMATTER_OPEN.test(lines[0] ?? '')) return { fields: {}, body: normalized }
-  // Only unindented delimiters close frontmatter, so `  ---` inside a block scalar stays data.
+// Parses YAML frontmatter if the document starts with an unindented `---` fence and parses to a
+// YAML mapping. Non-YAML text wrapped in Markdown horizontal rules falls back to plain body text.
+function splitFrontmatter(text: string): { fields: Record<string, unknown>; body: string; emptyFence: boolean } {
+  const empty: Record<string, unknown> = Object.create(null)
+  const lines = text.split(/\r?\n/)
+  if (!FRONTMATTER_OPEN.test(lines[0] ?? '')) return { fields: empty, body: text, emptyFence: false }
   const end = lines.findIndex((line, index) => index > 0 && FRONTMATTER_CLOSE.test(line))
-  if (end < 0) return { fields: {}, body: normalized }
+  if (end < 0) return { fields: empty, body: text, emptyFence: false }
 
-  const fields: Record<string, FrontmatterValue> = {}
-  for (let i = 1; i < end; i++) {
-    const line = lines[i] ?? ''
-    const match = /^([A-Za-z0-9_-]+):(?:\s*(.*))?$/.exec(line)
-    if (!match) continue
-    const key = (match[1] ?? '').toLowerCase()
-    const rawValue = stripYamlComment(match[2] ?? '')
+  const rawYaml = lines.slice(1, end).join('\n')
+  const body = lines.slice(end + 1).join('\n')
+  if (!rawYaml.trim()) return { fields: empty, body, emptyFence: true }
 
-    if (BLOCK_SCALAR_HEADER.test(rawValue)) {
-      const folded = rawValue.startsWith('>')
-      const blockLines: string[] = []
-      while (i + 1 < end) {
-        const next = lines[i + 1] ?? ''
-        if (next.trim() !== '' && !/^\s/.test(next)) break
-        blockLines.push(next)
-        i++
-      }
-      const indents = blockLines.filter((entry) => entry.trim() !== '').map(indentOf)
-      const trimIndent = indents.length > 0 ? Math.min(...indents) : 0
-      const stripped = blockLines.map((entry) => (entry.trim() === '' ? '' : entry.slice(trimIndent)))
-      fields[key] = folded ? foldBlockLines(stripped) : stripped.join('\n').trim()
-      continue
-    }
+  const parsed = parseFrontmatterYaml(rawYaml) ?? parseFrontmatterYaml(quotePlainTopLevelValues(rawYaml))
+  if (!isPlainRecord(parsed)) return { fields: empty, body: text, emptyFence: false }
 
-    if (rawValue.startsWith('[') && rawValue.endsWith(']')) {
-      fields[key] = parseInlineList(rawValue)
-      continue
-    }
-
-    if (rawValue === '') {
-      const listItems: string[] = []
-      const boolMap: Record<string, boolean> = {}
-      const objectKeys: string[] = []
-      let mode: 'list' | 'map' | null = null
-      let baseIndent: number | null = null
-
-      while (i + 1 < end) {
-        const next = lines[i + 1] ?? ''
-        const trimmed = next.trim()
-        if (trimmed === '' || trimmed.startsWith('#')) {
-          i++
-          continue
-        }
-        const indent = indentOf(next)
-        const listMatch = /^-(?:\s+(.*))?$/.exec(trimmed)
-
-        if (mode === null) {
-          if (listMatch) {
-            mode = 'list'
-            baseIndent = indent
-          } else if (indent > 0 && parseMappingLine(trimmed)) {
-            mode = 'map'
-            baseIndent = indent
-          } else {
-            break
-          }
-        }
-
-        if (baseIndent === null || indent < baseIndent) break
-
-        if (mode === 'list') {
-          if (indent === baseIndent) {
-            if (!listMatch) break
-            const item = parseYamlScalar(listMatch[1] ?? '')
-            if (item) listItems.push(item)
-          }
-          // Deeper lines belong to a nested object/list inside the sequence item; skip them.
-          i++
-          continue
-        }
-
-        // mode === 'map': only top-level entries at baseIndent belong to this mapping; deeper lines
-        // (such as Claude Code inline mcpServers.{name}.args) are skipped instead of being misread.
-        if (indent === baseIndent) {
-          const entry = parseMappingLine(trimmed)
-          if (!entry) break
-          const valueText = stripYamlComment(entry.rest)
-          const flag = valueText ? parseBooleanLiteral(valueText) : null
-          if (flag !== null) {
-            boolMap[entry.key.toLowerCase()] = flag
-          } else if (entry.key) {
-            objectKeys.push(entry.key)
-          }
-        }
-        i++
-      }
-
-      if (mode === 'list') fields[key] = listItems
-      else if (mode === 'map') {
-        if (Object.keys(boolMap).length > 0 && objectKeys.length === 0) fields[key] = boolMap
-        else if (objectKeys.length > 0) fields[key] = [...objectKeys, ...Object.entries(boolMap).filter(([, enabled]) => enabled).map(([name]) => name)]
-        else fields[key] = null
-      } else {
-        fields[key] = null
-      }
-      continue
-    }
-
-    fields[key] = parseYamlScalar(rawValue)
+  const fields: Record<string, unknown> = Object.create(null)
+  for (const [key, value] of Object.entries(parsed)) {
+    fields[key.toLowerCase()] = value
   }
-
-  return { fields, body: lines.slice(end + 1).join('\n') }
+  return { fields, body, emptyFence: false }
 }
 
-function isStringList(value: FrontmatterValue | undefined): value is readonly string[] {
-  return Array.isArray(value)
-}
-
-function isBoolMap(value: FrontmatterValue | undefined): value is Readonly<Record<string, boolean>> {
-  return value !== undefined && value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function stringField(fields: Readonly<Record<string, FrontmatterValue>>, ...keys: string[]): string | null {
+function stringField(fields: Readonly<Record<string, unknown>>, ...keys: string[]): string | null {
   for (const key of keys) {
     const value = fields[key]
     if (typeof value === 'string' && value.trim()) return value.trim()
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value)
   }
   return null
 }
 
-function listField(fields: Readonly<Record<string, FrontmatterValue>>, ...keys: string[]): readonly string[] | null {
+function listField(fields: Readonly<Record<string, unknown>>, ...keys: string[]): readonly string[] | null {
   for (const key of keys) {
     if (!(key in fields)) continue
     const value = fields[key]
-    if (value === null) return null
-    if (isStringList(value)) return value
-    if (isBoolMap(value)) {
-      return Object.entries(value).filter(([, enabled]) => enabled).map(([name]) => name)
+    if (value === null || value === undefined) return null
+    if (Array.isArray(value)) {
+      const items: string[] = []
+      for (const entry of value) {
+        if (typeof entry === 'string' && entry.trim()) items.push(entry.trim())
+        else if (isPlainRecord(entry)) {
+          for (const [name, config] of Object.entries(entry)) {
+            if (config !== false && name.trim()) items.push(name.trim())
+          }
+        }
+      }
+      return items
+    }
+    if (isPlainRecord(value)) {
+      return Object.entries(value)
+        .filter(([name, config]) => config !== false && name.trim())
+        .map(([name]) => name.trim())
     }
     if (typeof value === 'string') {
-      const trimmed = value.trim()
-      if (!trimmed) return []
-      return trimmed.split(',').map((item) => parseYamlScalar(item)).filter((item): item is string => Boolean(item))
+      return value.split(',').map((item) => item.trim()).filter(Boolean)
     }
   }
   return null
@@ -390,16 +187,17 @@ function toolBaseName(raw: string): string {
   return raw.replace(/\(.*$/, '').trim().toLowerCase()
 }
 
-function parseCapability(fields: Readonly<Record<string, FrontmatterValue>>): 'readOnly' | 'develop' {
+function parseCapability(fields: Readonly<Record<string, unknown>>): 'readOnly' | 'develop' {
   const explicit = stringField(fields, 'capability')?.toLowerCase()
   if (explicit === 'develop' || explicit === 'readwrite' || explicit === 'read-write' || explicit === 'read_write' || explicit === 'write') return 'develop'
   if (explicit === 'readonly' || explicit === 'read-only' || explicit === 'read_only') return 'readOnly'
 
   const tools = fields.tools
-  if (isBoolMap(tools)) {
+  if (isPlainRecord(tools)) {
     const entries = Object.entries(tools)
-    if (entries.some(([name, enabled]) => enabled && WRITE_TOOLS.has(toolBaseName(name)))) return 'develop'
-    if (tools['*'] === true && !CORE_WRITE_TOOLS.every((name) => tools[name] === false)) return 'develop'
+    if (entries.some(([name, enabled]) => enabled === true && WRITE_TOOLS.has(toolBaseName(name)))) return 'develop'
+    const disabled = new Set(entries.filter(([, enabled]) => enabled === false).map(([name]) => name.trim().toLowerCase()))
+    if (tools['*'] === true && !CORE_WRITE_TOOLS.every((name) => disabled.has(name))) return 'develop'
     return 'readOnly'
   }
 
@@ -491,8 +289,8 @@ export function parseAgentProfileMarkdown(text: string, options: ParseAgentProfi
   const clean = text.replace(/^\uFEFF/, '')
   if (!clean.trim()) return { ok: false, error: 'empty' }
 
-  const { fields: frontmatter, body } = splitFrontmatter(clean)
-  if (Object.keys(frontmatter).length === 0 && !body.trim()) return { ok: false, error: 'empty' }
+  const { fields: frontmatter, body, emptyFence } = splitFrontmatter(clean)
+  if (emptyFence && !body.trim()) return { ok: false, error: 'empty' }
 
   const warnings: AgentProfileMarkdownWarning[] = []
   const fileName = filenameBase(options.filename)
@@ -534,12 +332,12 @@ export function parseAgentProfileMarkdown(text: string, options: ParseAgentProfi
   // Keep model/effort only when targeting the same engine without a local third-party provider
   // override: a model id from another account or catalog would conflict with the provider's list.
   const rawModel = stringField(frontmatter, 'model')
-  const model = requestedAgent === agent && modelProvider === null && rawModel && rawModel.toLowerCase() !== 'inherit'
-    ? truncateByGrapheme(rawModel, 200).text || null
+  const model = requestedAgent === agent && modelProvider === null && rawModel && rawModel.toLowerCase() !== 'inherit' && rawModel.length <= MODEL_LIMIT
+    ? rawModel
     : null
   const rawEffort = stringField(frontmatter, 'effort')
-  const effort = requestedAgent === agent && modelProvider === null && rawEffort
-    ? truncateByGrapheme(rawEffort, 200).text || null
+  const effort = requestedAgent === agent && modelProvider === null && rawEffort && rawEffort.length <= MODEL_LIMIT
+    ? rawEffort
     : null
 
   const parsedDelegation = parseDelegationMode(stringField(frontmatter, 'delegationmode', 'delegation_mode'))
@@ -585,56 +383,35 @@ export function parseAgentProfileMarkdown(text: string, options: ParseAgentProfi
   return { ok: true, fields, warnings, sourceName: options.filename?.trim() || null }
 }
 
-function quoteYaml(value: string): string {
-  return JSON.stringify(value).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
-}
-
-function formatYamlScalar(key: string, value: string): string {
-  const normalized = value.replace(/\r\n?/g, '\n')
-  if (normalized.includes('\n')) {
-    const indented = normalized.split('\n').map((line) => (line ? `  ${line}` : '')).join('\n')
-    return `${key}: |\n${indented}`
-  }
-  return YAML_NEEDS_QUOTES.test(normalized) ? `${key}: ${quoteYaml(normalized)}` : `${key}: ${normalized}`
-}
-
-function formatYamlList(key: string, items: readonly string[]): string {
-  if (items.length === 0) return `${key}: []`
-  return `${key}:\n${items.map((item) => `  - ${YAML_NEEDS_QUOTES.test(item) ? quoteYaml(item) : item}`).join('\n')}`
-}
-
 // Exports an agent profile as portable Markdown with YAML frontmatter. Machine-local bindings
 // (modelProvider id, callable profile/squad UUIDs, channel connections) are intentionally omitted.
-export function formatAgentProfileMarkdown(profile: Pick<
-  AgentProfileFields,
-  'name' | 'description' | 'instructions' | 'agent' | 'model' | 'effort' | 'capability' | 'delegationMode' | 'skills' | 'mcpServers' | 'audience'
->): string {
-  const lines: string[] = ['---']
+export function formatAgentProfileMarkdown(profile: PortableAgentProfile): string {
+  const frontmatter: Record<string, unknown> = {}
   const name = profile.name.trim()
-  if (name) lines.push(formatYamlScalar('name', name))
-  const description = (profile.description ?? '').trim()
-  if (description) lines.push(formatYamlScalar('description', description))
-  lines.push(formatYamlScalar('agent', profile.agent))
+  if (name) frontmatter.name = name
+  const description = (profile.description ?? '').replace(/\r\n?/g, '\n').trim()
+  if (description) frontmatter.description = description
+  frontmatter.agent = profile.agent
   const model = profile.model?.trim()
-  if (model) lines.push(formatYamlScalar('model', model))
+  if (model) frontmatter.model = model
   const effort = profile.effort?.trim()
-  if (effort) lines.push(formatYamlScalar('effort', effort))
-  lines.push(formatYamlScalar('capability', profile.capability ?? 'readOnly'))
+  if (effort) frontmatter.effort = effort
+  frontmatter.capability = profile.capability ?? 'readOnly'
   if (profile.capability === 'develop' && profile.delegationMode) {
-    lines.push(formatYamlScalar('delegationMode', profile.delegationMode))
+    frontmatter.delegationMode = profile.delegationMode
   }
   if (profile.audience && profile.audience !== 'user') {
-    lines.push(formatYamlScalar('audience', profile.audience))
+    frontmatter.audience = profile.audience
   }
   if (profile.skills != null) {
-    lines.push(formatYamlList('skills', profile.skills.map((ref) => `${ref.repo}/${ref.skill}`)))
+    frontmatter.skills = profile.skills.map((ref) => `${ref.repo}/${ref.skill}`)
   }
   if (profile.mcpServers != null) {
-    lines.push(formatYamlList('mcpServers', profile.mcpServers))
+    frontmatter.mcpServers = [...profile.mcpServers]
   }
-  lines.push('---')
-  const instructions = (profile.instructions ?? '').trim()
-  return instructions ? `${lines.join('\n')}\n\n${instructions}\n` : `${lines.join('\n')}\n`
+  const yaml = stringifyYaml(frontmatter, { lineWidth: 0 }).trimEnd()
+  const instructions = (profile.instructions ?? '').replace(/\r\n?/g, '\n').trim()
+  return instructions ? `---\n${yaml}\n---\n\n${instructions}\n` : `---\n${yaml}\n---\n`
 }
 
 export function agentProfileMarkdownFilename(name: string): string {
@@ -647,4 +424,14 @@ export function agentProfileMarkdownFilename(name: string): string {
   const trimmed = truncateByGrapheme(raw, FILENAME_LIMIT).text.replace(/-+$/g, '')
   if (!trimmed) return 'agent.md'
   return `${WINDOWS_RESERVED_NAME.test(trimmed) ? `${trimmed}-agent` : trimmed}.md`
+}
+
+export function downloadAgentProfileMarkdown(profile: PortableAgentProfile): void {
+  const markdown = formatAgentProfileMarkdown(profile)
+  const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = agentProfileMarkdownFilename(profile.name)
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }

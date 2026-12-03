@@ -34,6 +34,8 @@ type Deps = {
   createTask?(proposal: SourceTaskProposal, run: InvestigationRun): Promise<Task>
   // The user going on with a conversation themselves: stops a task core advances there.
   takeoverFix?(id: string): void
+  // Whether the task core advances in this conversation is stopped for its issue's change.
+  fixHalted?(id: string): boolean
   changed(provider: string, instance: string, info: AutoInvestigationInfo, run?: AutoInvestigationRun): void
   // Reading the issue while the run goes on, and keeping what came of it.
   checks?: SourceRunChecks
@@ -94,6 +96,8 @@ export class SourceInvestigationService {
   private readonly continuing = new Set<string>()
   // Core's stops still under way, by run: going on waits for them, and a pass does not stop twice.
   private readonly stopping = new Map<string, Promise<void>>()
+  // Agents started again to go on from a stop: a pass must not take that start for one behind its back.
+  private readonly resuming = new Set<string>()
   // Runs whose question is being looked at, so a pass does not deliver a reply twice.
   private readonly replying = new Set<string>()
   private readonly repairReplies = new Map<string, { ref: string; delivered: boolean; completed: boolean; draftId?: string }>()
@@ -340,6 +344,11 @@ export class SourceInvestigationService {
       this.update(run, { status: 'handed-over', reason, message: null, canRetry: false, retryAt: null, stop: undefined })
       void this.tick()
     }
+  }
+  // The user starting a run's agent again themselves, after core stopped it for its issue's change,
+  // takes the run over: a pass would otherwise stop that start too, before anything they send arrives.
+  userResuming(id: string): void {
+    if (this.halted(id) || this.deps.fixHalted?.(id)) this.takeover(id)
   }
   // An answer to what the agent asked, or a retry of its turn, goes on with the run rather than taking it over.
   answered(id: string): void {
@@ -694,7 +703,7 @@ export class SourceInvestigationService {
   // A stopped analysis whose turn runs all the same (core went down before stopping it, or something
   // started one since) is stopped again, and told to go on once the user does.
   private restop(run: InvestigationRun): void {
-    if (this.stopping.has(run.id)) return
+    if (this.stopping.has(run.id) || this.resuming.has(run.id)) return
     const conversation = this.deps.getConversation(run.id)
     if (!conversation || conversation.sessionId === null || (conversation.chat?.turn !== 'running' && !conversation.starting)) return
     if (!run.interrupted) this.update(run, { interrupted: true })
@@ -737,8 +746,10 @@ export class SourceInvestigationService {
     await this.stopping.get(run.id)
     if (this.deps.getConversation(run.id)?.sessionId == null) {
       if (!this.deps.resume) throw new Rejection('agent-exited', 'Agent 已退出，请打开会话继续')
+      this.resuming.add(run.id)
       try { await this.deps.resume(run.id) }
       catch (error) { throw new Rejection('agent-exited', `Agent 没能重新启动，请稍后再点继续：${error instanceof Error ? error.message : String(error)}`) }
+      finally { this.resuming.delete(run.id) }
     }
     if (this.stopped) throw new Rejection('core-stopping', 'Antumi 正在退出')
     const facts = await this.deps.checks?.facts(run, `analysis:${run.id}`) ?? null

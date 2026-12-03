@@ -103,6 +103,8 @@ export class SourceFixService {
   private readonly creating = new Set<string>()
   // Core's stops still under way, by record: going on waits for them, and a pass does not stop twice.
   private readonly stopping = new Map<string, Promise<void>>()
+  // Agents started again to go on from a stop: a pass must not take that start for one behind its back.
+  private readonly resuming = new Set<string>()
   // Records whose question is being looked at, so a reply is not delivered twice.
   private readonly replying = new Set<string>()
   // Handed-over records being looked at, so one round acts on what it read once.
@@ -388,7 +390,7 @@ export class SourceFixService {
   // A stopped task whose turn runs all the same (core went down before stopping it, or something
   // started one since) is stopped again, and told to go on once the user does.
   private restop(record: FixRecord): void {
-    if (this.stopping.has(record.id)) return
+    if (this.stopping.has(record.id) || this.resuming.has(record.id)) return
     const task = record.taskId ? this.deps.task(record.taskId) : null
     const chat = task ? this.deps.conversation(task) : null
     if (!task || !chat || chat.sessionId === null || (chat.chat?.turn !== 'running' && !chat.starting)) return
@@ -711,8 +713,10 @@ export class SourceFixService {
     const chat = this.deps.conversation(task)
     if (!chat || chat.sessionId === null) {
       if (!this.deps.resume) throw new Rejection('agent-exited', '任务会话已退出，请打开任务继续')
+      this.resuming.add(id)
       try { await this.deps.resume(task) }
       catch (error) { throw new Rejection('agent-exited', `任务的 Agent 没能重新启动，请稍后再点继续：${error instanceof Error ? error.message : String(error)}`) }
+      finally { this.resuming.delete(id) }
     }
     if (this.closed) throw new Rejection('source-fix-taken-over', 'Antumi 正在退出')
     const facts = await this.deps.checks?.facts(run, `execution:${id}`) ?? null

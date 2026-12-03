@@ -80,8 +80,25 @@ export function useAgentProfileDraft(profile: AgentProfile | null, seed: AgentPr
     if (profileId) key.current = profileId
     updateFields(saved)
   }
+  // Normalizes initial defaults (such as dropping an unavailable imported model once its catalog
+  // arrives) without marking an untouched form dirty or overwriting edits the user already made.
+  const replaceBaseline = useCallback((updater: (current: AgentProfileFields) => AgentProfileFields) => {
+    const previous = current.current
+    const next = updater(previous)
+    const nextBaseline = updater(baseline.current)
+    if (profileFieldsEqual(next, previous) && profileFieldsEqual(nextBaseline, baseline.current)) return
+    const rendered = next === previous ? { ...next } : next
+    baseline.current = nextBaseline
+    current.current = rendered
+    const dirtyNow = !profileFieldsEqual(rendered, nextBaseline)
+    if (dirtyNow || stored.current !== null) {
+      setPersisted(saveProfileDraft(key.current, dirtyNow ? rendered : null))
+      stored.current = readProfileDraft(key.current)
+    }
+    updateFields(rendered)
+  }, [])
   return {
-    fields, setFields, persisted,
+    fields, setFields, replaceBaseline, persisted,
     dirty: !profileFieldsEqual(fields, baseline.current),
     commit,
     reset: () => commit(baseline.current)

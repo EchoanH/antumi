@@ -9,11 +9,10 @@ import { agentLabel } from '../labels'
 import { t } from '../i18n'
 import { usePreferences } from '../preferences'
 import { useAgentProfileDraft } from '../agent-profile-drafts'
-import type { AgentProfileMarkdownWarning } from '../agent-profile-markdown'
+import { downloadAgentProfileMarkdown, type AgentProfileMarkdownWarning } from '../agent-profile-markdown'
 import { askConfirm } from '../confirm-dialog'
 import { AgentAvatar } from './AgentAvatar'
 import { AgentIcon, BookmarkIcon, CheckIcon, DownloadIcon, GroupChatIcon, PersonIcon, PlugIcon, SlidersIcon } from './icons'
-import { downloadAgentProfileMarkdown } from './AgentProfileMarkdownDialog'
 import { AgentModelPicker } from './AgentModelPicker'
 import { ChatPicker } from './ChatPicker'
 import { modeOptions } from './ChatOptionsBar'
@@ -65,7 +64,7 @@ export function AgentProfileEditor({ profile, seed, template, copyFrom, imported
   const formId = useId()
   const installed = useInstalledAgents()
   const draft = useAgentProfileDraft(profile, seed, template?.id, installed[0] ?? 'claude', copyFrom, draftKey)
-  const { fields, setFields } = draft
+  const { fields, setFields, replaceBaseline } = draft
   const [picked, setSection] = useState<ProfileEditorSection>(initialSection)
   const [saved, setSaved] = useState(false)
   const profiles = useCore((state) => state.agentProfiles)
@@ -80,23 +79,33 @@ export function AgentProfileEditor({ profile, seed, template, copyFrom, imported
   const catalog = useAgentCatalog(readOnlyUnsupported ? null : fields.agent, true, provider, fields.modelProvider)
   const quickPreference = usePreferences((state) => state.quickModels[fields.agent])
   const [modelPending, setModelPending] = useState(Boolean(template))
-  const [importedModelCheck, setImportedModelCheck] = useState(Boolean(imported && seed?.model))
+  // Only check imported model/effort while still targeting the imported engine/provider; if a
+  // restored draft already switched engines, checking baseline against the new catalog would
+  // wipe a valid model from the imported baseline.
+  const [importedModelCheck, setImportedModelCheck] = useState(Boolean(
+    imported && (seed?.model || seed?.effort)
+    && fields.agent === seed?.agent
+    && (fields.modelProvider ?? null) === (seed?.modelProvider ?? null)
+  ))
   useEffect(() => {
     if (!template || !modelPending || catalog === undefined) return
     setFields((current) => ({ ...current, ...agentProfileTemplateModel(template, current.agent, catalog, provider?.smallModel ?? quickPreference, Boolean(provider)) }))
     setModelPending(false)
   }, [template, modelPending, catalog, provider, quickPreference])
   useEffect(() => {
-    if (!importedModelCheck || catalog === undefined) return
+    if (!importedModelCheck || readOnlyUnsupported || catalog === undefined) return
     setImportedModelCheck(false)
-    if (!catalog?.models.length || !fields.model) return
-    const matched = catalog.models.find((item) => item.id === fields.model)
-    if (!matched) {
-      setFields((current) => ({ ...current, model: null, effort: null }))
-    } else if (fields.effort && !matched.efforts.includes(fields.effort)) {
-      setFields((current) => ({ ...current, effort: null }))
-    }
-  }, [importedModelCheck, catalog, fields.model, fields.effort, setFields])
+    if (!catalog?.models.length) return
+    replaceBaseline((current) => {
+      if (!current.model && !current.effort) return current
+      const matched = current.model
+        ? catalog.models.find((item) => item.id === current.model)
+        : catalog.models.find((item) => item.isDefault) ?? catalog.models[0]
+      if (!matched) return { ...current, model: null, effort: null }
+      if (current.effort && !matched.efforts.includes(current.effort)) return { ...current, effort: null }
+      return current
+    })
+  }, [importedModelCheck, readOnlyUnsupported, catalog, replaceBaseline])
   const form = useRef<HTMLFormElement>(null)
   const saving = useRef(false)
   const [busy, setBusy] = useState(false)
@@ -168,12 +177,9 @@ export function AgentProfileEditor({ profile, seed, template, copyFrom, imported
   const discard = async () => {
     if (!draft.dirty || !await askConfirm({ message: t('ProfileEditor.discardQuestion'), confirm: t('ProfileEditor.discard'), danger: true })) return
     draft.reset()
+    if (imported && (seed?.model || seed?.effort)) setImportedModelCheck(true)
     setError(null)
     setSaved(false)
-  }
-  const cancelTransient = async () => {
-    if (draft.dirty && !await askConfirm({ message: t('AgentMarkdown.discardTransientQuestion'), confirm: t('ProfileEditor.discard'), danger: true })) return
-    onCancelCopy?.()
   }
   return <div className="squad-page-body profile-editor" onKeyDown={(event) => { if (event.target instanceof HTMLElement && event.target.closest('dialog')) return; if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') { event.preventDefault(); if (!busy && (draft.dirty || !profile)) event.currentTarget.querySelector('form')?.requestSubmit() } }}>
     <header className="profile-editor-summary">
@@ -212,9 +218,9 @@ export function AgentProfileEditor({ profile, seed, template, copyFrom, imported
       <div className="squad-field"><label htmlFor={`${formId}-instructions`}>{t('AgentProfiles.instructions')}</label><textarea id={`${formId}-instructions`} className="input" rows={6} maxLength={20000} value={fields.instructions ?? ''} onChange={(event) => setFields({ ...fields, instructions: event.target.value })} /></div>
       </section>
       <section className="profile-editor-section"><header className="agent-card-head"><span className="agent-card-icon"><SlidersIcon /></span><div><h3>{t('AgentProfiles.sectionRuntime')}</h3><p>{t('AgentProfiles.sectionRuntimeHint')}</p></div></header>
-      <div className="agent-profile-options"><div className="squad-field">{t('AgentProfiles.engine')}<ChatPicker label={t('AgentProfiles.engine')} value={fields.agent} placeholder="" size="field" placement="below" options={(channelsEnabled ? agents.filter((agent) => lockable.includes(agent)) : agents).map((agent) => ({ value: agent, label: agentLabel(agent), icon: <AgentIcon agent={agent} /> }))} onChange={(value) => { const agent = agents.find((item) => item === value); if (agent) { setFields({ ...fields, agent, model: null, effort: null, modelProvider: null, delegationMode: fields.delegationMode && delegationModes(agent).includes(fields.delegationMode) ? fields.delegationMode : null }); setModelPending(Boolean(template)) } }} /></div>
-        {hasProviders && <div className="squad-field">{t('ProviderPicker.provider')}<ProviderPicker agent={fields.agent} value={fields.modelProvider ?? null} size="field" placement="below" onChange={(modelProvider) => { setFields({ ...fields, modelProvider, model: null, effort: null }); setModelPending(Boolean(template)) }} /></div>}
-        <div className="squad-field">{t('AgentModelPicker.model')}<AgentModelPicker catalog={catalog} choice={{ model: fields.model ?? undefined, effort: fields.effort ?? undefined }} size="field" onChange={(choice) => { setModelPending(false); setFields({ ...fields, model: choice.model ?? null, effort: choice.effort ?? null }) }} /></div>
+      <div className="agent-profile-options"><div className="squad-field">{t('AgentProfiles.engine')}<ChatPicker label={t('AgentProfiles.engine')} value={fields.agent} placeholder="" size="field" placement="below" options={(channelsEnabled ? agents.filter((agent) => lockable.includes(agent)) : agents).map((agent) => ({ value: agent, label: agentLabel(agent), icon: <AgentIcon agent={agent} /> }))} onChange={(value) => { const agent = agents.find((item) => item === value); if (agent) { setImportedModelCheck(false); setFields({ ...fields, agent, model: null, effort: null, modelProvider: null, delegationMode: fields.delegationMode && delegationModes(agent).includes(fields.delegationMode) ? fields.delegationMode : null }); setModelPending(Boolean(template)) } }} /></div>
+        {hasProviders && <div className="squad-field">{t('ProviderPicker.provider')}<ProviderPicker agent={fields.agent} value={fields.modelProvider ?? null} size="field" placement="below" onChange={(modelProvider) => { setImportedModelCheck(false); setFields({ ...fields, modelProvider, model: null, effort: null }); setModelPending(Boolean(template)) }} /></div>}
+        <div className="squad-field">{t('AgentModelPicker.model')}<AgentModelPicker catalog={catalog} choice={{ model: fields.model ?? undefined, effort: fields.effort ?? undefined }} size="field" onChange={(choice) => { setImportedModelCheck(false); setModelPending(false); setFields({ ...fields, model: choice.model ?? null, effort: choice.effort ?? null }) }} /></div>
         {!toChannels && <div className="squad-field">{t('Squads.capability_1905')}<ChatPicker label={t('Squads.capability_1905')} value={fields.capability ?? 'readOnly'} placeholder="" size="field" placement="below" options={[{ value: 'readOnly', label: t('Squads.readOnlyAnalysis') }, { value: 'develop', label: t('Squads.developmentTesting') }]} onChange={(value) => setFields({ ...fields, ...(value === 'develop' ? { capability: 'develop' } : { capability: 'readOnly', delegationMode: null }) })} /></div>}
         {modeSupported && !toChannels && fields.capability === 'develop' && <div className="squad-field">{t('AgentProfiles.delegationMode')}<ChatPicker label={t('AgentProfiles.delegationMode')} value={fields.delegationMode ?? CALLER_MODE} placeholder="" size="field" placement="below"
           options={[{ value: CALLER_MODE, label: t('AgentProfiles.delegationModeCaller') }, ...modeOptions(fields.agent, delegationModes(fields.agent))]}
@@ -269,10 +275,10 @@ export function AgentProfileEditor({ profile, seed, template, copyFrom, imported
       </div>
     </div>
     <footer className="profile-editor-save">
-      <div role="status">{problem ? <p className="modal-error" role="alert">{problem}<SupportActions error={problem} /></p> : <><strong>{draft.dirty ? t('ProfileEditor.unsaved') : saved ? t('ProfileEditor.saved') : t(profile ? 'ProfileEditor.savedConfiguration' : 'ProfileEditor.newDraft')}</strong><p>{draft.dirty ? t(copyFrom || imported ? 'AgentMarkdown.transientUnsavedHint' : draft.persisted ? 'ProfileEditor.draftRetained' : 'ProfileEditor.draftMemory') : t(section === 'channels' ? 'ProfileEditor.independentSave' : section === 'memory' ? 'ProfileEditor.memorySaveHint' : 'ProfileEditor.saveHint')}</p></>}</div>
+      <div role="status">{problem ? <p className="modal-error" role="alert">{problem}<SupportActions error={problem} /></p> : <><strong>{draft.dirty ? t('ProfileEditor.unsaved') : saved ? t('ProfileEditor.saved') : t(profile ? 'ProfileEditor.savedConfiguration' : 'ProfileEditor.newDraft')}</strong><p>{draft.dirty ? t(draft.persisted ? 'ProfileEditor.draftRetained' : 'ProfileEditor.draftMemory') : t(section === 'channels' ? 'ProfileEditor.independentSave' : section === 'memory' ? 'ProfileEditor.memorySaveHint' : 'ProfileEditor.saveHint')}</p></>}</div>
       <button type="button" className="button ghost" disabled={busy || (!fields.name.trim() && !(fields.instructions ?? '').trim())} onClick={() => downloadAgentProfileMarkdown(fields)}><DownloadIcon />{t('AgentMarkdown.exportShort')}</button>
-      {(copyFrom || imported) && <button type="button" className="button ghost" disabled={busy} onClick={() => void cancelTransient()}>{t('ChatCommandSettings.cancel')}</button>}
-      {!copyFrom && !imported && draft.dirty && <button type="button" className="button ghost" disabled={busy} onClick={() => void discard()}>{t('ProfileEditor.discard')}</button>}
+      {copyFrom && <button type="button" className="button ghost" disabled={busy} onClick={onCancelCopy}>{t('ChatCommandSettings.cancel')}</button>}
+      {!copyFrom && draft.dirty && <button type="button" className="button ghost" disabled={busy} onClick={() => void discard()}>{t('ProfileEditor.discard')}</button>}
       <button type="submit" form={formId} className="button primary" disabled={busy || modelPending || importedModelCheck || readOnlyUnsupported || platformUnsupported || (!draft.dirty && Boolean(profile))}>{t(busy ? 'ProfileEditor.saving' : 'FileEditor.save')}</button>
     </footer>
   </div>

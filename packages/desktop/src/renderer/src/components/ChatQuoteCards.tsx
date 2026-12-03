@@ -1,41 +1,53 @@
+import { useState } from 'react'
 import { t } from '../i18n'
 import type { ChatQuote } from '../chat-quotes'
 import { CloseIcon, QuoteIcon } from './icons'
 
-// The passages quoted into the next message, above the input: each with a line for what the
-// user says about it, and a way to drop it. Enter in that line goes on to the message.
+// The passages quoted into the next message, above the input, and a way to drop each. A bare quote
+// keeps to one line; its note opens on a line of its own below it only once asked for, so an empty
+// one takes no room and a written one is not squeezed beside the passage. Enter in it goes on to
+// the message.
 export function QuoteCards({ quotes, onNote, onRemove, onDone }: {
   quotes: readonly ChatQuote[]
   onNote: (id: string, note: string) => void
   onRemove: (id: string) => void
   onDone: () => void
 }) {
+  const [noting, setNoting] = useState<string | null>(null)
   return (
     <ul className="chat-quotes" aria-label={t('ChatQuoteCards.quotedPassage')}>
-      {quotes.map((quote) => (
-        <li key={quote.id} className="chat-quote-card">
-          <span className="chat-quote-icon" aria-hidden="true"><QuoteIcon /></span>
-          <div className="chat-quote-body">
-            <p className="chat-quote-text" title={quote.text}>{quote.text}</p>
-            <input
-              className="chat-quote-note"
-              value={quote.note}
-              placeholder={t('ChatQuoteCards.commentOnThisPassageOptional')}
-              aria-label={t('ChatQuoteCards.commentOnThisQuote')}
-              onChange={(event) => onNote(quote.id, event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                  event.preventDefault()
-                  onDone()
-                }
-              }}
-            />
-          </div>
-          <button type="button" className="chat-quote-remove" aria-label={t('ChatQuoteCards.removeQuote')} data-tooltip={t('ChatQuoteCards.remove')} data-tooltip-side="top-end" onClick={() => onRemove(quote.id)}>
-            <CloseIcon />
-          </button>
-        </li>
-      ))}
+      {quotes.map((quote) => {
+        const noted = quote.note !== '' || noting === quote.id
+        return (
+          <li key={quote.id} className="chat-quote-card">
+            <span className="chat-quote-icon" aria-hidden="true"><QuoteIcon /></span>
+            <div className="chat-quote-body">
+              <p className="chat-quote-text" title={quote.text}>{quote.text}</p>
+              {noted && <input
+                className="chat-quote-note"
+                value={quote.note}
+                autoFocus={noting === quote.id}
+                placeholder={t('ChatQuoteCards.commentOnThisPassageOptional')}
+                aria-label={t('ChatQuoteCards.commentOnThisQuote')}
+                onChange={(event) => onNote(quote.id, event.target.value)}
+                onBlur={() => setNoting(null)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                    event.preventDefault()
+                    onDone()
+                  }
+                }}
+              />}
+            </div>
+            {!noted && <button type="button" className="chat-quote-add-note" onClick={() => setNoting(quote.id)}>
+              {t('ChatQuoteCards.addNote')}
+            </button>}
+            <button type="button" className="chat-quote-remove" aria-label={t('ChatQuoteCards.removeQuote')} data-tooltip={t('ChatQuoteCards.remove')} data-tooltip-side="top-end" onClick={() => onRemove(quote.id)}>
+              <CloseIcon />
+            </button>
+          </li>
+        )
+      })}
     </ul>
   )
 }

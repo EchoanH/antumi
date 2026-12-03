@@ -8532,8 +8532,8 @@ div.inspector-empty > p { margin: 0 0 8px; }
 
 .chat-input-card .chat-images { padding: 10px 12px 0; }
 
-/* Passages quoted into the next message: a quiet card each, above the text, with a line for what
-   the user says about it. */
+/* Passages quoted into the next message: a quiet card each, above the text, with what the user
+   says about it on a line below the passage, in the body's colour so it reads apart from it. */
 .chat-quotes {
   display: grid;
   gap: 6px;
@@ -8566,9 +8566,6 @@ div.inspector-empty > p { margin: 0 0 8px; }
   flex: 1;
   min-width: 0;
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
 }
 
 .chat-quote-text {
@@ -8583,16 +8580,32 @@ div.inspector-empty > p { margin: 0 0 8px; }
 
 .chat-quote-note {
   width: 100%;
-  padding: 2px 0;
+  padding: 0;
   border: 0;
   outline: none;
   background: transparent;
   color: var(--text);
   font: inherit;
   font-size: var(--chat-font-small);
+  line-height: 1.5;
 }
 
 .chat-quote-note::placeholder { color: var(--text-3); }
+
+.chat-quote-add-note {
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  font-size: var(--chat-font-small);
+  cursor: pointer;
+}
+
+.chat-quote-add-note:hover { background: var(--fill-2); color: var(--text); }
 
 .chat-quote-remove {
   flex-shrink: 0;
@@ -12006,8 +12019,8 @@ button.squad-member-main { cursor: pointer; }
 .contact-author-report textarea { width: 100%; resize: vertical; font-family: var(--mono); font-size: 12px; }
 .contact-author-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .contact-author-actions > span { flex: 1 1 160px; font-size: 12px; }
-.error-toast { pointer-events: auto; flex-wrap: wrap; }
-.error-toast .toast-message { flex: 1 1 160px; }
+.error-toast { pointer-events: auto; }
+.error-toast .toast-message { flex: 1 1 auto; }
 
 /* One wallpaper stage per window; region shells never repaint the wallpaper. */
 :root[data-backdrop]:not([data-window='request-popup'], [data-window='desktop-pet']) .app {

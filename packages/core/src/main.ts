@@ -1104,6 +1104,10 @@ sourceInvestigations = new SourceInvestigationService(new SourceInvestigationSto
   finishTask: (id, status) => service.finishInvestigationTask(id, status),
   createTask: (proposal, run) => { if (!sourceFixes) throw new Rejection('invalid-configuration', '新建任务尚未就绪'); return sourceFixes.create(run, proposal) },
   takeoverFix: (id) => sourceFixes?.takeover(id),
+  fixHalted: (id) => {
+    const taskId = conversationsStore.get(id)?.taskId
+    return !!taskId && !!sourceFixes?.halted(taskId)
+  },
   resumeImages: (run) => sources.resumeInvestigationImages(run.id),
   changed: (provider, instance, info, run) => {
     server?.broadcast('sources.autoInvestigationChanged', { provider, instance, info, run })

@@ -54,6 +54,9 @@ let session: string | null
 let onStop: (() => Promise<void>) | null
 let resumed: string[]
 let resumeFails: boolean
+// The agent between its start and being ready, and what happens meanwhile.
+let starting: boolean
+let onResume: (() => Promise<void>) | null
 // Whether the handover's writes are done with.
 let writesSettled: boolean
 let dryRun: boolean
@@ -77,7 +80,7 @@ const testDependencies = (): ConstructorParameters<typeof SourceFixService>[1] =
   allowed: () => allowed,
   taskReport: () => report,
   task: (taskId) => tasks.get(taskId),
-  conversation: (task) => task.conversationId ? Conversation.parse({ id: task.conversationId, title: task.title, titleLocked: true, agent: 'codex', workspacePath: '/wt', projectPaths: ['/wt'], managedWorkspace: false, sessionId: session, createdAt: 1, updatedAt: 1, chat: { turn } }) : null,
+  conversation: (task) => task.conversationId ? Conversation.parse({ id: task.conversationId, title: task.title, titleLocked: true, agent: 'codex', workspacePath: '/wt', projectPaths: ['/wt'], managedWorkspace: false, sessionId: session, createdAt: 1, updatedAt: 1, chat: { turn }, ...(starting ? { starting: true } : {}) }) : null,
   capacity: () => capacity,
   validate: async () => {},
   prepare: async () => { duringPrepare?.(); return { source, snapshot, facts } },
@@ -102,7 +105,12 @@ const testDependencies = (): ConstructorParameters<typeof SourceFixService>[1] =
   checks: new SourceRunChecks(async () => { if (unreadable) throw new Error('rate limited'); return facts }, () => clock),
   stopTurn: async (task) => { stoppedTurns.push(task.id); if (onStop) await onStop(); else turn = 'idle' },
   sent: (_task, ref) => sent.includes(ref),
-  resume: async (task) => { if (resumeFails) throw new Error('the agent would not start'); resumed.push(task.id); session = 'session'; turn = 'idle' },
+  resume: async (task) => {
+    if (resumeFails) throw new Error('the agent would not start')
+    resumed.push(task.id)
+    if (onResume) await onResume()
+    session = 'session'; starting = false; turn = 'idle'
+  },
   writebackSettled: () => writesSettled,
   statusWrite: () => statusWrite,
   now: () => clock,
@@ -139,7 +147,7 @@ beforeEach(() => {
   proposal = { title: 'Fix redirect', details: 'Preserve the return URL and add a regression test.', agent: 'codex', repos: [{ path: '/repo' }] }
   report = { text: 'Fixed the redirect.', updatedAt: 3, outcome: 'delivered' }
   events = new SourceRunEvents(path.join(dir, 'core.db'))
-  clock = 0; unreadable = false; writesSettled = true; dryRun = false; sharedCounts = false; reopened = []; reopening = true; pullLinks = []; tracked = true; accepted = []; acceptFails = false; statusWrite = null; delivering = null; stoppedTurns = []; session = 'session'; onStop = null; resumed = []; resumeFails = false
+  clock = 0; unreadable = false; writesSettled = true; dryRun = false; sharedCounts = false; reopened = []; reopening = true; pullLinks = []; tracked = true; accepted = []; acceptFails = false; statusWrite = null; delivering = null; stoppedTurns = []; session = 'session'; onStop = null; resumed = []; resumeFails = false; starting = false; onResume = null
   capacity = true; turn = 'running'; receipt = null; revision = 'commit-1'; checks = []; delivered = 0; started = []; sent = []; sequence = []; duringCheck = null; duringPrepare = null
   service = make()
 })
@@ -514,6 +522,16 @@ it('stops what the issue changed under in an agent its stop ends, starts it agai
   expect(store.get(id)?.state).toBe('working')
   await service.tick()
   expect(sent).toEqual([`source-continue:${id}:${at}`])
+})
+
+it('does not stop again the agent it starts to go on', async () => {
+  onStop = async () => { turn = 'idle'; session = null }
+  await changed({ statusCategory: 'done' })
+  // Starting announces the conversation, which runs a pass while the stop still stands.
+  onResume = async () => { session = 'session'; starting = true; await service.tick() }
+  await service.proceed(id)
+  expect(stoppedTurns).toHaveLength(1)
+  expect(store.get(id)?.state).toBe('working')
 })
 
 it('waits for a stop still under way before going on, rather than failing the task', async () => {

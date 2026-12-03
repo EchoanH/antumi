@@ -67,6 +67,29 @@ describe('parseAgentProfileMarkdown', () => {
     expect(parsed.warnings).toEqual([{ kind: 'unmatched-skills', names: ['missing-skill'] }])
   })
 
+  it('reads unquoted Claude Code descriptions that contain colons', () => {
+    const markdown = [
+      '---',
+      'name: code-reviewer',
+      'description: Use this agent after writing code. Examples: <example>Context: the user wrote a function</example>',
+      'tools: Read, Edit',
+      'model: sonnet',
+      '---',
+      'Review the code.'
+    ].join('\n')
+
+    const parsed = parseAgentProfileMarkdown(markdown, { installed: ['claude'] })
+
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.fields).toMatchObject({
+      name: 'code-reviewer',
+      description: 'Use this agent after writing code. Examples: <example>Context: the user wrote a function</example>',
+      instructions: 'Review the code.',
+      capability: 'develop'
+    })
+  })
+
   it('derives develop capability from write tools, zero-indent lists and respects disallowedTools', () => {
     const withWrite = parseAgentProfileMarkdown('---\nname: builder\ntools: [Read, Edit, Bash]\n---\nFix bugs.', {
       installed: ['codex']
@@ -223,7 +246,7 @@ describe('parseAgentProfileMarkdown', () => {
     // hermes neither supports readOnly nor lockdown, so claude is picked automatically.
     expect(parsed.fields).toMatchObject({
       name: 'API, Reviewer',
-      description: 'First line second line\n\nSecond paragraph',
+      description: 'First line second line\nSecond paragraph',
       instructions: 'Check endpoints.',
       agent: 'claude',
       model: null,
@@ -260,8 +283,66 @@ describe('parseAgentProfileMarkdown', () => {
       expect(roundTripped.ok && roundTripped.fields.name).toBe(tricky)
     }
 
-    const yamlEscapes = parseAgentProfileMarkdown('---\nname: "Don\\\'t \\x41"\n---\nGo.', { installed: ['claude'] })
-    expect(yamlEscapes.ok && yamlEscapes.fields.name).toBe("Don't A")
+    const yamlEscapes = parseAgentProfileMarkdown('---\nname: "Don\'t \\"quote\\" \\x41"\n---\nGo.', { installed: ['claude'] })
+    expect(yamlEscapes.ok && yamlEscapes.fields.name).toBe('Don\'t "quote" A')
+  })
+
+  it('handles prototype-pollution keys, leading horizontal rules, inline object lists, flow maps, and oversized models safely', () => {
+    const polluted = parseAgentProfileMarkdown('---\n__proto__:\n  polluted: true\nconstructor: bad\nname: safe\n---\nWork.', {
+      installed: ['claude']
+    })
+    expect(polluted.ok).toBe(true)
+    expect('polluted' in Object.prototype).toBe(false)
+    if (polluted.ok) expect(polluted.fields.name).toBe('safe')
+
+    const horizontalRule = '---\n重要规则：不要修改已有测试\n---\n开始排查问题。'
+    const fallbackBody = parseAgentProfileMarkdown(horizontalRule, {
+      filename: 'rules.md',
+      installed: ['claude']
+    })
+    expect(fallbackBody.ok).toBe(true)
+    if (fallbackBody.ok) {
+      expect(fallbackBody.fields.name).toBe('rules')
+      expect(fallbackBody.fields.instructions).toBe(horizontalRule)
+    }
+
+    const claudeInlineMcp = [
+      '---',
+      'name: mcp-user',
+      'tools: { write: true, edit: true }',
+      'mcpServers:',
+      '  - github',
+      '  - linear:',
+      '      command: npx',
+      '---',
+      'Use tools.'
+    ].join('\n')
+    const parsedInline = parseAgentProfileMarkdown(claudeInlineMcp, {
+      installed: ['claude'],
+      mcpServers: ['github', 'linear']
+    })
+    expect(parsedInline.ok).toBe(true)
+    if (parsedInline.ok) {
+      expect(parsedInline.fields.capability).toBe('develop')
+      expect(parsedInline.fields.mcpServers).toEqual(['github', 'linear'])
+      expect(parsedInline.warnings).toEqual([])
+    }
+
+    const commaMcp = parseAgentProfileMarkdown('---\nname: comma\nmcpServers: ["my,server"]\n---\nGo.', {
+      installed: ['claude'],
+      mcpServers: ['my,server']
+    })
+    expect(commaMcp.ok && commaMcp.fields.mcpServers).toEqual(['my,server'])
+
+    const oversizedModel = parseAgentProfileMarkdown(
+      `---\nname: long-model\nagent: claude\nmodel: ${'m'.repeat(201)}\neffort: ${'e'.repeat(201)}\n---\nGo.`,
+      { installed: ['claude'] }
+    )
+    expect(oversizedModel.ok).toBe(true)
+    if (oversizedModel.ok) {
+      expect(oversizedModel.fields.model).toBeNull()
+      expect(oversizedModel.fields.effort).toBeNull()
+    }
   })
 
   it('drops external model/effort when the chosen engine uses a local default model provider', () => {
@@ -314,8 +395,21 @@ describe('parseAgentProfileMarkdown', () => {
     const wildcardWrite = parseAgentProfileMarkdown('---\nname: opencode-dev\ntools:\n  "*": true\n---\nEdit.', { installed: ['opencode'] })
     expect(wildcardWrite.ok && wildcardWrite.fields.capability).toBe('develop')
 
-    const wildcardReadOnly = parseAgentProfileMarkdown('---\nname: opencode-ro\ntools:\n  "*": true\n  "write": false\n  "edit": false\n  "bash": false\n---\nRead.', { installed: ['opencode'] })
+    const wildcardReadOnly = parseAgentProfileMarkdown('---\nname: opencode-ro\ntools:\n  "*": true\n  "Write": false\n  "Edit": false\n  "Bash": false\n---\nRead.', { installed: ['opencode'] })
     expect(wildcardReadOnly.ok && wildcardReadOnly.fields.capability).toBe('readOnly')
+
+    const mixedParameterizedMap = parseAgentProfileMarkdown('---\nname: mixed-map\ntools:\n  "Bash(git:*)": true\n  "Bash(rm:*)": false\n---\nRun git.', { installed: ['claude'] })
+    expect(mixedParameterizedMap.ok && mixedParameterizedMap.fields.capability).toBe('develop')
+
+    const apostropheCommaList = parseAgentProfileMarkdown("---\nname: apostrophe\nskills: alice's-skill, code-review\n---\nGo.", {
+      installed: ['claude'],
+      skillRepos
+    })
+    expect(apostropheCommaList.ok).toBe(true)
+    if (apostropheCommaList.ok) {
+      expect(apostropheCommaList.fields.skills).toEqual([{ repo: 'team-skills', skill: 'code-review' }])
+      expect(apostropheCommaList.warnings).toEqual([{ kind: 'unmatched-skills', names: ["alice's-skill"] }])
+    }
   })
 
   it('normalizes field casing, keeps explicit agent when installed list is empty, and warns on list truncation', () => {

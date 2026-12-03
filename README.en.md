@@ -291,19 +291,25 @@ ANTUMI_HOME=~/.antumi-demo pnpm dev
 
 <table>
   <tr>
-    <td>
-      <strong>WeChat group</strong><br />
-      <sub>Scan to join: usage, feedback and updates.</sub>
-      <ul>
-        <li><sub>If something feels awkward, or you want another agent connected, open an <a href="https://github.com/flyhero/antumi/issues">issue</a></sub></li>
-        <li><sub>Thanks to the <a href="https://linux.do">LINUX DO</a> and <a href="https://www.v2ex.com">V2EX</a> communities for their support</sub></li>
-      </ul>
-    </td>
+    <th>WeChat group</th>
+    <th>Personal WeChat · Mr.Wang</th>
+  </tr>
+  <tr>
     <td align="center">
       <img src="docs/assets/wechat-group.jpg" alt="Antumi WeChat group" width="200" />
     </td>
+    <td align="center">
+      <img src="docs/assets/wechat-contact.jpg" alt="Mr.Wang’s personal WeChat QR code" width="260" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Scan to join for tips, feedback, and updates.</sub></td>
+    <td align="center"><sub>Scan to add me on WeChat.</sub></td>
   </tr>
 </table>
+
+- If something feels awkward, or you want another agent connected, open an [issue](https://github.com/flyhero/antumi/issues).
+- Thanks to the [LINUX DO](https://linux.do) and [V2EX](https://www.v2ex.com) communities for their support.
 
 ## Contributing
 

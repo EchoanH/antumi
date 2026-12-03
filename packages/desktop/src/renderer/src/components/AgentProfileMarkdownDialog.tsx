@@ -2,8 +2,6 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { AgentProfileFields } from '@antumi/protocol'
 import {
   MAX_AGENT_PROFILE_MARKDOWN_BYTES,
-  agentProfileMarkdownFilename,
-  formatAgentProfileMarkdown,
   parseAgentProfileMarkdown,
   type AgentProfileMarkdownWarning
 } from '../agent-profile-markdown'
@@ -18,19 +16,6 @@ export type ImportedAgentMarkdown = {
   fields: AgentProfileFields
   sourceName: string | null
   warnings: readonly AgentProfileMarkdownWarning[]
-}
-
-export function downloadAgentProfileMarkdown(profile: Pick<
-  AgentProfileFields,
-  'name' | 'description' | 'instructions' | 'agent' | 'model' | 'effort' | 'capability' | 'delegationMode' | 'skills' | 'mcpServers' | 'audience'
->): void {
-  const markdown = formatAgentProfileMarkdown(profile)
-  const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }))
-  const link = document.createElement('a')
-  link.href = url
-  link.download = agentProfileMarkdownFilename(profile.name)
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
 export function AgentProfileMarkdownDialog({ onImported, onClose }: {
@@ -167,7 +152,7 @@ export function AgentProfileMarkdownDialog({ onImported, onClose }: {
         </div>
         <footer className="modal-footer">
           <button type="button" className="button ghost" onClick={close}>{t('ChatCommandSettings.cancel')}</button>
-          <button type="button" className="button primary" disabled={!text.trim()} onClick={submit}>{t('AgentMarkdown.importConfirm')}</button>
+          <button type="button" className="button primary" disabled={!text.trim() || Boolean(error)} onClick={submit}>{t('AgentMarkdown.importConfirm')}</button>
         </footer>
       </div>
     </dialog>

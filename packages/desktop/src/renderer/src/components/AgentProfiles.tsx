@@ -4,9 +4,8 @@ import type { AgentProfileFields, AgentProfile } from '@antumi/protocol'
 import { agentProfileTemplateSeed, type AgentProfileTemplate } from '../agent-profile-templates'
 import { perform, selectSquad, useCore } from '../core-store'
 import { agentProfileCopySeed } from '../configuration-copy'
-import { PROFILE_IMPORT_DRAFT_KEY, profileCopyDraftKey, readProfileDraft, saveProfileDraft } from '../agent-profile-drafts'
-import type { AgentProfileMarkdownWarning } from '../agent-profile-markdown'
-import { askConfirm } from '../confirm-dialog'
+import { PROFILE_IMPORT_DRAFT_KEY, profileCopyDraftKey, saveProfileDraft } from '../agent-profile-drafts'
+import { downloadAgentProfileMarkdown, type AgentProfileMarkdownWarning } from '../agent-profile-markdown'
 import { useInstalledAgents } from '../installed-agents'
 import { agentLabel } from '../labels'
 import { t } from '../i18n'
@@ -17,7 +16,7 @@ import { AgentsPageHeader } from './AgentsPageHeader'
 import { SquadsView } from './Squads'
 import { Segmented } from './SettingsControls'
 import { AgentProfileTemplatesDialog } from './AgentProfileTemplates'
-import { AgentProfileMarkdownDialog, downloadAgentProfileMarkdown, type ImportedAgentMarkdown } from './AgentProfileMarkdownDialog'
+import { AgentProfileMarkdownDialog, type ImportedAgentMarkdown } from './AgentProfileMarkdownDialog'
 import { channelStateText } from './AgentChannels'
 import { useChannels } from '../channels'
 import { channelPlatform, forChannels, allowsChannels } from '@antumi/protocol'
@@ -102,16 +101,10 @@ function ProfilesView() {
     if (imported) saveProfileDraft(PROFILE_IMPORT_DRAFT_KEY, null)
     useProfileEditor.setState({ view: 'list', templatesOpen: false, importOpen: false, copyFrom: null, imported: null })
   }
-  const backFromEditor = async () => {
-    const transientKey = copyFrom ? profileCopyDraftKey(copyFrom) : imported ? PROFILE_IMPORT_DRAFT_KEY : null
-    if (transientKey && readProfileDraft(transientKey) !== null) {
-      if (!await askConfirm({ message: t('AgentMarkdown.discardTransientQuestion'), confirm: t('ProfileEditor.discard'), danger: true })) return
-    }
-    leave()
-  }
   const showSaved = (saved: AgentProfile) => {
     const current = useProfileEditor.getState()
     if (current.view !== 'editor' || current.editorKey !== editorKey) return
+    if (!current.profile) setQuery('')
     setTab('active')
     useProfileEditor.setState({ profile: saved, seed: null, template: null, copyFrom: null, imported: null })
   }
@@ -122,7 +115,7 @@ function ProfilesView() {
     setBusy(false)
   }
   return <section className="worktrees-page agents-page agent-profiles-page" data-editing={editing || undefined} aria-label={t('AgentProfiles.roles')}>
-    <AgentsPageHeader title={editing ? t(profile ? 'AgentProfiles.configure' : 'AgentProfiles.create') : t('AgentProfiles.roles')} description={editing ? null : t('AgentProfiles.roleDescription')} back={editing ? { label: t('AgentProfiles.back'), onClick: () => void backFromEditor() } : undefined}
+    <AgentsPageHeader title={editing ? t(profile ? 'AgentProfiles.configure' : 'AgentProfiles.create') : t('AgentProfiles.roles')} description={editing ? null : t('AgentProfiles.roleDescription')} back={editing ? { label: t('AgentProfiles.back'), onClick: leave } : undefined}
       actions={view === 'list' && <div className="agent-profiles-actions"><button type="button" className="button" onClick={openImport}><DocumentIcon />{t('AgentMarkdown.importButton')}</button><button type="button" className="button primary" onClick={create}><PlusIcon />{t('AgentProfiles.create')}</button></div>} />
     {editing ? <AgentProfileEditor key={editorKey} profile={profile} seed={seed} template={template} copyFrom={copyFrom} imported={imported} draftKey={imported ? PROFILE_IMPORT_DRAFT_KEY : undefined} initialSection={section} onCancelCopy={leave} onSaved={showSaved} /> : <section className="agent-profiles-section" aria-label={t('AgentProfiles.roles')}>
       <div className="squads-tabs">
