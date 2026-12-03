@@ -83,6 +83,7 @@ export const MOBILE_NOTIFICATIONS: ReadonlySet<RpcNotificationName> = new Set<Rp
   'tasks.reviewReady',
   'tasks.deleted',
   'usage.changed',
+  'quota.alert',
   'todos.changed'
 ])
 

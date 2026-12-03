@@ -1,7 +1,7 @@
 import { AppState, PermissionsAndroid, Platform } from 'react-native'
 import { requireOptionalNativeModule } from 'expo'
 import { create } from 'zustand'
-import { MobileWebPushSubscription } from '@antumi/protocol'
+import { quotaAlertText, quotaTarget, MobileWebPushSubscription, type QuotaAlert } from '@antumi/protocol'
 import type { MobileConnection } from '@antumi/protocol/mobile'
 import type { Computer } from './storage'
 
@@ -20,6 +20,11 @@ type Native = {
   registration(instance: string): Record<string, unknown> | null
   failurePayloadVersion?(): number
   supportsTaskReview?(): boolean
+  quotaAllowed?(): boolean
+  quotaEnabled?(): boolean
+  setQuotaEnabled?(enabled: boolean): void
+  quotaPairing?(computer: string, pairedAt: number): void
+  showQuota?(computer: string, pairedAt: number, key: string, id: string, title: string, zh: string, en: string): void
   setOnScreen(conversation: string | null): void
   notificationsAllowed(): boolean
   openAppSettings(): void
@@ -31,6 +36,19 @@ const native = Platform.OS === 'android' ? requireOptionalNativeModule<Native>('
 
 // Pushes are on only once the connected computer has saved this phone's subscription.
 export type PushState = { kind: 'off' } | { kind: 'pending' } | { kind: 'on'; computerKey: string } | { kind: 'failed'; reason: string } | { kind: 'unsupported' }
+
+export const quotaNotices = {
+  available: Boolean(native?.showQuota),
+  async allowed(request = false): Promise<boolean> {
+    if (request && Number(Platform.Version) >= 33) await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS)
+    return native?.quotaAllowed?.() === true
+  },
+  enabled: () => native?.quotaEnabled?.() === true,
+  set: (value: boolean) => native?.setQuotaEnabled?.(value),
+  show(computer: Computer, alert: QuotaAlert) {
+    native?.showQuota?.(computer.key, computer.pairedAt, quotaTarget(alert), alert.id, alert.subject, quotaAlertText(alert, true).body, quotaAlertText(alert, false).body)
+  }
+}
 
 // Picking a distributor is only the first step. Each computer must accept its subscription.
 export const usePush = create<{ state: PushState }>()(() => ({ state: native?.distributor() ? { kind: 'pending' } : { kind: 'off' } }))
@@ -80,6 +98,7 @@ export async function stopPush(link: MobileConnection | null): Promise<void> {
 export async function syncPush(link: MobileConnection, computer: Pick<Computer, 'key' | 'pairedAt'>, register: boolean, isCurrent: () => boolean): Promise<void> {
   if (!native || !isCurrent()) return
   const computerKey = computer.key
+  native.quotaPairing?.(computerKey, computer.pairedAt)
   const request = { computerKey }
   pushRequest = request
   const distributor = native.distributor()
@@ -97,7 +116,7 @@ export async function syncPush(link: MobileConnection, computer: Pick<Computer, 
     try {
       const version = link.welcome.features.includes('mobile-push-failure-v2') ? native.failurePayloadVersion?.() : undefined
       const taskReviewPush = link.welcome.features.includes('mobile-push-task-review') && native.supportsTaskReview?.() === true
-      const subscription = { ...current, ...(version === 2 && { failurePayloadVersion: version }), ...(taskReviewPush && { taskReviewPairedAt: computer.pairedAt }) }
+      const subscription = { ...current, ...(quotaNotices.enabled() && link.welcome.features.includes('quota-alerts') && { quotaPairedAt: computer.pairedAt }), ...(version === 2 && { failurePayloadVersion: version }), ...(taskReviewPush && { taskReviewPairedAt: computer.pairedAt }) }
       await link.call('mobile.setPush', { subscription })
       if (active() && sameEndpoint()) usePush.setState({ state: { kind: 'on', computerKey } })
     } catch {

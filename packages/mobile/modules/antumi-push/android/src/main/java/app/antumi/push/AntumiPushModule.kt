@@ -53,13 +53,21 @@ class AntumiPushModule : Module() {
     Function("stop") {
       UnifiedPush.removeDistributor(context)
       PushStore.clear(context)
-      TaskReviewNotices(context).clearPushed()
+      PairedNotices(context).clearPushed()
     }
 
     // { endpoint, p256dh, auth }, { failed: reason }, or null.
     Function("registration") { instance: String -> PushStore.read(context, instance) }
 
     Function("failurePayloadVersion") { 2 }
+    Function("quotaAllowed") { PairedNotices(context).quotaAllowed() }
+    Function("quotaEnabled") { context.getSharedPreferences("quota-alerts", 0).getBoolean("enabled", false) }
+    Function("setQuotaEnabled") { enabled: Boolean -> context.getSharedPreferences("quota-alerts", 0).edit().putBoolean("enabled", enabled).apply() }
+    Function("quotaPairing") { computer: String, pairedAt: Double -> context.getSharedPreferences("quota-alerts", 0).edit().putLong(computer, pairedAt.toLong()).apply() }
+    Function("showQuota") { computer: String, pairedAt: Double, key: String, id: String, title: String, zh: String, en: String ->
+      PairedNotices(context).showQuota(computer, pairedAt, key, id, title, zh, en, false)
+    }
+
     Function("supportsTaskReview") { true }
 
     Function("setOnScreen") { conversation: String? -> PushStore.onScreen = conversation }

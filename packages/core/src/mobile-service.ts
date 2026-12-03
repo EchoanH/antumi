@@ -25,6 +25,7 @@ import {
   type MobileFailurePush,
   type WorkFailureNotice,
   type TaskReviewNotice,
+  quotaAlertText, quotaTarget, type QuotaAlert, type MobileQuotaPush,
   type MobileTaskReviewPush,
   type MobileStatus
 } from '@antumi/protocol'
@@ -415,6 +416,16 @@ export class MobileService {
     }
   }
 
+  pushQuota(alert: QuotaAlert): void {
+    if (!this.key || !this.rememberNotice(alert.id)) return
+    const c = base64Url.encode(this.key.publicKey)
+    for (const [deviceId, subscription] of Object.entries(this.settings.subscriptions)) {
+      if (!('endpoint' in subscription) || subscription.quotaPairedAt === undefined || !this.store.device(deviceId)) continue
+      void this.webPush(deviceId, subscription, { v: 4, c, id: quotaTarget(alert), eventId: alert.id, pairedAt: subscription.quotaPairedAt,
+        title: alert.subject, zh: quotaAlertText(alert, true).body, en: quotaAlertText(alert, false).body })
+    }
+  }
+
   pushTaskReview(notice: TaskReviewNotice): void {
     if (!this.key || !this.rememberNotice(notice.id)) return
     const c = base64Url.encode(this.key.publicKey)
@@ -515,7 +526,7 @@ export class MobileService {
     }
   }
 
-  private async webPush(deviceId: string, subscription: MobileWebPushSubscription, payload: MobilePushPayload | MobileFailurePush | MobileTaskReviewPush): Promise<void> {
+  private async webPush(deviceId: string, subscription: MobileWebPushSubscription, payload: MobilePushPayload | MobileFailurePush | MobileTaskReviewPush | MobileQuotaPush): Promise<void> {
     try {
       const vapid = await this.loadVapid()
       const body = encryptWebPush(new TextEncoder().encode(JSON.stringify(payload)), subscription.p256dh, subscription.auth)

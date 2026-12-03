@@ -44,12 +44,7 @@ describe('squad execution', () => {
   const current = () => squads.runs(taskId)[0]!
   const leaderId = () => service.get(taskId).conversationId!
   const workSession = (work: SquadWork) => chats.get(work.conversationId!).sessionId!
-  beforeEach(() => {
-    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'antumi-squad-')))
-    const db = path.join(root, 'antumi.db')
-    tasks = new TaskStore(db); chatsStore = new ConversationStore(db); projects = new ProjectRegistry(db)
-    daemon = fakeChatDaemon()
-    daemon.reply = () => {}
+  function openServices() {
     const attachments = new AttachmentStore(path.join(root, 'attachments'))
     chats = new ConversationService(chatsStore, daemon, path.join(root, 'sessions'), (event) => {
       if (event.type === 'changed') { summaries.push(event.conversation); service.chatChanged(event.conversation); squads.conversationChanged(event.conversation) }
@@ -57,11 +52,10 @@ describe('squad execution', () => {
       else if (event.type === 'chatItems') squads.observe(event.conversationId, event.items)
       else if (event.type === 'planApproved') service.recordPlan(event.taskId, event.plan)
     }, projects, attachments)
-    deliveries.length = 0
     service = new TaskService(tasks, projects, path.join(root, 'worktrees'), (event) => {
       if (event.type === 'changed' && event.reviewNotice) deliveries.push(event.reviewNotice)
     }, attachments, chats)
-    store = new SquadStore(db)
+    store = new SquadStore(path.join(root, 'antumi.db'))
     const events = { squad: () => {}, run: (run: SquadRun) => changed.push(run), workFailed: (notice: typeof failures[number]) => failures.push(notice) }
     squads = new SquadService(store, service, chats, events)
     service.setSquads(squads); chats.setSquadGuard((conversation) => squads.guardMember(conversation))
@@ -72,6 +66,14 @@ describe('squad execution', () => {
       else if (event.event === 'exit') chats.handleExit(event.sessionId, event.exitCode)
       else chats.handleStderr(event.sessionId, event.data)
     }
+  }
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'antumi-squad-')))
+    const db = path.join(root, 'antumi.db')
+    tasks = new TaskStore(db); chatsStore = new ConversationStore(db); projects = new ProjectRegistry(db)
+    daemon = fakeChatDaemon()
+    daemon.reply = () => {}
+    openServices()
     const repo = path.join(root, 'project'); mkdirSync(repo)
     squad = squads.create({ name: 'Delivery', leaderId: id(1), instructions: 'Review before submitting.', members: [
       { id: id(1), name: 'Lead', agent: 'claude', capability: 'readOnly', role: 'coordinate' },
@@ -80,6 +82,7 @@ describe('squad execution', () => {
       { id: id(4), name: 'Review', agent: 'claude', capability: 'readOnly', role: 'review' }
     ] })
     taskId = service.create({ title: 'Feature', details: 'Acceptance criteria', repos: [repo], squadId: squad.id }).id
+    deliveries.length = 0
     changed.length = 0
     failures.length = 0
     summaries.length = 0
@@ -1152,6 +1155,63 @@ describe('squad execution', () => {
     expect(current().works[0]).toMatchObject({ state: 'completed', result: 'Codex implemented and tested the change' })
     expect(chats.get(current().works[0]!.conversationId!).agent).toBe('codex')
     expect(chats.get(leaderId()).agent).toBe('claude')
+  })
+
+  it.each(['core stayed up', 'core restarted', 'core restarted during an autonomous turn'])('pauses a lost leader with no remaining work and resumes the same task (%s)', async (restart) => {
+    const run = await start()
+    const leader = chats.get(leaderId())
+    const marker = path.join(leader.workspacePath, 'in-progress.txt')
+    writeFileSync(marker, 'local edits')
+    expect(run.works).toEqual([])
+    expect(leader.chat?.turn).toBe('running')
+    if (restart === 'core restarted during an autonomous turn') {
+      complete(leader.sessionId!, 'waiting for a background result')
+      daemon.emit(leader.sessionId!, { type: 'system', subtype: 'init', session_id: 'leader' })
+      expect(chats.get(leader.id).chat?.turn).toBe('running')
+    }
+    if (restart !== 'core stayed up') {
+      await squads.close()
+      daemon = fakeChatDaemon()
+      daemon.reply = () => {}
+      openServices()
+    } else {
+      await restartSquads()
+    }
+    await chats.reconcile([], Date.now() + 1)
+    await squads.reconcile()
+    expect(chats.get(leader.id).sessionId).toBeNull()
+    expect(current()).toMatchObject({ id: run.id, state: 'paused' })
+    expect(service.get(taskId)).toMatchObject({ status: 'running', awaitingInput: true })
+    await squads.control(run.id, 'resume')
+    expect(current()).toMatchObject({ id: run.id, state: 'running', leaderConversationId: leader.id })
+    expect(chats.get(leader.id).sessionId).not.toBeNull()
+    expect(chats.get(leader.id).workspacePath).toBe(leader.workspacePath)
+    expect(readFileSync(marker, 'utf8')).toBe('local edits')
+    expect(chats.chatPage(leader.id).items.filter((item) => item.id === `u:squad-opening:${run.id}`)).toHaveLength(1)
+  })
+
+  it('continues queued work and delivers its result after losing the leader', async () => {
+    await start()
+    const work = await dispatch(id(2))
+    await restartSquads()
+    await chats.reconcile([], Date.now() + 1)
+    await squads.reconcile()
+    await waitFor(() => current().works[0]?.state === 'running')
+    expect(current().state).toBe('running')
+    expect(current().works[0]?.id).toBe(work.id)
+    complete(workSession(current().works[0]!))
+    await waitFor(() => current().works[0]?.delivered === true)
+    expect(chats.get(leaderId()).chat?.turn).toBe('running')
+  })
+
+  it('keeps a completed leader turn waiting for input after its idle process exits', async () => {
+    await start()
+    complete(chats.get(leaderId()).sessionId!, 'waiting for instructions')
+    await chats.stop(leaderId())
+    await restartSquads()
+    await squads.reconcile()
+    expect(current().state).toBe('running')
+    expect(service.get(taskId).awaitingInput).toBe(true)
   })
 
   it('restores live work from persistence without spawning a second developer', async () => {

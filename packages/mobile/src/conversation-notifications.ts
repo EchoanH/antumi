@@ -1,9 +1,9 @@
-export type ConversationNoticeTarget = { computer: string; pairedAt: number; conversation: string; task?: never }
-export type TaskReviewTarget = { computer: string; pairedAt: number; task: string; pushed: boolean; conversation?: never }
-export type NotificationTarget = ConversationNoticeTarget | TaskReviewTarget
+export type ConversationNoticeTarget = { computer: string; pairedAt: number; conversation: string; task?: never; quota?: never }
+export type TaskReviewTarget = { computer: string; pairedAt: number; task: string; pushed: boolean; conversation?: never; quota?: never }
+export type NotificationTarget = ConversationNoticeTarget | TaskReviewTarget | { computer: string; pairedAt: number; quota: string; pushed: boolean; task?: never; conversation?: never }
 type Pairing = { key: string; pairedAt: number; paused?: string | undefined }
 
-export function samePairing(target: NotificationTarget, computer: Pairing | undefined): boolean {
+export function samePairing(target: Pick<NotificationTarget, 'computer' | 'pairedAt'>, computer: Pairing | undefined): boolean {
   return computer?.key === target.computer && computer.pairedAt === target.pairedAt && !computer.paused
 }
 

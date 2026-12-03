@@ -9,7 +9,7 @@ import { squadLeaderPrompt, squadMemberPrompt, squadPlanBrief } from './squad-pr
 import { SquadStore } from './squad-store'
 
 type Events = { squad: (squad: Squad) => void; run: (run: SquadRun) => void; workFailed?: (notice: WorkFailureNotice) => void }
-type Chats = Pick<ConversationService, 'get' | 'create' | 'continue' | 'send' | 'stop' | 'interrupt' | 'delete' | 'chatPage' | 'messages' | 'planForTransfer' | 'validateStartOptions' | 'capacityAvailable' | 'steerUnsettled' | 'followSquadMode' | 'sentRef'>
+type Chats = Pick<ConversationService, 'get' | 'create' | 'continue' | 'send' | 'stop' | 'interrupt' | 'delete' | 'chatPage' | 'endedWithUnfinishedTurn' | 'messages' | 'planForTransfer' | 'validateStartOptions' | 'capacityAvailable' | 'steerUnsettled' | 'followSquadMode' | 'sentRef'>
 const failure = (error: unknown) => error instanceof Rejection ? error.reason : error instanceof Error ? error.message : String(error)
 const refOf = (work: SquadWork) => `squad:${work.id}`
 const openingRef = (runId: string) => `squad-opening:${runId}`
@@ -512,7 +512,7 @@ export class SquadService {
       const run = this.reconcileOpening(this.store.run(saved.id))
       if (run.state !== 'running') continue
       if (!run.openingPending) {
-        await this.serially(run.id, () => this.advance(run.id))
+        await this.serially(run.id, () => this.advance(run.id, true))
         continue
       }
       if (this.latest(run.taskId)?.id !== run.id || this.tasks.get(run.taskId).status !== 'running') {
@@ -527,7 +527,7 @@ export class SquadService {
       })
     }
   }
-  private async advance(id: string): Promise<void> {
+  private async advance(id: string, recovering = false): Promise<void> {
     if (this.closed) return
     let run = this.store.run(id)
     if (run.state !== 'running' || this.starting.has(run.taskId)) return
@@ -601,7 +601,12 @@ export class SquadService {
       this.announce(this.store.patchRun(id, { delivery: null, works: this.store.run(id).works.map((work) => delivery.workIds.includes(work.id) ? { ...work, delivered: true } : work) }))
       return
     }
-    if (!run.works.some((work) => work.state === 'queued')) return
+    if (!run.works.some((work) => work.state === 'queued')) {
+      if (recovering && leader?.sessionId === null && !run.works.some(squadWorkActive) && this.chats.endedWithUnfinishedTurn(leader.id)) {
+        this.announce(this.store.patchRun(id, { state: 'paused' }))
+      }
+      return
+    }
     if (leader?.sessionId) await this.chats.stop(leader.id)
     for (const work of this.store.run(id).works.filter((each) => each.state === 'queued')) {
       run = this.store.run(id)

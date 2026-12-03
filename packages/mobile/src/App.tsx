@@ -5,6 +5,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { KeyboardProvider } from 'react-native-keyboard-controller'
 import { Fingerprint } from 'lucide-react-native'
 import * as LocalAuthentication from 'expo-local-authentication'
+import { QuotaScreen } from './components/quota'
 import { Button } from './components/ui'
 import { t } from './i18n'
 import { decodeChatLink, decodePairingCode } from '@antumi/protocol'
@@ -33,6 +34,7 @@ function CurrentScreen() {
     case 'chat': return <ChatScreen id={route.id} />
     case 'handoff': return <HandoffScreen id={route.id} />
     case 'new': return <NewConversationScreen />
+    case 'quota': return <QuotaScreen target={route.target} />
     case 'tasks': return <TasksScreen />
     case 'task': return <TaskScreen id={route.id} />
     case 'newTask': return <NewTaskScreen />

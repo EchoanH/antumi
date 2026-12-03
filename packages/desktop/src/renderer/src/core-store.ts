@@ -16,6 +16,7 @@ import {
   type AgentProxyStatus,
   type AgentProxyTestResult,
   type AgentUsage,
+  type QuotaAlert,
   type ResetCreditOutcome,
   type LoginNotice,
   type LoginPrompt,
@@ -109,6 +110,7 @@ export type LoginState = {
 export type CoreState = {
   connection: ConnectionState
   rpc: RpcConnection | null
+  quotaAlert: QuotaAlert | null
   workFailure: WorkFailureNotice | null
   // The latest automatic run core stopped because its issue changed, or whose question on the
   // issue went unanswered, to tell the user of.
@@ -281,6 +283,7 @@ export type CoreState = {
 export const useCore = create<CoreState>()(() => ({
   connection: 'connecting',
   rpc: null,
+  quotaAlert: null,
   workFailure: null,
   sourceRunStopped: null,
   tasks: {},
@@ -1953,6 +1956,7 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
             return { conversations, selectedConversationId: s.selectedConversationId === id ? other : s.selectedConversationId }
           })
         })
+        if (full && rpc.features.includes('quota-alerts')) rpc.on('quota.alert', (quotaAlert) => useCore.setState({ quotaAlert }))
         if (withPetContext) rpc.on('conversations.workFailed', (workFailure) => useCore.setState({ workFailure }))
         rpc.on('conversations.chatItems', ({ conversationId, items, replaceStage }) => receiveChatItems(conversationId, items, replaceStage))
         rpc.on('conversations.chatDelta', ({ conversationId, stageId, itemId, append }) => receiveChatDelta(conversationId, stageId, itemId, append))

@@ -1,3 +1,4 @@
+import { QuotaAlerts } from './quota-alerts'
 import { WechatRemoteService } from './wechat-remote'
 import { WechatRemoteStore } from './wechat-remote-store'
 import { AgentProxyService, setActiveAgentProxy } from './agent-proxy'
@@ -609,10 +610,17 @@ for (const kind of AGENT_KINDS) {
 const workbuddy = workbuddyServices({ pluginStore: paths.workbuddyPlugins, accounts: () => accounts, balanceChanged: (id) => void usage.readAccount(workbuddy.agent, id) })
 usageSources[workbuddy.agent] = workbuddy.usage
 
+const quotaAlerts = new QuotaAlerts((alert) => {
+  server?.connections.forEach((connection) => {
+    if (alert.target.kind === 'provider' || connection.usageKinds.has(alert.window)) connection.notify('quota.alert', alert)
+  })
+  mobile.pushQuota(alert)
+})
 const usage = new UsageService(usageSources, (entry) => {
   server?.connections.forEach((connection) => {
     if (usageReadable(connection.usageKinds, entry)) connection.notify('usage.changed', { usage: entry })
   })
+  quotaAlerts.agent(entry, Date.now())
   accounts.notePlan(entry.agent, usageAccount(entry), entry.plan)
   accounts.observeUsage(usage.list(), Date.now())
 },
@@ -1330,6 +1338,7 @@ daemon.start()
 await awake.start()
 refreshAwake()
 usage.start()
+modelProviders.startQuotaMonitoring(quotaAlerts)
 pullRequests.current?.start()
 analytics.start()
 automation.start()
@@ -1375,6 +1384,7 @@ async function shutdown(): Promise<void> {
   announcements.stop()
   await schedules.stop()
   await automation.close()
+  modelProviders.stopQuotaMonitoring()
   await usage.stop()
   setActiveAgentProxy(null)
   await agentProxy.close()

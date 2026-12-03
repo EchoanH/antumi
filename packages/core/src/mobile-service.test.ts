@@ -266,6 +266,24 @@ describe('MobileService', () => {
     }))))
   })
 
+  it('encrypts a quota change once for the paired phone that requested it', async () => {
+    await service.start('ws://127.0.0.1:1/?token=t')
+    await service.setEnabled(true)
+    await vi.waitFor(() => expect(service.status().state).toBe('running'))
+    const receiver = pushReceiver('https://push.example/quota')
+    for (const id of ['new', 'legacy', 'revoked']) {
+      store.add({ id, name: id, platform: 'android', publicKey: id, access: 'view', pairedAt: 1 })
+      service.setPush(phone(id), { ...receiver.subscription, ...(id !== 'legacy' && { quotaPairedAt: 7 }) })
+    }
+    service.revoke('revoked')
+    const alert = { id: '21d98f36-e912-44ca-b990-bbac0f48895b', target: { kind: 'agent', agent: 'codex', account: 'work' },
+      subject: 'Codex · work', window: 'weekly', model: null, level: 'low', resetsAt: null } as const
+    service.pushQuota(alert)
+    service.pushQuota(alert)
+    await vi.waitFor(() => expect(pushes).toHaveLength(1))
+    expect(receiver.read(pushes[0]!.body)).toMatchObject({ v: 4, id: 'codex/work', eventId: alert.id, pairedAt: 7, en: 'Weekly · Quota low' })
+  })
+
   it.each(['accepted', 'rejected', 'pending', 'replaced'] as const)('sends exit pushes with a %s v2 failure push', async (outcome) => {
     await service.start('ws://127.0.0.1:1/?token=t')
     await service.setEnabled(true)

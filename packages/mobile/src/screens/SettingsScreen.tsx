@@ -7,7 +7,7 @@ import { ListGroup, ListRow, Muted, Screen } from '../components/ui'
 import { t } from '../i18n'
 import { pop, reset, useNavigation } from '../navigation'
 import { computerOf, connect, disconnect, forget, pushTurnedOff, pushTurnedOn, setBackgroundConnection, setConversationAlerts, setLock, startBackgroundConnection, useSession } from '../session'
-import { openAppSettings, pushAvailable, startPush, usePush, type PushState } from '../push'
+import { quotaNotices, openAppSettings, pushAvailable, startPush, usePush, type PushState } from '../push'
 import { radius, type, useTheme } from '../theme'
 import { checkNow, currentVersion, useUpdate, type Update } from '../updates'
 
@@ -60,6 +60,7 @@ function PushGroup() {
 
 export function SettingsScreen({ app }: { app: boolean }) {
   const theme = useTheme()
+  const [quota, setQuota] = useState(quotaNotices.enabled)
   const settings = useSession((s) => s.settings)
   const status = useSession((s) => s.status)
   const background = useSession((s) => s.backgroundState)
@@ -70,6 +71,7 @@ export function SettingsScreen({ app }: { app: boolean }) {
     : background === 'failed' ? t('backgroundFailed') : t('backgroundStopped')
   const [lockable, setLockable] = useState<boolean | null>(null)
   const [noticesAllowed, setNoticesAllowed] = useState<boolean | null>(null)
+  const [quotaAllowed, setQuotaAllowed] = useState<boolean | null>(null)
   const [checked, setChecked] = useState<Update | null | 'checking' | 'none' | 'failed'>(null)
   // One the daily check found shows here before anything is checked by hand.
   const found = useUpdate((s) => s.found)
@@ -80,7 +82,10 @@ export function SettingsScreen({ app }: { app: boolean }) {
   }, [])
   useEffect(() => {
     if (!androidNotices.available) return
-    const checkPermission = () => void androidNotices.allowed().then(setNoticesAllowed, () => setNoticesAllowed(false))
+    const checkPermission = () => {
+      void androidNotices.allowed().then(setNoticesAllowed, () => setNoticesAllowed(false))
+      if (quotaNotices.available) void quotaNotices.allowed().then(setQuotaAllowed, () => setQuotaAllowed(false))
+    }
     checkPermission()
     const resumed = AppState.addEventListener('change', (state) => { if (state === 'active') checkPermission() })
     return () => resumed.remove()
@@ -131,7 +136,14 @@ export function SettingsScreen({ app }: { app: boolean }) {
           <ListRow leading={<RowIcon icon={Bell} />} title={t('conversationAlerts')}
             subtitle={!settings.conversationAlerts ? null : noticesAllowed === false ? t('noticesBlocked') : pushState.kind === 'on' && pushState.computerKey === current?.key ? t('alertsByPush') : null} chevron={false}
             trailing={<Switch accessibilityLabel={t('conversationAlerts')} value={settings.conversationAlerts} onValueChange={toggleNotices} trackColor={{ true: theme.accent, false: theme.sunken }} />} />
-          {settings.conversationAlerts && noticesAllowed === false ? (
+          {quotaNotices.available && <ListRow leading={<RowIcon icon={Bell} />} title={t('quotaAlerts')} subtitle={quota && quotaAllowed === false ? t('noticesBlocked') : null} chevron={false}
+            trailing={<Switch accessibilityLabel={t('quotaAlerts')} value={quota} onValueChange={(enabled) => {
+              quotaNotices.set(enabled)
+              setQuota(enabled)
+              if (enabled) void quotaNotices.allowed(true).then(setQuotaAllowed, () => setQuotaAllowed(false))
+              void pushTurnedOn().catch(() => Alert.alert(t('pushTitle'), t('settingsSaveFailed')))
+            }} />} />}
+          {((settings.conversationAlerts && noticesAllowed === false) || (quota && quotaAllowed === false)) ? (
             <ListRow title={t('systemNotificationSettings')} onPress={() => void Linking.openSettings()} />
           ) : null}
         </ListGroup>

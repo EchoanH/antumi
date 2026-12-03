@@ -24,6 +24,8 @@ const notices = vi.hoisted(() => ({
 const pushNative = vi.hoisted(() => ({
   distributor: vi.fn((): string | null => null),
   failurePayloadVersion: vi.fn((): number | undefined => undefined),
+  quotaEnabled: vi.fn(() => false),
+  showQuota: vi.fn(),
   supportsTaskReview: vi.fn((): boolean | undefined => undefined),
   registration: vi.fn((): Record<string, unknown> | null => null),
   register: vi.fn(),
@@ -86,6 +88,7 @@ beforeEach(async () => {
   pushNative.registration.mockReset()
   pushNative.failurePayloadVersion.mockReset()
   pushNative.supportsTaskReview.mockReset()
+  pushNative.quotaEnabled.mockReset()
   app.listeners.clear()
   app.currentState = 'active'
   native.later.mockImplementation((callback: () => void, delay: number) => {
@@ -1158,6 +1161,45 @@ describe('phone link ownership', () => {
     }
   })
 
+  it.each(['agent', 'provider'] as const)('opens a %s quota change on a view-only phone with conversation alerts off', async (kind) => {
+    const { reset, useNavigation } = await import('./navigation')
+    const target = kind === 'agent' ? { kind, agent: 'codex', account: 'work' } : { kind, id: 'site' }
+    const key = kind === 'agent' ? 'codex/work' : 'provider/site'
+    const alert = { id: '21d98f36-e912-44ca-b990-bbac0f48895b', target, subject: 'Work',
+      window: kind === 'agent' ? 'weekly' : 'balance', model: null, level: 'low', resetsAt: null }
+    const usage = { agent: 'codex', account: 'work', status: 'ok', windows: [{ kind: 'weekly', model: null, usedPercent: 90, windowMinutes: 10080, resetsAt: null }],
+      error: null, plan: null, updatedAt: 1 }
+    const provider = { id: 'site', name: 'Work', preset: 'custom', models: [{ id: 'm', label: null, contextWindow: null, maxOutput: null, efforts: [] }],
+      anthropic: null, openai: { responsesUrl: 'https://site.example/v1', chatUrl: null }, defaultModel: 'm', smallModel: 'm', agents: ['codex'],
+      hasKey: true, revision: 1, createdAt: 1, updatedAt: 1, newApiThreshold: 100 }
+    const rpc = createRpcClient((frame) => {
+      const { id, method } = JSON.parse(frame)
+      rpc.receive(JSON.stringify({ jsonrpc: '2.0', id, result: method === 'modelProviders.list' ? [provider] : method === 'usage.list' ? [usage] : [] }))
+    })
+    const live = { ...link().connection, ...rpc }
+    live.welcome.features.push('quota-alerts')
+    pushNative.quotaEnabled.mockReturnValue(true)
+    transport.mockResolvedValueOnce(live)
+    await session.boot()
+    session.useSession.setState({ computers: [computer] })
+    await session.connect(computer.key)
+    const stop = session.startNotificationRouting()
+    try {
+      rpc.receive(JSON.stringify({ jsonrpc: '2.0', method: 'quota.alert', params: alert }))
+      expect(pushNative.showQuota).toHaveBeenCalledExactlyOnceWith(computer.key, computer.pairedAt, key, alert.id, 'Work', expect.any(String), expect.any(String))
+      reset({ name: 'conversations' })
+      notices.take.mockResolvedValueOnce({ computer: computer.key, pairedAt: computer.pairedAt, quota: key, pushed: true })
+      notices.tap()
+      await vi.waitFor(() => expect(useNavigation.getState().stack.at(-1)).toEqual({ name: 'quota', target: key }))
+      pushNative.quotaEnabled.mockReturnValue(false)
+      rpc.receive(JSON.stringify({ jsonrpc: '2.0', method: 'quota.alert', params: alert }))
+      expect(pushNative.showQuota).toHaveBeenCalledTimes(1)
+    } finally {
+      stop()
+      await session.disconnect()
+    }
+  })
+
   it('opens ntfy and local notification taps through the App entry point', async () => {
     const { reset, useNavigation } = await import('./navigation')
     const localId = '21d98f36-e912-44ca-b990-bbac0f48895b'
@@ -1174,7 +1216,7 @@ describe('phone link ownership', () => {
     const mocks = {
       'expo-status-bar': 'StatusBar', 'react-native-safe-area-context': 'SafeAreaProvider',
       'react-native-keyboard-controller': 'KeyboardProvider', 'lucide-react-native': 'Fingerprint',
-      './components/ui': 'Button', './screens/ChatScreen': 'ChatScreen',
+      './components/quota': 'QuotaScreen', './components/ui': 'Button', './screens/ChatScreen': 'ChatScreen',
       './screens/ComputersScreen': 'ComputersScreen', './screens/ConversationsScreen': 'ConversationsScreen',
       './screens/HandoffScreen': 'HandoffScreen', './screens/NewConversationScreen': 'NewConversationScreen',
       './screens/PairScreen': 'PairScreen', './screens/SettingsScreen': 'SettingsScreen',

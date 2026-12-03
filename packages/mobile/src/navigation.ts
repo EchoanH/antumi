@@ -10,6 +10,7 @@ export type Route =
   | { name: 'chat'; id: string }
   | { name: 'handoff'; id: string }
   | { name: 'new' }
+  | { name: 'quota'; target: string }
   | { name: 'tasks' }
   | { name: 'task'; id: string }
   | { name: 'newTask' }

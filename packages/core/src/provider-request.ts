@@ -209,3 +209,24 @@ export async function askProvider(call: ProviderCall, prompt: string, { maxToken
   }
   return { ok: true, text: answer, usage: replyUsage(call.endpoint.wire, parsed), status: response.status, latencyMs: elapsed() }
 }
+
+// The body as text, refused past the limit rather than read whole.
+export async function limitedProviderText(response: Pick<Awaited<ReturnType<typeof fetchWithAgentProxy>>, 'headers' | 'body'>, limit: number): Promise<string | null> {
+  const declared = Number(response.headers.get('content-length'))
+  if (Number.isFinite(declared) && declared > limit) return null
+  if (!response.body) return ''
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > limit) {
+      await reader.cancel().catch(() => {})
+      return null
+    }
+    chunks.push(value)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}

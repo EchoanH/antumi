@@ -32,13 +32,15 @@ class AntumiPushService : PushService() {
     val conversation = payload.optString("id")
     if (computer != instance || conversation.isEmpty()) return
     val version = payload.optInt("v")
-    if (version != 3 && PushStore.onScreen == conversation) return
+    if (version < 3 && PushStore.onScreen == conversation) return
     when (version) {
       1 -> PushNotifications.show(this, computer, conversation, payload.optString("alert"), payload.optString("title"))
       2 -> if (PushStore.read(this, computer)?.containsKey("endpoint") == true) {
         PushNotifications.showFailure(this, computer, conversation, payload.optString("kind"), payload.optString("eventId"), payload.optString("reason"))
       }
-      3 -> TaskReviewNotices(this).show(computer, payload.optDouble("pairedAt", -1.0), conversation, payload.optString("eventId"))
+      4 -> PairedNotices(this).showQuota(computer, payload.optDouble("pairedAt", -1.0), conversation, payload.optString("eventId"),
+        payload.optString("title"), payload.optString("zh"), payload.optString("en"), true)
+      3 -> PairedNotices(this).showTask(computer, payload.optDouble("pairedAt", -1.0), conversation, payload.optString("eventId"))
     }
   }
 }

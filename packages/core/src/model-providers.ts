@@ -1,13 +1,15 @@
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import {
-  AgentKind, AnthropicEndpoint, GeminiEndpoint, MODEL_PROVIDER_PRESETS, ModelProviderId, ModelProviderPreset, OpenAiEndpoint, ProviderHeaders, ProviderModel, ProviderSmallJobs, agentDescriptor, providerUrlProblem, providerWireFor, sameModels,
+  NewApiThreshold, type NewApiQuota, AgentKind, AnthropicEndpoint, GeminiEndpoint, MODEL_PROVIDER_PRESETS, ModelProviderId, ModelProviderPreset, OpenAiEndpoint, ProviderHeaders, ProviderModel, ProviderSmallJobs, agentDescriptor, providerUrlProblem, providerWireFor, sameModels,
   type ModelProvider, type ModelProviderInput, type ModelProviderModels, type ModelProviderModelsQuery, type ModelProviderProbe
 } from '@antumi/protocol'
 import { readJsonIfExists, writePrivateJson } from '@antumi/protocol/node'
 import type { CredentialStore } from './credential-store'
 import { fetchProviderModels } from './model-provider-models'
 import { probeModelProvider } from './model-provider-probe'
+import type { QuotaAlerts } from './quota-alerts'
+import { readNewApiQuota } from './new-api-quota'
 import { Rejection } from './rejection'
 
 // A provider as the file keeps it. A preset's endpoints aren't kept: they come from the preset
@@ -30,6 +32,7 @@ const Saved = z.object({
   // Absent in files written before them: none, and small jobs on the provider.
   headers: ProviderHeaders.optional(),
   smallJobs: ProviderSmallJobs.optional(),
+  newApiThreshold: NewApiThreshold.optional(),
   keyRef: z.string().nullable(),
   revision: z.number().int(),
   createdAt: z.number(),
@@ -52,6 +55,10 @@ const URL_PROBLEM: Record<'invalid' | 'credentials' | 'query', string> = {
 // The user's model providers: settings in one file, keys in the credential store, so the file holds
 // nothing secret. Changes run one at a time.
 export class ModelProviderStore {
+  private readonly quotas = new Map<string, NewApiQuota>()
+  private readonly querying = new Set<Saved>()
+  private quotaTimer?: NodeJS.Timeout
+  private quotaAlerts?: QuotaAlerts
   private providers: Saved[] = []
   private chain: Promise<unknown> = Promise.resolve()
 
@@ -76,6 +83,38 @@ export class ModelProviderStore {
     const named = new Set(this.providers.map((provider) => provider.keyRef))
     for (const ref of this.credentials.instances(CREDENTIALS)) {
       if (!named.has(ref)) await this.credentials.delete(CREDENTIALS, ref).catch(() => {})
+    }
+  }
+
+  startQuotaMonitoring(alerts: QuotaAlerts): void {
+    this.quotaAlerts = alerts
+    const refresh = () => { for (const saved of this.providers) void this.refreshQuota(saved) }
+    refresh()
+    this.quotaTimer = setInterval(refresh, 5 * 60_000)
+    this.quotaTimer.unref()
+  }
+
+  stopQuotaMonitoring(): void {
+    clearInterval(this.quotaTimer)
+    this.quotaAlerts = undefined
+  }
+
+  private async refreshQuota(saved: Saved): Promise<void> {
+    if (!this.quotaAlerts || saved.newApiThreshold == null || this.querying.has(saved)) return
+    this.querying.add(saved)
+    try {
+      const provider = this.shown(saved)
+      const key = this.keyOf(saved)
+      const quota = key ? await readNewApiQuota(provider, key) : { status: 'no-key' } as const
+      // An edit or removal while the request was on the wire owns the next reading.
+      if (!this.quotaAlerts || !this.providers.includes(saved)) return
+      this.quotaAlerts.provider(provider, quota, Date.now())
+      if (JSON.stringify(this.quotas.get(saved.id)) !== JSON.stringify(quota)) {
+        this.quotas.set(saved.id, quota)
+        this.changed(this.list())
+      }
+    } finally {
+      this.querying.delete(saved)
     }
   }
 
@@ -148,6 +187,7 @@ export class ModelProviderStore {
         smallModel: follows && input.smallModel === preset.smallModel ? null : input.smallModel,
         agents,
         // An older client sends neither: what was saved stays.
+        newApiThreshold: input.newApiThreshold === undefined ? previous?.newApiThreshold : input.newApiThreshold,
         headers: input.headers ?? previous?.headers ?? {},
         smallJobs: input.smallJobs ?? previous?.smallJobs ?? 'provider',
         keyRef, revision, createdAt: previous?.createdAt ?? now, updatedAt: now
@@ -175,6 +215,7 @@ export class ModelProviderStore {
     const pick = (chosen: string | null, presets: string | undefined) => (chosen !== null && ids.includes(chosen) ? chosen : presets !== undefined && ids.includes(presets) ? presets : ids[0] ?? '')
     return {
       ...rest,
+      ...(this.quotas.has(saved.id) && { newApiQuota: this.quotas.get(saved.id) }),
       anthropic: preset ? preset.anthropic : saved.anthropic,
       openai: preset ? preset.openai : saved.openai,
       gemini: saved.gemini ?? null,
@@ -215,7 +256,22 @@ export class ModelProviderStore {
 
   private async write(providers: Saved[]): Promise<void> {
     await writePrivateJson(this.file, { version: 1, providers })
+    const before = this.providers
     this.providers = providers
+    for (const old of before) {
+      if (providers.some((saved) => saved.id === old.id)) continue
+      this.quotas.delete(old.id)
+      this.quotaAlerts?.resetProvider(old.id, false)
+    }
+    for (const saved of providers) {
+      if (before.includes(saved)) continue
+      const previous = before.find((item) => item.id === saved.id)
+      if (previous?.keyRef !== saved.keyRef || (previous?.newApiThreshold == null) !== (saved.newApiThreshold == null)) {
+        this.quotas.delete(saved.id)
+        this.quotaAlerts?.resetProvider(saved.id, saved.newApiThreshold != null)
+      }
+      void this.refreshQuota(saved)
+    }
     this.changed(this.list())
   }
 }

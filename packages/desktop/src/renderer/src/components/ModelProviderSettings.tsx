@@ -4,7 +4,7 @@ import { keepProbe, probeProvider, useProviderProbes } from '../provider-probes'
 import { getLocale, t } from '../i18n'
 import { useLayoutEffect, useId, useRef, useState, type FormEvent } from 'react'
 import {
-  AGENT_KINDS, MODEL_PROVIDER_PRESETS, MODEL_PROVIDER_PRESET_IDS, agentDescriptor, providerUrlProblem, providerWireFor, sameModels,
+  AGENT_KINDS, MODEL_PROVIDER_PRESETS, MODEL_PROVIDER_PRESET_IDS, agentDescriptor, newApiQuotaText, newApiUsageUrl, providerUrlProblem, providerWireFor, sameModels,
   type AgentKind, type GeminiAuth, type GeminiProxy, type ModelProvider, type ModelProviderInput, type ModelProviderModels, type ProviderSmallJobs, type ModelProviderPreset, type ModelProviderPresetId, type ModelProviderProbe, type ProviderModel, type ProviderWire
 } from '@antumi/protocol'
 import { perform, setSettingsOpen, useAccountsSupported, useCore } from '../core-store'
@@ -25,6 +25,7 @@ type Draft = {
   template: ProviderTemplate | null
   apiKey: string
   hasKey: boolean
+  quotaThreshold: string | null
   // The models, one a row of the table.
   rows: readonly ModelRow[]
   // Extra request headers, one `Name: value` a line, and where small jobs go.
@@ -62,7 +63,7 @@ const presetName = (id: ModelProviderPresetId) => (getLocale() === 'en' ? MODEL_
 const presetNotes = (id: ModelProviderPresetId) => MODEL_PROVIDER_PRESETS[id].notes.map((note) => (getLocale() === 'en' ? note.en : note.zh))
 
 export function draftOfPreset(preset: ModelProviderPreset): Draft {
-  const blank = { id: null, template: null, apiKey: '', hasKey: false, anthropicUrl: '', anthropicAuth: 'auth_token' as const, chatUrl: '', responsesUrl: '', geminiUrl: '', geminiAuth: 'api_key' as const, geminiProxy: 'follow' as const, headers: '', smallJobs: 'provider' as const }
+  const blank = { id: null, template: null, apiKey: '', hasKey: false, quotaThreshold: null, anthropicUrl: '', anthropicAuth: 'auth_token' as const, chatUrl: '', responsesUrl: '', geminiUrl: '', geminiAuth: 'api_key' as const, geminiProxy: 'follow' as const, headers: '', smallJobs: 'provider' as const }
   if (preset === 'custom') return { ...blank, name: '', preset, rows: [blankRow()], defaultModel: '', smallModel: '', agents: [] }
   const entry = MODEL_PROVIDER_PRESETS[preset]
   return {
@@ -88,6 +89,7 @@ const draftOfChoice = (choice: Choice): Draft => (choice === 'cliproxyapi' ? dra
 export function draftOf(provider: ModelProvider): Draft {
   return {
     id: provider.id, template: null, name: provider.name, preset: provider.preset, apiKey: '', hasKey: provider.hasKey, headers: formatProviderHeaders(provider.headers ?? {}), smallJobs: provider.smallJobs ?? 'provider',
+    quotaThreshold: provider.newApiThreshold == null ? null : String(provider.newApiThreshold),
     rows: provider.models.map(rowOf),
     defaultModel: provider.defaultModel, smallModel: provider.smallModel, agents: [...provider.agents],
     anthropicUrl: provider.anthropic?.baseUrl ?? '', anthropicAuth: provider.anthropic?.auth ?? 'auth_token',
@@ -123,10 +125,11 @@ function withRows(draft: Draft, rows: readonly ModelRow[]): Draft {
 }
 
 // An older core keeps neither headers nor where small jobs go: they are sent only to one that does.
-function inputOf(draft: Draft, extras: boolean, images: boolean, canGemini: boolean): ModelProviderInput {
+function inputOf(draft: Draft, extras: boolean, images: boolean, canGemini: boolean, canQuota: boolean): ModelProviderInput {
   const endpoints = endpointsOf(draft, canGemini)
   const { gemini: _gemini, ...baseEndpoints } = endpoints
   return {
+    ...(canQuota && { newApiThreshold: draft.quotaThreshold === null ? null : Number(draft.quotaThreshold) }),
     ...(extras ? { headers: parseProviderHeaders(draft.headers).headers, smallJobs: draft.smallJobs } : {}),
     id: draft.id, name: draft.name.trim(), preset: draft.preset, ...(draft.preset === 'custom' ? (canGemini ? endpoints : baseEndpoints) : {}),
     models: modelsOf(draft, images), defaultModel: draft.defaultModel, smallModel: draft.smallModel,
@@ -284,6 +287,7 @@ export function ProviderForm({ initial, onDone }: { initial: Draft; onDone: (sav
   const canList = useCore((s) => s.rpc?.features.includes('model-provider-models') ?? false)
   const canExtras = useCore((s) => s.rpc?.features.includes('model-provider-headers') ?? false)
   const canImages = useCore((s) => s.rpc?.features.includes('provider-model-images') ?? false)
+  const canQuota = useCore((s) => s.rpc?.features.includes('new-api-quota') ?? false)
   const canGemini = useCore((s) => s.rpc?.features.includes('model-provider-gemini') ?? false)
   const [pasting, setPasting] = useState<string | null>(null)
   const [focusKey, setFocusKey] = useState<string | null>(null)
@@ -315,7 +319,8 @@ export function ProviderForm({ initial, onDone }: { initial: Draft; onDone: (sav
   const moved = draft.id !== null && addressesOf(draft, canGemini) !== addressesOf(initial, canGemini)
   const { headers: typedHeaders, bad: badHeaders } = parseProviderHeaders(draft.headers)
   const keyReady = Boolean(draft.apiKey.trim() || (draft.hasKey && !moved))
-  const ready = draft.name.trim() && keyReady && ids.includes(draft.defaultModel) && ids.includes(draft.smallModel)
+  const validThreshold = draft.quotaThreshold === null || (draft.quotaThreshold.trim() !== '' && Number.isFinite(Number(draft.quotaThreshold)) && Number(draft.quotaThreshold) >= 0)
+  const ready = validThreshold && draft.name.trim() && keyReady && ids.includes(draft.defaultModel) && ids.includes(draft.smallModel)
     && draft.agents.some((agent) => servable.includes(agent)) && badUrls.length === 0 && hasEndpoint && problems.size === 0 && ids.length <= MODEL_LIMIT && !(canExtras && badHeaders.length)
   const canFetch = canList && hasEndpoint && badUrls.length === 0 && keyReady && listing !== 'running'
 
@@ -343,7 +348,7 @@ export function ProviderForm({ initial, onDone }: { initial: Draft; onDone: (sav
     event?.preventDefault()
     if (!ready || saving) return
     setSaving(true)
-    const saved = await perform((rpc) => rpc.call('modelProviders.save', inputOf(draft, canExtras, canImages, canGemini)))
+    const saved = await perform((rpc) => rpc.call('modelProviders.save', inputOf(draft, canExtras, canImages, canGemini, canQuota)))
     setSaving(false)
     // Tested again only where a test could answer differently: each test is requests the provider sees.
     const retest = draft.id === null || Boolean(draft.apiKey.trim()) || addressesOf(draft, canGemini) !== addressesOf(initial, canGemini) || draft.anthropicAuth !== initial.anthropicAuth
@@ -379,6 +384,16 @@ export function ProviderForm({ initial, onDone }: { initial: Draft; onDone: (sav
           {preset && <> <a className="provider-link" href={preset.keyUrl} target="_blank" rel="noreferrer">{t('ModelProviderSettings.getKey')}</a></>}
         </span>
       </label>
+      {canQuota && <div className="chat-command-field">
+        <label><input type="checkbox" checked={draft.quotaThreshold !== null}
+          onChange={(event) => set({ quotaThreshold: event.target.checked ? '50000' : null })} /> {t('ModelProviderSettings.newApiMonitor')}</label>
+        {draft.quotaThreshold !== null && <label className="chat-command-field">
+          <span>{t('ModelProviderSettings.newApiThreshold')}</span>
+          <input className="input mono" type="number" min="0" step="any" required value={draft.quotaThreshold}
+            onChange={(event) => set({ quotaThreshold: event.target.value })} />
+          <span className="chat-command-hint">{newApiUsageUrl(endpoints)}</span>
+        </label>}
+      </div>}
       {presetId && <p className="settings-note">{presetNotes(presetId)[0]}</p>}
       {draft.template === 'cliproxyapi' && <p className="settings-note">{t('ModelProviderSettings.cliProxyNote')}</p>}
       {preset && <p className="provider-ready-summary">{t('SettingsPage.providerPresetHint', { model: draft.defaultModel, agents: draft.agents.filter((agent) => servable.includes(agent)).map(agentLabel).join('、') })}</p>}
@@ -573,6 +588,8 @@ function ProviderRow({ provider, probe, onProbe, onEdit }: { provider: ModelProv
             {t('ModelProviderSettings.summary', { value1: provider.agents.map(agentLabel).join('、'), value2: provider.defaultModel })}
             {!provider.hasKey && <span className="warning"> · {t('ModelProviderSettings.noKey')}</span>}
           </p>
+          {provider.newApiThreshold != null && newApiQuotaText(provider.newApiQuota, getLocale() !== 'en').map((line) =>
+            <p className="settings-row-description" key={line}>{line}</p>)}
           {preset && (
             <p className="settings-row-description">
               {presetNotes(preset)[0]}

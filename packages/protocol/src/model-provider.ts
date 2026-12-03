@@ -125,7 +125,16 @@ export const GeminiEndpoint = z.object({
 })
 export type GeminiEndpoint = z.infer<typeof GeminiEndpoint>
 
+export const NewApiThreshold = z.number().finite().nonnegative().nullable()
+export const NewApiQuota = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('ok'), key: z.number().nullable(), balance: z.number().nullable() }),
+  z.object({ status: z.enum(['denied', 'unsupported', 'failed', 'no-key']) })
+])
+export type NewApiQuota = z.infer<typeof NewApiQuota>
+
 export const ModelProvider = z.object({
+  newApiThreshold: NewApiThreshold.optional(),
+  newApiQuota: NewApiQuota.optional(),
   id: ModelProviderId,
   name: z.string().trim().min(1).max(60),
   // A preset a newer core knows reads as custom: its endpoints come resolved, and one unknown id
@@ -151,9 +160,16 @@ export const ModelProvider = z.object({
 })
 export type ModelProvider = z.infer<typeof ModelProvider>
 
+// Monitoring always queries the configured site. Responses, chat, then the other wires in order.
+export function newApiUsageUrl(provider: Pick<ModelProvider, 'openai' | 'anthropic' | 'gemini'>): string | null {
+  const base = provider.openai?.responsesUrl ?? provider.openai?.chatUrl ?? provider.anthropic?.baseUrl ?? provider.gemini?.baseUrl
+  return base && !providerUrlProblem(base) ? new URL('/api/usage/token', base).href : null
+}
+
 // An edit. id null adds one. Endpoints are read only for a custom provider. apiKey null keeps the
 // stored key; a new provider needs one.
 export const ModelProviderInput = z.object({
+  newApiThreshold: NewApiThreshold.optional(),
   id: ModelProviderId.nullable(),
   name: z.string().trim().min(1).max(60),
   preset: ModelProviderPreset,

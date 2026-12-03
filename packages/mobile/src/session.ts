@@ -11,7 +11,7 @@ import {
   MAX_CHAT_IMAGES,
   RPC_ERROR,
   RpcError,
-  USAGE_WINDOW_KINDS,
+  usageAccount, USAGE_WINDOW_KINDS,
   appendChatText,
   conversationAlert,
   conversationAsking,
@@ -46,7 +46,7 @@ import { LiveListUpdates, routeNotification, samePairing, type ConversationNotic
 import { push, reset, useNavigation, type Route } from './navigation'
 import { reconcileDeliveries, type ChatDelivery } from './chat-deliveries'
 import { requestFailure as failure } from './request-failure'
-import { conversationOnScreen, forgetPush, onPushChanged, pushOwnsAlert, stopPush, syncPush } from './push'
+import { quotaNotices, conversationOnScreen, forgetPush, onPushChanged, pushOwnsAlert, stopPush, syncPush } from './push'
 import { dropCache, loadComputers, loadSettings, phoneKey, readCache, saveComputers, saveSettings, writeCache, type Computer, type Settings } from './storage'
 
 // The phone's one link to a computer at a time, and what it holds of it. After every connect it
@@ -236,11 +236,12 @@ function clearConversationNotices(computer?: string, conversation?: string): voi
     if (remaining.length) taskNotices.set(taskId, remaining)
     else taskNotices.delete(taskId)
   }
-  if ((!computer || routeTarget?.computer === computer) && (!conversation || routeTarget?.conversation === conversation)) routeTarget = null
+  if ((computer || routeTarget?.quota === undefined) && (!computer || routeTarget?.computer === computer) && (!conversation || routeTarget?.conversation === conversation)) routeTarget = null
   androidNotices.clear(computer, conversation)
 }
 
 function noticeEnabled(target: NotificationTarget): boolean {
+  if (target.quota !== undefined) return quotaNotices.enabled()
   return (target.task !== undefined && target.pushed) || useSession.getState().settings.conversationAlerts
 }
 
@@ -250,7 +251,7 @@ export function startNotificationRouting(): () => void {
     const revocation = pushRevocation
     const target = await androidNotices.take().catch(() => null)
     const { computers } = useSession.getState()
-    if (target && (target.task === undefined || !target.pushed || revocation === pushRevocation)
+    if (target && (!("pushed" in target) || !target.pushed || revocation === pushRevocation)
       && noticeEnabled(target) && !forgetting.has(target.computer)
       && samePairing(target, computers.find((computer) => computer.key === target.computer))) routeTarget = target
     void openNotification()
@@ -287,6 +288,17 @@ async function openNotification(): Promise<void> {
   try {
     const result = await routeNotification(target, eligible, async (destination) => {
       if (!link) return false
+      if (destination.quota !== undefined) {
+        const target = destination.quota
+        if (target.startsWith('provider/')) {
+          const providers = await link.call('modelProviders.list', {})
+          if (connection === link) useSession.setState({ providers })
+          return providers.some((provider) => 'provider/' + provider.id === target && provider.newApiThreshold != null)
+        }
+        const usage = await link.call('usage.list', { windowKinds: [...USAGE_WINDOW_KINDS] })
+        if (connection === link) useSession.setState({ usage })
+        return usage.some((row) => [row.agent, usageAccount(row)].join('/') === target && row.status !== 'signed-out' && row.windows.length > 0)
+      }
       if (destination.task !== undefined) {
         const before = taskUpdates.get(destination.task)
         const list = await link.call('tasks.list', {})
@@ -301,7 +313,10 @@ async function openNotification(): Promise<void> {
     })
     if (routeTarget !== target || link !== connection || result === 'wait') return
     routeTarget = null
-    if (result === 'ready' && task) {
+    if (result === 'ready' && target.quota !== undefined) {
+      reset({ name: 'conversations' })
+      push({ name: 'quota', target: target.quota })
+    } else if (result === 'ready' && task) {
       const delivered = task
       useSession.setState((s) => ({ tasks: { ...s.tasks, [delivered.id]: delivered } }))
       reset({ name: 'tasks' })
@@ -599,6 +614,9 @@ async function connected(link: MobileConnection, computer: Computer): Promise<vo
       return chat ? { chats: { ...state.chats, [conversationId]: { ...chat, items: appendChatText(chat.items, stageId, itemId, append) } } } : {}
     })
   })
+  if (welcome.features.includes('quota-alerts')) link.on('quota.alert', (alert) => {
+    if (connection === link && quotaNotices.enabled() && samePairing({ computer: computer.key, pairedAt: computer.pairedAt }, computerOf() ?? undefined)) quotaNotices.show(computer, alert)
+  })
   link.on('usage.changed', ({ usage }) => {
     if (connection !== link) return
     useSession.setState((state) => ({
@@ -703,7 +721,7 @@ export async function pushTurnedOn(): Promise<void> {
 
 export async function pushTurnedOff(): Promise<void> {
   pushRevocation++
-  if (routeTarget?.task !== undefined && routeTarget.pushed) routeTarget = null
+  if (routeTarget && 'pushed' in routeTarget && routeTarget.pushed) routeTarget = null
   await stopPush(connection)
 }
 

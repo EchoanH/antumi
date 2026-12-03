@@ -110,6 +110,7 @@ export const MobileWebPushSubscription = z.object({
   auth: z.string().regex(/^[A-Za-z0-9_-]{16,32}$/),
   failurePayloadVersion: z.number().int().optional().catch(undefined),
   // Echoed in task review notices so a tap is bound to this pairing.
+  quotaPairedAt: z.number().int().nonnegative().optional(),
   taskReviewPairedAt: z.number().int().nonnegative().optional().catch(undefined)
 })
 export type MobileWebPushSubscription = z.infer<typeof MobileWebPushSubscription>
@@ -123,6 +124,7 @@ export type MobilePushSubscription = z.infer<typeof MobilePushSubscription>
 // conversation, what happened (a ConversationAlert), and the conversation's title.
 export type MobilePushPayload = { v: 1; c: string; id: string; alert: string; title: string }
 export type MobileFailurePush = { v: 2; c: string; id: string; eventId: string; kind: 'turn' | 'member'; reason?: WorkFailureReason }
+export type MobileQuotaPush = { v: 4; c: string; id: string; eventId: string; pairedAt: number; title: string; zh: string; en: string }
 export type MobileTaskReviewPush = { v: 3; c: string; id: string; eventId: string; pairedAt: number }
 
 // A host the phone joins with the computer's port: a name or an IPv4 address, or an IPv6 one with

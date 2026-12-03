@@ -281,6 +281,7 @@ export function setBadge(count: number): void {
 const Target = z.union([
   z.object({ kind: z.enum(['task', 'conversation']), id: z.string() }),
   z.object({ kind: z.literal('routines') }),
+  z.object({ kind: z.literal('providers') }),
   z.object({ kind: z.literal('usage'), agent: AgentKind }),
   z.object({ kind: z.literal('inbox'), key: z.string() }),
   z.object({ kind: z.literal('pullRequest'), taskId: z.string() })

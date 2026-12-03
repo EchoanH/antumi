@@ -23,6 +23,7 @@ export function ComputersScreen() {
   const current = useSession((s) => s.current)
   const status = useSession((s) => s.status)
   const usage = useSession((s) => s.usage)
+  const providers = useSession((s) => s.providers).filter((provider) => provider.newApiThreshold != null)
   const now = useNow()
   const connected = computers.find((computer) => computer.key === current)
   const settingsButton = <IconButton icon={Settings} label={t('settings')} onPress={() => push({ name: 'settings', app: true })} />
@@ -64,10 +65,10 @@ export function ComputersScreen() {
           )
         })}
       </ListGroup>
-      {connected && usage?.some((each) => each.status !== 'signed-out' && each.windows.length > 0) ? (
+      {connected && (providers.length > 0 || usage?.some((each) => each.status !== 'signed-out' && each.windows.length > 0)) ? (
         <View style={styles.quota}>
           <SectionLabel title={computers.length > 1 ? t('quotaOn', { name: connected.name }) : t('quota')} />
-          <QuotaCards usage={usage} now={now} />
+          <QuotaCards usage={usage} now={now} providers={providers} />
         </View>
       ) : null}
     </Screen>

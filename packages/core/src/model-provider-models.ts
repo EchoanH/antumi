@@ -1,6 +1,6 @@
 import type { ModelProvider, ModelProviderModels, ProviderModel, ProviderWire } from '@antumi/protocol'
 import { fetchWithAgentProxy } from './agent-proxy'
-import { anthropicBaseUrl, geminiApiBase, geminiRequestHeaders, failureText, trimmed, withProviderHeaders } from './provider-request'
+import { anthropicBaseUrl, geminiApiBase, geminiRequestHeaders, failureText, limitedProviderText, trimmed, withProviderHeaders } from './provider-request'
 
 // The models a provider's endpoints list (GET /models), with whatever each tells of a model's
 // context and output: most list ids alone, some (OpenRouter, vLLM, Kimi, Anthropic) say more under
@@ -72,27 +72,6 @@ function listings(provider: Pick<ModelProvider, 'anthropic' | 'openai' | 'gemini
   return found
 }
 
-// The body as text, refused past the limit rather than read whole.
-async function limitedText(response: Pick<Awaited<ReturnType<typeof fetchWithAgentProxy>>, 'headers' | 'body'>): Promise<string | null> {
-  const declared = Number(response.headers.get('content-length'))
-  if (Number.isFinite(declared) && declared > BODY_LIMIT) return null
-  if (!response.body) return ''
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > BODY_LIMIT) {
-      await reader.cancel().catch(() => {})
-      return null
-    }
-    chunks.push(value)
-  }
-  return Buffer.concat(chunks).toString('utf8')
-}
-
 async function list(listing: Listing, apiKey: string, fetchImpl: typeof fetch | undefined, timeoutMs: number): Promise<Found> {
   // One deadline for every page.
   const signal = AbortSignal.timeout(timeoutMs)
@@ -121,7 +100,7 @@ async function list(listing: Listing, apiKey: string, fetchImpl: typeof fetch | 
     status = response.status
     let text: string | null
     try {
-      text = await limitedText(response)
+      text = await limitedProviderText(response, BODY_LIMIT)
     } catch (error) {
       return { ok: false, status, message: failureText(`读回应失败：${error instanceof Error ? error.message : String(error)}`, apiKey) }
     }

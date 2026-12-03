@@ -412,6 +412,16 @@ export class ChatHost {
     return cutAt == null ? items : items.filter((item) => item.kind === 'state' || item.at < cutAt)
   }
 
+  // If core and daemon died together there may be no exit record. Replaying the agent's
+  // protocol still knows about an open turn, including one it started without a user message.
+  endedWithUnfinishedTurn(stage: ChatStage): boolean {
+    if (!stage.ended) return false
+    const driver = this.driverOf(stage)
+    if (driver.activeTurnRef?.() != null) return true
+    const turn = driver.items.list().findLast((item) => item.kind === 'turn')
+    return turn !== undefined && turn.state !== 'completed'
+  }
+
   submitted(stage: ChatStage, ref: string): boolean {
     return this.deliveryReceipt(stage, ref) === 'submitted'
   }

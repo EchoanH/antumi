@@ -2849,6 +2849,12 @@ export class ConversationService {
     return this.stageChatItems(id, stageId).find((item) => item.id === itemId) ?? null
   }
 
+  endedWithUnfinishedTurn(id: string): boolean {
+    const conversation = this.get(id)
+    const stage = this.store.stages(id).at(-1)
+    return !!stage && this.chats.endedWithUnfinishedTurn(this.chatStage(conversation, stage))
+  }
+
   // A chat stage's items, live or rebuilt from its log; none once the stage is gone.
   stageChatItems(id: string, stageId: string): ChatItem[] {
     const conversation = this.store.get(id)

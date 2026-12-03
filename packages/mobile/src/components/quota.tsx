@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
-import { QUOTA_STALE_MS, usageLevel, type AgentUsage, type UsageWindow } from '@antumi/protocol'
-import { ago, t } from '../i18n'
+import { QUOTA_STALE_MS, newApiQuotaText, usageAccount, usageLevel, type ModelProvider, type AgentUsage, type UsageWindow } from '@antumi/protocol'
+import { ago, locale, t } from '../i18n'
 import { agentName } from '../labels'
 import { resetText, shownQuotas, usedText, windowName } from '../quota-text'
 import { useSession } from '../session'
 import { radius, space, type, useTheme, type Theme } from '../theme'
 import { AgentMark } from './agent-mark'
 import { Sheet } from './sheet'
-import { AgentAvatar, Card, tap } from './ui'
+import { pop } from '../navigation'
+import { AgentAvatar, Card, Screen, tap } from './ui'
 
 // Each agent's usage limits on the computer: a strip of the tightest ones, and a card per agent.
 
@@ -34,8 +35,9 @@ export function QuotaStrip() {
   const usage = useSession((s) => s.usage)
   const now = useNow()
   const [open, setOpen] = useState(false)
+  const providers = useSession((s) => s.providers).filter((provider) => provider.newApiThreshold != null)
   const shown = shownQuotas(usage, now)
-  if (shown.length === 0) return null
+  if (shown.length === 0 && providers.length === 0) return null
   return (
     <>
       <Pressable accessibilityRole="button" accessibilityLabel={t('quota')} onPress={() => { tap(); setOpen(true) }} style={styles.strip}>
@@ -51,10 +53,13 @@ export function QuotaStrip() {
             </View>
           )
         })}
+        {providers.map((provider) => <View key={provider.id} style={[styles.chip, { backgroundColor: theme.raised }]}>
+          <Text style={[type.caption, { color: theme.text }]} numberOfLines={1}>{provider.name}</Text>
+        </View>)}
       </Pressable>
       {open ? (
         <Sheet title={t('quota')} onClose={() => setOpen(false)}>
-          <QuotaCards usage={usage} now={now} />
+          <QuotaCards usage={usage} now={now} providers={providers} />
         </Sheet>
       ) : null}
     </>
@@ -87,7 +92,7 @@ function QuotaCard({ usage, now }: { usage: AgentUsage; now: number }) {
       <View style={styles.cardHead}>
         <AgentAvatar agent={usage.agent} size={28} />
         <Text style={[type.rowTitle, { color: theme.text }]} numberOfLines={1}>{agentName(usage.agent)}</Text>
-        <Text style={[type.caption, styles.flex, { color: theme.textMuted }]} numberOfLines={1}>{usage.plan ?? ''}</Text>
+        <Text style={[type.caption, styles.flex, { color: theme.textMuted }]} numberOfLines={1}>{[usage.account === 'default' ? null : usage.account, usage.plan].filter(Boolean).join(' · ')}</Text>
         {stale ? <Text style={[type.caption, { color: theme.text3 }]}>{t('quotaUpdated', { when: ago(usage.updatedAt, now) })}</Text> : null}
       </View>
       {usage.windows.map((window) => <WindowRow key={`${window.kind}:${window.model ?? ''}`} window={window} now={now} />)}
@@ -96,9 +101,24 @@ function QuotaCard({ usage, now }: { usage: AgentUsage; now: number }) {
 }
 
 // Every agent the computer has a reading for.
-export function QuotaCards({ usage, now }: { usage: readonly AgentUsage[] | null; now: number }) {
+export function QuotaCards({ usage, now, providers }: { usage: readonly AgentUsage[] | null; now: number; providers: readonly ModelProvider[] }) {
   const read = (usage ?? []).filter((each) => each.status !== 'signed-out' && each.windows.length > 0)
-  return <>{read.map((each) => <QuotaCard key={`${each.agent}:${each.account ?? ''}`} usage={each} now={now} />)}</>
+  const theme = useTheme()
+  return <>{read.map((each) => <QuotaCard key={`${each.agent}:${each.account ?? ''}`} usage={each} now={now} />)}
+    {providers.map((provider) => <Card key={provider.id}>
+      <Text style={[type.rowTitle, { color: theme.text }]}>{provider.name}</Text>
+      {newApiQuotaText(provider.newApiQuota, locale === 'zh').map((line) =>
+        <Text key={line} style={[type.secondary, { color: theme.textMuted }]}>{line}</Text>)}
+    </Card>)}</>
+}
+
+export function QuotaScreen({ target }: { target: string }) {
+  const usage = useSession((s) => s.usage)
+  const now = useNow()
+  const providers = useSession((s) => s.providers).filter((p) => p.newApiThreshold != null && 'provider/' + p.id === target)
+  return <Screen title={t('quota')} onBack={() => pop()}>
+    <QuotaCards usage={usage?.filter((row) => [row.agent, usageAccount(row)].join('/') === target) ?? []} now={now} providers={providers} />
+  </Screen>
 }
 
 export function QuotaWarning({ text }: { text: string }) {

@@ -9,7 +9,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
 import app.antumi.push.PushNotifications
 import app.antumi.push.PushStore
-import app.antumi.push.TaskReviewNotices
+import app.antumi.push.PairedNotices
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -142,22 +142,22 @@ class ConversationNoticesTest {
         val task = "11111111-1111-4111-8111-111111111111"
         val first = "22222222-2222-4222-8222-222222222222"
         val second = "33333333-3333-4333-8333-333333333333"
-        val reviews = TaskReviewNotices(context)
+        val reviews = PairedNotices(context)
         PushStore.write(context, "pc", mapOf("endpoint" to "https://example.invalid/up"))
         assertTrue(notices.allowed("Conversation notifications"))
-        reviews.show("pc", 7.0, task, first, ConversationNotices.CHANNEL)
+        reviews.showTask("pc", 7.0, task, first, ConversationNotices.CHANNEL)
         val local = manager.activeNotifications.single()
         val tap = postedIntent()
         manager.cancel(local.tag, local.id)
-        reviews.show("pc", 7.0, task, first)
+        reviews.showTask("pc", 7.0, task, first)
         assertEquals(0, manager.activeNotifications.size)
 
-        val recreated = TaskReviewNotices(context)
+        val recreated = PairedNotices(context)
         val token = requireNotNull(recreated.token(tap))
         assertEquals(mapOf("computer" to "pc", "pairedAt" to 7.0, "task" to task, "pushed" to false), recreated.take(token))
         assertNull(recreated.take(token))
-        recreated.show("pc", 7.0, task, second)
-        recreated.show("pc", 7.0, task, second, ConversationNotices.CHANNEL)
+        recreated.showTask("pc", 7.0, task, second)
+        recreated.showTask("pc", 7.0, task, second, ConversationNotices.CHANNEL)
         assertEquals(1, manager.activeNotifications.size)
         val pushedTap = postedIntent()
         PushStore.write(context, "pc", null)
@@ -168,21 +168,40 @@ class ConversationNoticesTest {
     }
 
     @Test
+    fun quotaUsesTheCurrentPairingAndShowsOneCardAcrossBothRoutes() {
+        val cards = PairedNotices(context)
+        val event = "99999999-2222-4222-8222-222222222222"
+        val prefs = context.getSharedPreferences("quota-alerts", Context.MODE_PRIVATE)
+        PushStore.write(context, "pc", mapOf("endpoint" to "https://example.invalid/up"))
+        fun show(epoch: Double, pushed: Boolean) =
+            cards.showQuota("pc", epoch, "codex/default", event, "Codex", "额度偏低", "Quota low", pushed)
+        show(7.0, true)
+        prefs.edit().putBoolean("enabled", true).putLong("pc", 7L).commit()
+        show(6.0, true)
+        assertEquals(0, manager.activeNotifications.size)
+        show(7.0, true)
+        show(7.0, false)
+        assertEquals("quota-alerts", manager.activeNotifications.single().notification.channelId)
+        val token = requireNotNull(cards.token(postedIntent()))
+        assertEquals(mapOf("computer" to "pc", "pairedAt" to 7.0, "quota" to "codex/default", "pushed" to true), cards.take(token))
+    }
+
+    @Test
     fun disablingPushRevokesOnlyPushedReviewTargets() {
         val task = "11111111-1111-4111-8111-111111111111"
-        val reviews = TaskReviewNotices(context)
+        val reviews = PairedNotices(context)
         PushStore.write(context, "pc", mapOf("endpoint" to "https://example.invalid/up"))
-        reviews.show("pc", 7.0, task, "22222222-2222-4222-8222-222222222222")
+        reviews.showTask("pc", 7.0, task, "22222222-2222-4222-8222-222222222222")
         val pushedTap = postedIntent()
         val pushedToken = requireNotNull(reviews.token(pushedTap))
         assertTrue(notices.allowed("Conversation notifications"))
-        reviews.show("pc", 7.0, task, "33333333-3333-4333-8333-333333333333", ConversationNotices.CHANNEL)
+        reviews.showTask("pc", 7.0, task, "33333333-3333-4333-8333-333333333333", ConversationNotices.CHANNEL)
         val local = manager.activeNotifications.single { it.tag != pushedToken }
         val localTap = shadowOf(local.notification.contentIntent).savedIntent
 
         PushStore.clear(context)
         reviews.clearPushed()
-        reviews.show("pc", 7.0, task, "44444444-4444-4444-8444-444444444444")
+        reviews.showTask("pc", 7.0, task, "44444444-4444-4444-8444-444444444444")
         assertEquals(1, manager.activeNotifications.size)
         assertNull(reviews.token(pushedTap))
         assertNull(reviews.take(pushedToken))

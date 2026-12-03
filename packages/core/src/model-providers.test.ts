@@ -1,10 +1,12 @@
+import { createServer } from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MODEL_PROVIDER_PRESETS, ModelProviderInput } from '@antumi/protocol'
 import { CredentialStore } from './credential-store'
+import { QuotaAlerts } from './quota-alerts'
 import { ModelProviderStore } from './model-providers'
 
 const KEY = 'sk-ark-secret-key-1234'
@@ -43,6 +45,70 @@ describe('ModelProviderStore', () => {
     expect(JSON.parse(text).providers[0]).toMatchObject({ anthropic: null, openai: null })
     expect(store.resolve(saved.id)?.apiKey).toBe(KEY)
     expect(JSON.stringify(store.list())).not.toContain(KEY)
+  })
+
+  it('polls once per enabled provider, preserves old-client edits and ignores a reply after disabling', async () => {
+    const responses = (key: number) => Response.json({ code: true, data: { unlimited_quota: false, total_available: key } })
+    let finish!: (value: Response) => void
+    const late = new Promise<Response>((resolve) => { finish = resolve })
+    const fetch = vi.fn().mockResolvedValueOnce(responses(5)).mockResolvedValueOnce(responses(5)).mockReturnValueOnce(late)
+    vi.stubGlobal('fetch', fetch)
+    const alert = vi.fn()
+    store.startQuotaMonitoring(new QuotaAlerts(alert))
+    try {
+      const saved = await store.save(custom())
+      expect(fetch).not.toHaveBeenCalled()
+      const options: Partial<ModelProviderInput> = { id: saved.id, apiKey: null, agents: ['claude', 'opencode'] }
+      await store.save(custom({ ...options, newApiThreshold: 10 }))
+      await vi.waitFor(() => expect(store.get(saved.id)?.newApiQuota).toEqual({ status: 'ok', key: 5, balance: null }))
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(fetch).toHaveBeenCalledWith('http://127.0.0.1:4000/api/usage/token', expect.objectContaining({
+        headers: { authorization: 'Bearer ' + KEY }, redirect: 'error'
+      }))
+      await store.save(custom({ ...options, name: 'Renamed' }))
+      expect(store.get(saved.id)?.newApiThreshold).toBe(10)
+      expect(alert).toHaveBeenCalledTimes(1)
+      await store.save(custom(options))
+      await store.save(custom({ ...options, newApiThreshold: null }))
+      finish(responses(0))
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(store.get(saved.id)?.newApiQuota).toBeUndefined()
+      expect(alert).toHaveBeenCalledTimes(1)
+      expect(fetch).toHaveBeenCalledTimes(3)
+    } finally {
+      store.stopQuotaMonitoring()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('checks a shared New API site again on the five-minute timer', async () => {
+    const paths: string[] = []
+    let balance = 12
+    const site = createServer((req, res) => {
+      paths.push(req.method + ' ' + req.url)
+      res.writeHead(req.headers.authorization === 'Bearer ' + KEY ? 200 : 401, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ code: true, data: { unlimited_quota: true, total_available: 0, user_quota: { total_available: balance } } }))
+    })
+    await new Promise<void>((resolve) => site.listen(0, '127.0.0.1', resolve))
+    const address = site.address()
+    if (!address || typeof address === 'string') throw new Error('Expected a loopback TCP listener')
+    const provider = await store.save(custom({ newApiThreshold: 10, agents: ['claude', 'opencode'],
+      anthropic: { baseUrl: 'http://127.0.0.1:' + address.port + '/v1', auth: 'auth_token', env: {} } }))
+    const alert = vi.fn()
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    store.startQuotaMonitoring(new QuotaAlerts(alert))
+    try {
+      await vi.waitFor(() => expect(store.get(provider.id)?.newApiQuota).toEqual({ status: 'ok', key: null, balance: 12 }))
+      balance = 0
+      vi.advanceTimersByTime(5 * 60_000)
+      await vi.waitFor(() => expect(alert).toHaveBeenCalledWith(expect.objectContaining({ level: 'exhausted', window: 'balance' })))
+      expect(paths).toEqual(['GET /api/usage/token', 'GET /api/usage/token'])
+    } finally {
+      store.stopQuotaMonitoring()
+      vi.useRealTimers()
+      site.closeAllConnections()
+      await new Promise<void>((resolve) => site.close(() => resolve()))
+    }
   })
 
   it('keeps a preset\'s own models as the preset\'s, so they follow it, and an edited list as given', async () => {
