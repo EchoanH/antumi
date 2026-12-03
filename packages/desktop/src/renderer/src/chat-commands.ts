@@ -55,10 +55,57 @@ export function takesArguments(command: Pick<SavedChatCommand, 'prompt'>): boole
   return command.prompt.includes(CHAT_COMMAND_ARGUMENTS)
 }
 
-// What the menu filters by: the name being typed, while the input holds nothing else.
-export function commandQuery(text: string): string | null {
-  const match = /^\/(\S*)$/.exec(text)
-  return match ? (match[1] ?? '') : null
+export type CommandRange = { start: number; end: number; query: string; leading: boolean }
+
+// The /name the caret is in: at the start of the input, or after whitespace or non-path text
+// (so URLs, paths like /tmp/rev, and @/path mentions stay literal). Only up to the caret is
+// replaced so text to the right stays put.
+export function commandRange(
+  text: string,
+  caret: number = text.length,
+  mentions: readonly { start: number; end: number }[] = []
+): CommandRange | null {
+  const end = Math.max(0, Math.min(caret, text.length))
+  const match = /(?:^|[^\w.:/\\~@-])\/([^\s/]*)$/.exec(text.slice(0, end))
+  if (!match) return null
+  const query = match[1] ?? ''
+  const start = end - query.length - 1
+  if (mentions.some((mention) => mention.start < end && mention.end > start)) return null
+  return { start, end, query, leading: start === 0 }
+}
+
+export function commandQuery(
+  text: string,
+  caret: number = text.length,
+  mentions: readonly { start: number; end: number }[] = []
+): string | null {
+  return commandRange(text, caret, mentions)?.query ?? null
+}
+
+// Mid-text slash queries only offer skills; leading queries offer saved and agent commands too.
+export function offeredCommands(entries: readonly CommandEntry[], range: CommandRange): CommandEntry[] {
+  return range.leading ? [...entries] : entries.filter((entry) => entry.source === 'agent' && entry.kind === 'skill')
+}
+
+// Replace only the active /query, adding spaces around it where neighboring text would run into it,
+// and put the caret past the trailing space so a second / can follow immediately.
+export function insertCommand(text: string, range: CommandRange, inserted: string): {
+  from: number
+  to: number
+  insert: string
+  text: string
+  caret: number
+} {
+  const before = text.slice(0, range.start)
+  const after = text.slice(range.end)
+  const lead = before !== '' && !/\s$/.test(before) ? ' ' : ''
+  const trailingSpace = inserted.endsWith(' ')
+  const body = trailingSpace ? inserted.slice(0, -1) : inserted
+  const hasHorizontalSpace = /^[ \t]/.test(after)
+  const gap = trailingSpace ? (hasHorizontalSpace ? '' : ' ') : (after !== '' && !/^\s/.test(after) ? ' ' : '')
+  const insert = lead + body + gap
+  const caret = range.start + lead.length + body.length + (trailingSpace || gap !== '' ? 1 : 0)
+  return { from: range.start, to: range.end, insert, text: before + insert + after, caret }
 }
 
 // Names that start with the query first, then names with it inside, then descriptions with it;

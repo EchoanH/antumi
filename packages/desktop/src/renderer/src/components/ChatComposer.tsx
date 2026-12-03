@@ -458,7 +458,7 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
   const discoverable = commandDiscoverySupported && surface.inspector === 'conversation' && !conversation.taskId && !conversation.discussionId && !conversation.channel
   const discoveredCommands = useAgentCommands(
     discoverable ? { id } : null,
-    stopped && !starting && !handingOff && commandQuery(text) !== null,
+    stopped && !starting && !handingOff && commandQuery(text, mentionMenu.caret, value.mentions) !== null,
     JSON.stringify([conversation.agent, conversation.projectPaths, conversation.workspacePath, conversation.profile, conversation.chatOptions?.account, conversation.modelProvider])
   )
   // What the last run offered stays on offer until a read of the agent as it is now comes back.
@@ -472,7 +472,9 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
   const written = writtenMessage.text
   const leadingReference = hasLeadingChatReference(written, writtenMessage.references)
   const commandMenu = useChatCommandMenu({
-    text: leadingReference ? '' : text,
+    text,
+    caret: mentionMenu.caret,
+    mentions: value.mentions,
     entries: commandEntries,
     agentLabel: agentLabel(conversation.agent),
     input: mentionMenu.inputProps.input,

@@ -95,11 +95,12 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
   menu: ReactNode
   inputProps: InputProps
   onKeyDown: (event: KeyboardEvent<HTMLElement>) => boolean
+  caret: number
 } {
   const listId = useId()
   const { text } = value
   const input = useRef<EditorView>(null)
-  const [caret, setCaret] = useState(0)
+  const [caret, setCaret] = useState(() => text.length)
   // Where the caret goes once a pick's text is in the input.
   const placed = useRef<number | null>(null)
   const [highlight, setHighlight] = useState(0)
@@ -138,7 +139,7 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
   // Less those the user turned off and any a profile already goes by.
   const direct = targets.filter((entry) => entry.profileId === null && !disabledAgents.includes(entry.agent)
     && !callable.some((profile) => profile.name.toLocaleLowerCase() === entry.name.toLocaleLowerCase()))
-  const range = supported ? mentionQuery(text, Math.min(caret, text.length)) : null
+  const range = supported ? mentionQuery(text, Math.min(caret, text.length), value.mentions) : null
   const query = range?.query ?? null
   const rootsKey = roots.join('\0')
   const [fileResult, setFileResult] = useState<{ query: string; roots: string; matches: ProjectFileMatch[] } | null>(null)
@@ -152,7 +153,7 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
     input.current.dispatch({ selection: { anchor: placed.current } })
     setCaret(placed.current)
     placed.current = null
-  }, [text])
+  }, [value])
 
   useEffect(() => {
     if (query === null || !rpc || !rootsKey || !fileMentions) return
@@ -248,15 +249,22 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
 
   const pick = (entry: MentionEntry, tab: boolean) => {
     if (!range || entry.disabled) return
+    const placeCaret = (nextText: string, nextCaret: number, update: () => void) => {
+      if (nextText === text) {
+        input.current?.dispatch({ selection: { anchor: nextCaret } })
+        setCaret(nextCaret)
+      } else {
+        placed.current = nextCaret
+        update()
+      }
+    }
     if (!entry.target) {
       const next = insertMention(text, range, `@${entry.name}`, true)
-      placed.current = next.caret
-      setText(next.text, next.caret)
+      placeCaret(next.text, next.caret, () => setText(next.text, next.caret))
       setClosedAt(next.text)
     } else if (tab && entry.opens !== null) {
       const next = insertMention(text, range, `@${entry.opens}`, false)
-      placed.current = next.caret
-      setText(next.text, next.caret)
+      placeCaret(next.text, next.caret, () => setText(next.text, next.caret))
     } else {
       const next = placeMention(value, range, entry.target)
       placed.current = next.caret
@@ -334,5 +342,5 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
       ...(shown.length ? { 'aria-activedescendant': optionId(active) } : {})
     } : {})
   }
-  return { menu, inputProps, onKeyDown }
+  return { menu, inputProps, onKeyDown, caret }
 }

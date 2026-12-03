@@ -74,4 +74,27 @@ describe('commands on stopped and running chat surfaces', () => {
     expect(html).toContain('/cached-review')
     expect(html).not.toContain('正在加载命令和技能')
   })
+
+  it('offers only skills for a mid-text slash and keeps ordinary commands for a leading slash', () => {
+    const running = { ...conversation, sessionId: 'running', chat: { turn: 'idle' as const } }
+    const mixed: Extract<ChatItem, { kind: 'state' }> = {
+      ...state,
+      commands: [
+        { name: 'compact', description: 'Compact context', argumentHint: null },
+        { name: 'cached-review', description: 'Review the current work', argumentHint: null, kind: 'skill' }
+      ]
+    }
+    const renderMixed = () => renderToStaticMarkup(createElement(ChatSurfaceContext.Provider, { value: { ...conversationSurface(running), inspector: 'conversation' } },
+      createElement(ChatComposer, { conversation: running, state: mixed, onSendNow() {} })))
+
+    saveComposerDraft(conversation.id, { ...EMPTY_DRAFT, text: '/' })
+    const leadingHtml = renderMixed()
+    expect(leadingHtml).toContain('/compact')
+    expect(leadingHtml).toContain('/cached-review')
+
+    saveComposerDraft(conversation.id, { ...EMPTY_DRAFT, text: '先用 /' })
+    const middleHtml = renderMixed()
+    expect(middleHtml).not.toContain('/compact')
+    expect(middleHtml).toContain('/cached-review')
+  })
 })

@@ -2,7 +2,8 @@ import { getLocale, t, tr } from '../i18n'
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type TextareaHTMLAttributes } from 'react'
 import type { EditorView } from '@codemirror/view'
 import { isolateHistory } from '@codemirror/commands'
-import { commandQuery, commandSelection, expandPrompt, matchCommands, typedAntumiCommand, type CommandEntry } from '../chat-commands'
+import { commandRange, commandSelection, expandPrompt, insertCommand, matchCommands, offeredCommands, typedAntumiCommand, type CommandEntry } from '../chat-commands'
+import type { Mention } from '../chat-mentions'
 
 const ANTUMI_LABEL = () => t('ChatCommandMenu.myCommands')
 
@@ -42,12 +43,15 @@ function CommandOption({ entry, id, active, onHover, onPick }: {
   )
 }
 
-// The commands whose names match what follows a leading /, above the input: the user's own first,
-// then the agent's commands, then its skills. Enter runs the one picked (the user's own expands
-// into the input, an agent's command is sent, a skill waits in the input for what it is to do),
-// Tab only completes its name, Esc puts the list away until the text changes.
-export function useChatCommandMenu({ text, entries, agentLabel, input, sendCommand, completeOnly = false, loading = false }: {
+// The commands whose names match what follows a / at the caret, above the input: at the start of
+// the input, the user's own first, then the agent's commands, then its skills; mid-text, only
+// skills. Enter runs the one picked (the user's own expands into the input, a solo leading agent
+// command is sent, a skill or mid-text pick waits in the input), Tab only completes its name,
+// Esc puts the list away until the text changes.
+export function useChatCommandMenu({ text, caret = text.length, mentions = [], entries, agentLabel, input, sendCommand, completeOnly = false, loading = false }: {
   text: string
+  caret?: number
+  mentions?: readonly Pick<Mention, 'start' | 'end'>[]
   entries: readonly CommandEntry[]
   agentLabel: string
   input: RefObject<EditorView | null>
@@ -64,25 +68,32 @@ export function useChatCommandMenu({ text, entries, agentLabel, input, sendComma
   const listId = useId()
   const [highlight, setHighlight] = useState(0)
   const [closedAt, setClosedAt] = useState<string | null>(null)
-  const query = commandQuery(text)
+  const range = commandRange(text, caret, mentions)
+  const query = range?.query ?? null
   const shown = useMemo(() => {
-    const matches = query === null ? [] : matchCommands(entries, query)
+    const matches = range === null ? [] : matchCommands(offeredCommands(entries, range), range.query)
     const agent = matches.flatMap((entry) => entry.source === 'agent' ? [entry] : [])
     return [...matches.filter((entry) => entry.source === 'antumi'), ...agent.filter((entry) => entry.kind !== 'skill'), ...agent.filter((entry) => entry.kind === 'skill')]
-  }, [entries, query, getLocale()])
+  }, [entries, range?.leading, query, getLocale()])
   const open = query !== null && text !== closedAt && (shown.length > 0 || loading)
   const active = Math.min(highlight, shown.length - 1)
-  useEffect(() => setHighlight(0), [query])
+  useEffect(() => setHighlight(0), [query, range?.leading])
+  useEffect(() => {
+    if (query === null) setClosedAt(null)
+  }, [query])
 
   const replace = (next: string) => {
     const view = input.current
-    if (!view) return
+    if (!view || !range) return
+    const placed = insertCommand(view.state.doc.toString(), range, next)
     // Complete the text and place the caret together; mapping an insertion keeps it before the suffix.
-    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: next }, selection: { anchor: next.length }, annotations: isolateHistory.of('full'), userEvent: 'input.complete' })
+    view.dispatch({ changes: { from: placed.from, to: placed.to, insert: placed.insert }, selection: { anchor: placed.caret }, annotations: isolateHistory.of('full'), userEvent: 'input.complete' })
     view.focus()
   }
   const pick = (entry: CommandEntry, complete: boolean) => {
-    const selected = commandSelection(entry, complete || (completeOnly && entry.source === 'agent'))
+    if (!range) return
+    const hasTrailing = text.slice(range.end).trim() !== ''
+    const selected = commandSelection(entry, complete || ((completeOnly || !range.leading || hasTrailing) && entry.source === 'agent'))
     if (selected.send) {
       setClosedAt(selected.text)
       sendCommand(selected.text)
@@ -109,12 +120,14 @@ export function useChatCommandMenu({ text, entries, agentLabel, input, sendComma
   }
 
   const onPaste = (pasted: string) => {
-    const name = commandQuery(pasted)?.toLowerCase()
     const view = input.current
-    if (!name || !view) return
+    if (!pasted || !view) return
     const { from, to } = view.state.selection.main
+    const next = view.state.doc.sliceString(0, from) + pasted + view.state.doc.sliceString(to)
+    const pastedRange = commandRange(next, from + pasted.length)
+    const name = pastedRange?.query.toLowerCase()
     // A pasted path can look like a partial command. Keep it literal until the user types again.
-    if (from === 0 && to === view.state.doc.length && !entries.some((entry) => entry.name.toLowerCase() === name)) setClosedAt(pasted)
+    if (name && !entries.some((entry) => entry.name.toLowerCase() === name)) setClosedAt(next)
   }
 
   // Before a message goes, the user's own command it names expands into the input instead.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SavedChatCommand } from '@antumi/protocol'
-import { agentEntries, commandQuery, commandSelection, expandPrompt, antumiEntries, isAgentCommand, matchCommands, pinnedCommands, typedAntumiCommand } from './chat-commands'
+import { agentEntries, commandQuery, commandRange, commandSelection, expandPrompt, antumiEntries, insertCommand, isAgentCommand, matchCommands, offeredCommands, pinnedCommands, typedAntumiCommand } from './chat-commands'
 
 const saved = (name: string, prompt: string, projectPath: string | null = null): SavedChatCommand => ({
   id: `00000000-0000-4000-8000-${name.padStart(12, '0').slice(-12)}`,
@@ -11,15 +11,86 @@ const saved = (name: string, prompt: string, projectPath: string | null = null):
   createdAt: 1
 })
 
-describe('commandQuery', () => {
-  it('reads the name being typed while the input holds nothing else', () => {
+describe('commandQuery & commandRange', () => {
+  it('reads the /query at the caret at the start or mid-text while ignoring paths, URLs, and mentions', () => {
     expect(commandQuery('/')).toBe('')
     expect(commandQuery('/rev')).toBe('rev')
     expect(commandQuery('/review main')).toBeNull()
-    expect(commandQuery('hi /rev')).toBeNull()
-    expect(commandQuery('请检查 /tmp/rev')).toBeNull()
-    expect(commandQuery('https://example.com/docs')).toBeNull()
-    expect(commandQuery('')).toBeNull()
+    expect(commandRange('/', 1)).toEqual({ start: 0, end: 1, query: '', leading: true })
+    expect(commandRange('/rev 检查方案', 4)).toEqual({ start: 0, end: 4, query: 'rev', leading: true })
+    expect(commandRange('hi /rev', 7)).toEqual({ start: 3, end: 7, query: 'rev', leading: false })
+    expect(commandRange('先用/rev检查方案', 6)).toEqual({ start: 2, end: 6, query: 'rev', leading: false })
+    expect(commandRange('/skill-a /sk', 12)).toEqual({ start: 9, end: 12, query: 'sk', leading: false })
+    expect(commandRange('请检查 /tmp/rev', 12)).toBeNull()
+    expect(commandRange('https://example.com/docs', 24)).toBeNull()
+    expect(commandRange('src/app.ts', 10)).toBeNull()
+    expect(commandRange('./script.sh', 11)).toBeNull()
+    expect(commandRange('@/Users', 7)).toBeNull()
+    expect(commandRange('//', 2)).toBeNull()
+    expect(commandRange('', 0)).toBeNull()
+    expect(commandRange('文档/', 3, [{ start: 0, end: 3 }])).toBeNull()
+    expect(commandRange('a.ts /sk', 8, [{ start: 0, end: 4 }])).toEqual({ start: 5, end: 8, query: 'sk', leading: false })
+  })
+})
+
+describe('offeredCommands & insertCommand', () => {
+  const entries = [
+    ...antumiEntries([saved('fix', 'Fix $ARGUMENTS')], []),
+    ...agentEntries([
+      { name: 'compact', description: 'Compact context', argumentHint: null },
+      { name: 'skill-a', description: 'Skill A', argumentHint: null, kind: 'skill' },
+      { name: 'skill-b', description: 'Skill B', argumentHint: null, kind: 'skill' }
+    ])
+  ]
+
+  it('offers all entries at the start and only skills mid-text', () => {
+    const leading = commandRange('/', 1)!
+    const middle = commandRange('先用 /', 4)!
+    expect(offeredCommands(entries, leading).map((entry) => entry.name)).toEqual(['fix', 'compact', 'skill-a', 'skill-b'])
+    expect(offeredCommands(entries, middle).map((entry) => entry.name)).toEqual(['skill-a', 'skill-b'])
+  })
+
+  it('replaces only the active /query, preserves surrounding text, and supports consecutive skill picks', () => {
+    const firstRange = commandRange('先用/sk检查方案', 5)!
+    const first = insertCommand('先用/sk检查方案', firstRange, '/skill-a ')
+    expect(first).toEqual({
+      from: 2,
+      to: 5,
+      insert: ' /skill-a ',
+      text: '先用 /skill-a 检查方案',
+      caret: 12
+    })
+
+    const nextText = `${first.text.slice(0, first.caret)}/${first.text.slice(first.caret)}`
+    const secondRange = commandRange(nextText, first.caret + 1)!
+    const second = insertCommand(nextText, secondRange, '/skill-b ')
+    expect(second).toEqual({
+      from: 12,
+      to: 13,
+      insert: '/skill-b ',
+      text: '先用 /skill-a /skill-b 检查方案',
+      caret: 21
+    })
+  })
+
+  it('avoids doubling horizontal spaces and keeps newlines intact', () => {
+    const spacedRange = commandRange('先用 /sk 检查方案', 6)!
+    expect(insertCommand('先用 /sk 检查方案', spacedRange, '/skill-a ')).toEqual({
+      from: 3,
+      to: 6,
+      insert: '/skill-a',
+      text: '先用 /skill-a 检查方案',
+      caret: 12
+    })
+
+    const newlineRange = commandRange('先用 /sk\n下一行', 6)!
+    expect(insertCommand('先用 /sk\n下一行', newlineRange, '/skill-a ')).toEqual({
+      from: 3,
+      to: 6,
+      insert: '/skill-a ',
+      text: '先用 /skill-a \n下一行',
+      caret: 12
+    })
   })
 })
 

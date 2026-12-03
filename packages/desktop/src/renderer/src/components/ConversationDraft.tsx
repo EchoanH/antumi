@@ -147,12 +147,6 @@ export function ConversationDraft() {
   const width = usePreferences((s) => s.chatWidth)
   const typeface = useChatTypeface()
   const chatCommands = useCore((s) => s.chatCommands)
-  const discoveredCommands = useAgentCommands(agent ? {
-    agent, projectPaths, ...(profile ? { profileId: profile.id } : {}),
-    ...(providerId ? { modelProvider: providerId } : {}),
-    ...(pickedAccount ? { account: pickedAccount } : {})
-  } : null, commandQuery(text) !== null)
-  const commandEntries = useMemo(() => [...antumiEntries(chatCommands, projectPaths), ...agentEntries(discoveredCommands.commands ?? [])], [chatCommands, projectPaths, discoveredCommands.commands, getLocale()])
 
   const provider = providerOf(agent)
   const key = agent ? providerId ? `${agent}|${providerId}|${provider?.revision ?? 'missing'}` : agent : null
@@ -182,7 +176,13 @@ export function ConversationDraft() {
   const effort = pick.effort && (!catalog || efforts.includes(pick.effort)) ? pick.effort : null
   // The agent will work in the first project picked.
   const mentionMenu = useChatMentionMenu({ value, setText, setValue, roots: projectPaths, cwd: projectPaths[0] ?? null, agent, draft: { profileId: profile?.id, permissionMode: mode ?? undefined, ...startOptions() } })
-  const commandMenu = useChatCommandMenu({ text, entries: commandEntries, agentLabel: agent ? agentLabel(agent) : '', input: mentionMenu.inputProps.input, completeOnly: true, loading: discoveredCommands.loading, sendCommand: () => {} })
+  const discoveredCommands = useAgentCommands(agent ? {
+    agent, projectPaths, ...(profile ? { profileId: profile.id } : {}),
+    ...(providerId ? { modelProvider: providerId } : {}),
+    ...(pickedAccount ? { account: pickedAccount } : {})
+  } : null, commandQuery(text, mentionMenu.caret, value.mentions) !== null)
+  const commandEntries = useMemo(() => [...antumiEntries(chatCommands, projectPaths), ...agentEntries(discoveredCommands.commands ?? [])], [chatCommands, projectPaths, discoveredCommands.commands, getLocale()])
+  const commandMenu = useChatCommandMenu({ text, caret: mentionMenu.caret, mentions: value.mentions, entries: commandEntries, agentLabel: agent ? agentLabel(agent) : '', input: mentionMenu.inputProps.input, completeOnly: true, loading: discoveredCommands.loading, sendCommand: () => {} })
   // An issue's note goes with the conversation's start, so a long paste in it stays text.
   const files = useComposerFiles({
     conversationId: null, cwd: projectPaths[0] ?? null, input: mentionMenu.inputProps.input, setValue, addImages: attached.add,
@@ -383,6 +383,7 @@ export function ConversationDraft() {
                 aria-label={t('ConversationDraft.firstMessage')}
                 placeholder={!agent ? t('ConversationDraft.chooseAnAgentAboveFirst') : issue ? t('ConversationDraft.additionalInstructionsOptionalEnterToInvestigate', { send: sendHint }) : t('ConversationDraft.sendTheFirstMessageToEnterToSend', { value1: profile?.name ?? agentLabel(agent), send: sendHint })}
                 onPasteCapture={(event) => {
+                  commandMenu.onPaste(event.clipboardData.getData('text/plain'))
                   if (imagesSupported && !busy) attached.handlers.onPaste(event)
                   files.onPasteCapture(event)
                 }}

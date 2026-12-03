@@ -12,15 +12,17 @@ export const isHeldPaste = (target: MentionTarget) => target.kind === 'file' && 
 
 // The @word the caret is in: an @ not right after a letter or digit of a word (an address like
 // me@host is no mention, but Chinese runs straight into one: 看看@README), what follows it up to the
-// caret being the query, and the whole word being what a pick replaces.
+// caret being both the query and what a pick replaces so text to the right of the caret stays put.
 export type MentionRange = { start: number; end: number; query: string }
 
-export function mentionQuery(text: string, caret: number): MentionRange | null {
-  const match = /(?:^|[^\w.-])@(\S*)$/.exec(text.slice(0, caret))
+export function mentionQuery(text: string, caret: number, mentions: readonly Pick<Mention, 'start' | 'end'>[] = []): MentionRange | null {
+  const end = Math.max(0, Math.min(caret, text.length))
+  const match = /(?:^|[^\w.-])@(\S*)$/.exec(text.slice(0, end))
   if (!match) return null
   const query = match[1] ?? ''
-  const rest = /^\S*/.exec(text.slice(caret))?.[0] ?? ''
-  return { start: caret - query.length - 1, end: caret + rest.length, query }
+  const start = end - query.length - 1
+  if (mentions.some((mention) => mention.start < end && mention.end > start)) return null
+  return { start, end, query }
 }
 
 // What a mention points at. `relative` is set only inside the agent's working folder, where the

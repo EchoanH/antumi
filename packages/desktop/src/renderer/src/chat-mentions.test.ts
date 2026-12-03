@@ -3,10 +3,17 @@ import { caretOutside, fileTarget, insertMention, markedRuns, matchConversations
 import { conversationReference, type Conversation } from '@antumi/protocol'
 
 describe('mentionQuery', () => {
-  it('reads the @word the caret is in, at the start or after a space', () => {
+  it('reads the @word up to the caret, leaving text to the right untouched', () => {
     expect(mentionQuery('@', 1)).toEqual({ start: 0, end: 1, query: '' })
     expect(mentionQuery('look at @src/co', 15)).toEqual({ start: 8, end: 15, query: 'src/co' })
-    expect(mentionQuery('fix\n@comp please', 6)).toEqual({ start: 4, end: 9, query: 'c' })
+    expect(mentionQuery('fix\n@comp please', 6)).toEqual({ start: 4, end: 6, query: 'c' })
+    expect(mentionQuery('请看@然后继续', 3)).toEqual({ start: 2, end: 3, query: '' })
+    expect(mentionQuery('请看@a然后继续', 4)).toEqual({ start: 2, end: 4, query: 'a' })
+  })
+
+  it('ignores an @ inside an existing mention', () => {
+    expect(mentionQuery('关于 @auth ', 8, [{ start: 0, end: 8 }])).toBeNull()
+    expect(mentionQuery('请看 @font.ts', 4, [{ start: 4, end: 11 }])).toEqual({ start: 3, end: 4, query: '' })
   })
 
   it('reads one straight after Chinese text or punctuation', () => {
@@ -121,6 +128,35 @@ describe('placeMention', () => {
     expect(placeMention(value, { start: 0, end: 3, query: 'or' }, orca)).toEqual({
       value: { text: 'orca then font.ts', mentions: [at(0, 4, orca), at(10, 17)] },
       caret: 5
+    })
+  })
+
+  it('preserves text and existing mentions to the right when inserting mid-sentence and consecutively', () => {
+    const a: MentionTarget = { kind: 'file', path: '/repo/a.ts', relative: 'a.ts' }
+    const b: MentionTarget = { kind: 'file', path: '/repo/b.ts', relative: 'b.ts' }
+
+    const firstRange = mentionQuery('请看@然后继续', 3)!
+    const first = placeMention({ text: '请看@然后继续', mentions: [] }, firstRange, a)
+    expect(first).toEqual({
+      value: { text: '请看 a.ts 然后继续', mentions: [{ start: 3, end: 7, target: a }] },
+      caret: 8
+    })
+
+    const secondInput = `${first.value.text.slice(0, first.caret)}@${first.value.text.slice(first.caret)}`
+    const secondRange = mentionQuery(secondInput, first.caret + 1, first.value.mentions)!
+    const second = placeMention({ text: secondInput, mentions: first.value.mentions }, secondRange, b)
+    expect(second).toEqual({
+      value: {
+        text: '请看 a.ts b.ts 然后继续',
+        mentions: [{ start: 3, end: 7, target: a }, { start: 8, end: 12, target: b }]
+      },
+      caret: 13
+    })
+
+    const beforeExisting = mentionQuery('请看 @font.ts', 4, [at(4, 11)])!
+    expect(placeMention({ text: '请看 @font.ts', mentions: [at(4, 11)] }, beforeExisting, orca)).toEqual({
+      value: { text: '请看 orca font.ts', mentions: [at(3, 7, orca), at(8, 15)] },
+      caret: 8
     })
   })
 })
