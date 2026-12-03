@@ -147,6 +147,7 @@ export function attentionCount(s: Snapshot): number {
   }
   let count = counted.size
   for (const task of Object.values(s.tasks)) {
+    if (task.status === 'done' || task.status === 'abandoned') continue
     const memberCounted = Object.values(s.conversations).some((member) => member.squadRunId && s.squadRuns?.[member.squadRunId]?.taskId === task.id && counted.has(member.id))
     if (task.awaitingInput && !memberCounted && !(task.conversationId && counted.has(task.conversationId))) count += 1
   }
@@ -157,8 +158,11 @@ export function attentionCount(s: Snapshot): number {
 // Whether a chat is the user's to attend to on its own: not a helper, not put away, and not a
 // member of something (a routine, a group chat, a team) that is attended to as a whole, unless
 // it is held up on the user itself.
-function counts(conversation: Conversation, s: Pick<Snapshot, 'tasks'>): boolean {
+function counts(conversation: Conversation, s: Pick<Snapshot, 'tasks' | 'squadRuns'>): boolean {
   if (isHelper(conversation) || archived(conversation)) return false
+  const taskId = conversation.taskId ?? (conversation.squadRunId ? s.squadRuns?.[conversation.squadRunId]?.taskId : undefined)
+  const task = taskId ? s.tasks[taskId] : Object.values(s.tasks).find((task) => task.conversationId === conversation.id)
+  if (task?.status === 'done' || task?.status === 'abandoned') return false
   if (conversation.routineId || (conversation.parentConversationId && !waitingOrAsking(conversation)) || (conversation.squadRunId && !waitingOrAsking(conversation))) return false
   const coordinated = conversation.taskId && s.tasks[conversation.taskId]?.squadId
   return !(coordinated && !waitingOrAsking(conversation))

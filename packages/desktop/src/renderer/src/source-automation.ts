@@ -20,8 +20,8 @@ export type TaskAlertKind = 'reply' | 'attention' | 'unattributed' | 'awaiting-r
 // What a task's waiting agent badge says: a task stopped by reconcile, or holding a reply it cannot
 // tell the author of, waits on the user; one that asked on its issue waits on someone else; any
 // other waits on the user's reply.
-export function taskAlertKind(task: Pick<Task, 'awaitingInput'>, fix?: SourceFixInfo | null): TaskAlertKind | null {
-  if (!task.awaitingInput) return null
+export function taskAlertKind(task: Pick<Task, 'status' | 'awaitingInput'>, fix?: SourceFixInfo | null): TaskAlertKind | null {
+  if (task.status === 'done' || task.status === 'abandoned' || !task.awaitingInput) return null
   if (fix?.state === 'waiting-user' && fix.stop) return 'attention'
   if (fix && replyUnattributed(fix)) return 'unattributed'
   return fix && awaitsReply(fix) ? 'awaiting-reply' : 'reply'

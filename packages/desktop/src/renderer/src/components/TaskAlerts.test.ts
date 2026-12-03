@@ -12,7 +12,7 @@ vi.hoisted(() => {
 
 const fix = (patch: Partial<SourceFixInfo>): SourceFixInfo => ({ taskId: '20000000-0000-4000-8000-000000000001', state: 'waiting-user', urls: [], message: null, ...patch })
 const question = { state: 'asked', askedAt: 1, deadline: 2, mentions: [{ id: 'u-1', name: 'Pat' }], url: 'https://example.test/c/1' }
-const tag = (info?: SourceFixInfo | null) => renderToStaticMarkup(createElement(TaskAlertTag, { task: { awaitingInput: true }, fix: info }))
+const tag = (info?: SourceFixInfo | null) => renderToStaticMarkup(createElement(TaskAlertTag, { task: { status: 'running', awaitingInput: true }, fix: info }))
 
 describe('the badge on a waiting task', () => {
   it('says a task by hand waits on the user’s reply', () => {
@@ -29,7 +29,10 @@ describe('the badge on a waiting task', () => {
     expect(html).not.toContain('等你回复')
   })
   it('shows nothing where nothing waits', () => {
-    expect(renderToStaticMarkup(createElement(TaskAlertTag, { task: { awaitingInput: false }, fix: fix({ question }) }))).toBe('')
+    expect(renderToStaticMarkup(createElement(TaskAlertTag, { task: { status: 'running', awaitingInput: false }, fix: fix({ question }) }))).toBe('')
+  })
+  it.each(['done', 'abandoned'] as const)('hides stale waiting flags on a %s task', (status) => {
+    expect(renderToStaticMarkup(createElement(TaskAlertTag, { task: { status, awaitingInput: true }, fix: fix({ question }) }))).toBe('')
   })
 })
 

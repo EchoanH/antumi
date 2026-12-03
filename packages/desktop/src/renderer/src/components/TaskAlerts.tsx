@@ -5,13 +5,13 @@ import { t } from '../i18n'
 import { taskAlertKind } from '../source-automation'
 
 export function hasTaskAlerts(task: Task): boolean {
-  return task.awaitingInput
+  return taskAlertKind(task) !== null
 }
 
 // The automatic run's task as it stands, for a task waiting on its agent; nothing for any other.
 function useTaskFix(task: Task): SourceFixInfo | null {
   const rpc = useCore((state) => state.rpc)
-  const id = task.awaitingInput ? task.sourceInvestigationConversationId : null
+  const id = hasTaskAlerts(task) ? task.sourceInvestigationConversationId : null
   const [info, setInfo] = useState<SourceFixInfo | null>(null)
   useEffect(() => {
     setInfo(null)
@@ -25,7 +25,7 @@ function useTaskFix(task: Task): SourceFixInfo | null {
   return info
 }
 
-export function TaskAlertTag({ task, fix }: { task: Pick<Task, 'awaitingInput'>; fix?: SourceFixInfo | null }) {
+export function TaskAlertTag({ task, fix }: { task: Pick<Task, 'status' | 'awaitingInput'>; fix?: SourceFixInfo | null }) {
   const kind = taskAlertKind(task, fix)
   if (!kind) return null
   const [label, title] = kind === 'attention' ? [t('TaskAlerts.needsYourAttention'), t('TaskAlerts.automationStoppedAwaitsYou')]

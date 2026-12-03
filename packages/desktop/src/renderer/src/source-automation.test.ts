@@ -96,9 +96,9 @@ describe('after the handover', () => {
 })
 
 describe('the badge of a task waiting on its agent', () => {
-  const waiting = { awaitingInput: true }
+  const waiting = { status: 'running', awaitingInput: true } as const
   it.each<[string, Parameters<typeof taskAlertKind>[0], SourceFixInfo | null | undefined, ReturnType<typeof taskAlertKind>]>([
-    ['a task nothing waits on', { awaitingInput: false }, fix({ state: 'waiting-user', stop: { cause: 'done', at: 1 } }), null],
+    ['a task nothing waits on', { status: 'running', awaitingInput: false }, fix({ state: 'waiting-user', stop: { cause: 'done', at: 1 } }), null],
     ['a task by hand', waiting, undefined, 'reply'],
     ['an automatic task at work', waiting, fix({ state: 'working' }), 'reply'],
     ['an automatic task stopped by reconcile', waiting, fix({ state: 'waiting-user', stop: { cause: 'done', at: 1 } }), 'attention'],

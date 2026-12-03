@@ -1311,6 +1311,16 @@ describe('TaskService', () => {
     expect(runs.forTask(task.id).map(({ kind, outcome }) => [kind, outcome])).toEqual([['run', 'continued'], ['continue', null]])
   })
 
+  it('clears waiting for input when a stopped task is marked done', async () => {
+    const task = readyTask('Stop and close', [initRepo('app')])
+    await service.start(task.id)
+    await settle()
+    await conversations.stop(service.get(task.id).conversationId ?? '')
+    expect(service.get(task.id)).toMatchObject({ status: 'running', awaitingInput: true })
+    expect(service.move(task.id, 'done')).toMatchObject({ status: 'done', awaitingInput: false })
+    expect(store.get(task.id)?.awaitingInput).toBe(false)
+  })
+
   it('keeps a chat task running when its agent goes, hands it in when the user says, and goes on by message', async () => {
     const repo = initRepo('app')
     const task = readyTask('Chat me', [repo])

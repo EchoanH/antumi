@@ -626,7 +626,7 @@ export class TaskService {
     }
     if (this.squads?.busy(task.id)) throw new Rejection('squad-busy')
     if (task.conversationId && this.delegationBusy?.(task.conversationId)) throw new Rejection('agent-call-writing', '请先等待委派工作结束')
-    return this.changed(this.save(task.id, { status }))
+    return this.changed(this.save(task.id, { status, awaitingInput: false }))
   }
 
   // Core accepting a task in review whose work was finished elsewhere (its issue closed by someone
@@ -638,7 +638,7 @@ export class TaskService {
     if (this.isLaunching(task.id)) throw new Rejection('run-in-progress')
     if (this.squads?.busy(task.id)) throw new Rejection('squad-busy')
     if (task.conversationId && this.delegationBusy?.(task.conversationId)) throw new Rejection('agent-call-writing', '请先等待委派工作结束')
-    return this.changed(this.save(task.id, { status: 'done' }, false))
+    return this.changed(this.save(task.id, { status: 'done', awaitingInput: false }, false))
   }
 
   // For "wrong approach, start over", in place: the agent stops, the work so far goes on a branch of

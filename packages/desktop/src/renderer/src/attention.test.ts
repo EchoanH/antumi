@@ -50,6 +50,19 @@ const snapshot = (conversations: Conversation[] = [], tasks: Task[] = [], unseen
 })
 
 describe('attentionCount', () => {
+  it.each(['done', 'abandoned'] as const)('excludes a %s task with stale waiting flags and unread chat', (status) => {
+    const s = snapshot([
+      conversation('linked', { taskId: 'linked-task', chat: { turn: 'awaiting' } }),
+      conversation('legacy', { chat: { turn: 'awaiting' } })
+    ], [
+      task('linked-task', { status, awaitingInput: true, conversationId: 'linked' }),
+      task('legacy-task', { status, awaitingInput: true, conversationId: 'legacy' }),
+      task('no-chat', { status, awaitingInput: true })
+    ], ['linked', 'legacy'])
+    expect(attentionCount(s)).toBe(0)
+    expect(unseenConversations(s)).toEqual([])
+  })
+
   it('counts agents waiting, turns unseen and tasks awaiting, a task chat once', () => {
     const s = snapshot(
       [
