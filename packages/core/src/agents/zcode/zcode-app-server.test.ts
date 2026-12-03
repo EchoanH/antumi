@@ -311,18 +311,43 @@ describe('ZCode over its app-server', () => {
   })
 
   it('lets Antumi read-only tools through and refuses edits of a reference project', () => {
-    const driver = opened({ ...OPTIONS, references: ['/work/ref'] })
+    const driver = opened({ ...OPTIONS, references: ['/work/ref'], knowledgeBase: { path: '/work/vault', write: false } })
     sendText(driver, 'go', 'r1')
     receive(driver, permission('p1', 'mcp__antumi__show_preview', { path: '/work/repo/a.png' }))
     receive(driver, permission('p2', 'Write', { file_path: '/work/ref/a.ts', content: 'x' }))
     receive(driver, permission('p3', 'mcp__antumi__terminal_run', { command: 'ls' }))
+    receive(driver, permission('p4', 'NotebookEdit', { notebook_path: '/work/ref/demo.ipynb' }))
+    receive(driver, permission('p5', 'NotebookEdit', { notebook_path: '/work/vault/note.ipynb' }))
+    // Reading or searching a reference project or read-only vault is not an edit and stays for the user.
+    receive(driver, permission('p6', 'Read', { file_path: '/work/ref/README.md' }))
+    receive(driver, permission('p7', 'Grep', { path: '/work/vault', pattern: 'TODO' }))
+    receive(driver, permission('p8', 'Write', { file_path: '/work/repo/b.ts', path: '   ', content: 'ok' }))
+    receive(driver, permission('p9', 'Write', { file_path: 'src/local.ts', content: 'ok' }))
+    receive(driver, permission('p10', 'Write', { file_path: '../ref/b.ts', content: 'x' }))
     expect(driver.due()).toEqual([
       { id: 'server-p1', result: { decision: 'allow', reason: 'Approved once' } },
-      { id: 'server-p2', result: { decision: 'deny', reason: '参考项目只读，Antumi 已拒绝修改 /work/ref/a.ts' } }
+      { id: 'server-p2', result: { decision: 'deny', reason: '参考项目只读，Antumi 已拒绝修改 /work/ref/a.ts' } },
+      { id: 'server-p4', result: { decision: 'deny', reason: '参考项目只读，Antumi 已拒绝修改 /work/ref/demo.ipynb' } },
+      { id: 'server-p5', result: { decision: 'deny', reason: '参考项目只读，Antumi 已拒绝修改 /work/vault/note.ipynb' } },
+      { id: 'server-p10', result: { decision: 'deny', reason: '参考项目只读，Antumi 已拒绝修改 ../ref/b.ts' } }
     ])
     expect(driver.items.get('a:p2')).toMatchObject({ resolution: 'denied' })
-    // A tool that does something still asks.
+    expect(driver.items.get('a:p4')).toMatchObject({ resolution: 'denied', title: '/work/ref/demo.ipynb' })
+    expect(driver.items.get('a:p5')).toMatchObject({ resolution: 'denied', title: '/work/vault/note.ipynb' })
+    // A tool that does something else, or reads a reference folder, still asks.
     expect(driver.items.get('a:p3')).toMatchObject({ resolution: null })
+    expect(driver.items.get('a:p6')).toMatchObject({ resolution: null })
+    expect(driver.items.get('a:p7')).toMatchObject({ resolution: null })
+    expect(driver.items.get('a:p8')).toMatchObject({ resolution: null })
+    expect(driver.items.get('a:p9')).toMatchObject({ resolution: null })
+    expect(driver.items.get('a:p10')).toMatchObject({ resolution: 'denied' })
+
+    // A writable vault lets edits ask the user as normal.
+    const writable = opened({ ...OPTIONS, knowledgeBase: { path: '/work/vault', write: true } })
+    sendText(writable, 'go', 'r1')
+    receive(writable, permission('w1', 'NotebookEdit', { notebook_path: '/work/vault/note.ipynb' }))
+    expect(writable.due()).toEqual([])
+    expect(writable.items.get('a:w1')).toMatchObject({ resolution: null })
   })
 
   it('answers a question with the chosen labels, and a stop cancels what waits', () => {

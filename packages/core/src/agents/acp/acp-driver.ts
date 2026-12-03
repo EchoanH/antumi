@@ -1332,7 +1332,7 @@ export class AcpDriver implements ChatDriver {
           this.items.put({ id: itemId, kind: 'approval', requestId: id, tool: name, title: tool.title ?? target ?? `${this.name} 文件修改`, detail: target ? `只读模式，Antumi 已拒绝修改 ${target}` : '只读模式，Antumi 已拒绝修改文件', toolItemId: tool.toolCallId ? `tool:${tool.toolCallId}` : null, decisions: ['allow', 'deny'], resolution: 'denied' }, at)
           return
         }
-        const fenced = referencePathIn(this.options.references ?? [], writePaths)
+        const fenced = referencePathIn(this.options.references ?? [], writePaths, this.options.cwd)
         if (fenced) {
           this.owed.set(id, result(frame.id, { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } }))
           this.items.put({ id: itemId, kind: 'approval', requestId: id, tool: name, title: tool.title ?? fenced, detail: `参考项目只读，Antumi 已拒绝修改 ${fenced}`, toolItemId: tool.toolCallId ? `tool:${tool.toolCallId}` : null, decisions: ['allow', 'deny'], resolution: 'denied' }, at)

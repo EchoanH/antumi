@@ -680,8 +680,15 @@ export class ZCodeAppServer implements ChatDriver {
     const allow = request.options.find((option) => option.kind === 'allow_once')
     // Antumi's own tools that ask nothing of the user go through as they would for any agent.
     const readTool = request.toolName.startsWith(`mcp__${RESERVED_MCP_SERVER_NAME}__`) && antumiReadTools(this.options.todos !== false).includes(request.toolName.slice(`mcp__${RESERVED_MCP_SERVER_NAME}__`.length))
-    const fenced = referencePathIn([...(this.options.references ?? []), ...(this.options.knowledgeBase && !this.options.knowledgeBase.write ? [this.options.knowledgeBase.path] : [])], [str(input.file_path), str(input.path)].filter((each): each is string => each !== null))
-    const readOnly = (this.options.planOnly || this.readOnlyChosen) && EDIT_TOOLS.has(request.toolName)
+    const isEdit = EDIT_TOOLS.has(request.toolName)
+    const fenced = isEdit
+      ? referencePathIn(
+          [...(this.options.references ?? []), ...(this.options.knowledgeBase && !this.options.knowledgeBase.write ? [this.options.knowledgeBase.path] : [])],
+          [str(input.file_path), str(input.notebook_path), str(input.path)].filter((each): each is string => Boolean(each?.trim())),
+          this.options.cwd
+        )
+      : null
+    const readOnly = (this.options.planOnly || this.readOnlyChosen) && isEdit
     const title = describeClaudeTool(request.toolName, input) || request.toolName
     if (readTool && allow?.response) { this.owed.set(String(rawId), { id: rawId, result: allow.response }); return }
     if (fenced || readOnly) {

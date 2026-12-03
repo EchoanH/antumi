@@ -320,7 +320,7 @@ export function codexTranscripts(home: () => string = () => codexDefaultHome()):
     },
     read: async (file) => {
       const relative = path.relative(path.join(home(), 'sessions'), file)
-      if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Codex 会话已归档或不在活动会话目录中')
+      if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error('Codex 会话已归档或不在活动会话目录中')
       const texts: string[] = []
       await readLines(file, (text) => {
         texts.push(text)

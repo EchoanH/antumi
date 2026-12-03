@@ -97,9 +97,16 @@ describe('codexTranscripts', () => {
     mkdirSync(dir)
     const file = path.join(dir, `rollout-2026-10-01T10-00-00-${THREAD}.jsonl`)
     writeFileSync(file, `${LINES.join('\n')}\n`)
+    const dottedDir = path.join(home, 'sessions', '..2026')
+    mkdirSync(dottedDir, { recursive: true })
+    const dottedFile = path.join(dottedDir, `rollout-2026-10-01T10-00-00-${THREAD}.jsonl`)
+    writeFileSync(dottedFile, `${LINES.join('\n')}\n`)
     const source = codexTranscripts(() => home)
-    expect(await source.scan()).toEqual([])
+    expect((await source.scan()).map((each) => each.file)).toEqual([dottedFile])
     await expect(source.read(file)).rejects.toThrow('归档')
+    await expect(source.read(home)).rejects.toThrow('归档')
+    await expect(source.read(path.join(home, 'sessions'))).rejects.toThrow('归档')
+    expect((await source.read(dottedFile)).messages).not.toHaveLength(0)
   })
 
   it('refreshes database archive flags even when a rollout is cached and still in sessions', async () => {
