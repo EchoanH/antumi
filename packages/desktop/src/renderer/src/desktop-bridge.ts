@@ -1,4 +1,5 @@
 import { DesktopPetAction, DesktopPetGeometry, PetDragEvent, PetEdge, PetOverlayRequest, PetSavedPosition, PetWindowConfig } from '../../shared/desktop-pet'
+import { LoginItemState } from '../../shared/login-item'
 import { CloseBehavior, CloseBehaviorState, CloseConfirmResponse, DEFAULT_CLOSE_BEHAVIOR } from '../../shared/close-behavior'
 import { t } from './i18n'
 import { MAX_WALLPAPER_BYTES, WallpaperAsset, WallpaperResult } from '../../shared/wallpaper'
@@ -35,6 +36,8 @@ declare global {
       getCloseBehavior?(): Promise<unknown>
       setCloseBehavior?(behavior: unknown): Promise<unknown>
       respondCloseConfirm?(response: unknown): Promise<unknown>
+      getLoginItem?(): Promise<unknown>
+      setLoginItem?(enabled: boolean): Promise<unknown>
       onCloseBehaviorChanged?(listener: (behavior: unknown) => void): () => void
       onCloseConfirmRequest?(listener: () => void): () => void
       platform: string
@@ -529,6 +532,27 @@ export async function setCloseBehavior(behavior: CloseBehavior): Promise<CloseBe
   const found = await window.antumi?.setCloseBehavior?.(input).catch(() => null)
   const parsed = CloseBehaviorState.safeParse(found)
   return parsed.success ? parsed.data : UNSUPPORTED_CLOSE_BEHAVIOR
+}
+
+const UNSUPPORTED_LOGIN_ITEM: LoginItemState = { supported: false, enabled: false }
+
+// Whether this build has a login item to offer: the desktop app on macOS or Windows. Main still
+// reports `supported: false` when running from source.
+export function canManageLoginItem(): boolean {
+  const platform = window.antumi?.platform
+  return (platform === 'darwin' || platform === 'win32') && window.antumi?.getLoginItem !== undefined && window.antumi.setLoginItem !== undefined
+}
+
+export async function getLoginItem(): Promise<LoginItemState> {
+  const found = await window.antumi?.getLoginItem?.().catch(() => null)
+  const parsed = LoginItemState.safeParse(found)
+  return parsed.success ? parsed.data : UNSUPPORTED_LOGIN_ITEM
+}
+
+export async function setLoginItem(enabled: boolean): Promise<LoginItemState> {
+  const found = await window.antumi?.setLoginItem?.(enabled).catch(() => null)
+  const parsed = LoginItemState.safeParse(found)
+  return parsed.success ? parsed.data : UNSUPPORTED_LOGIN_ITEM
 }
 
 export async function respondCloseConfirm(response: CloseConfirmResponse): Promise<void> {

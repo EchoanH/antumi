@@ -25,7 +25,7 @@ import { WorktreeCleanSettings } from './WorktreeCleanSettings'
 import { WorktreeRootSettings } from './WorktreeRootSettings'
 import { PullRequestSettings } from './PullRequestSettings'
 import { agentLabel, agoText } from '../labels'
-import { appVersion, canNotify, canShowIsland, canShowRequestPopup } from '../desktop-bridge'
+import { appVersion, canManageLoginItem, canNotify, canShowIsland, canShowRequestPopup, getLoginItem, setLoginItem } from '../desktop-bridge'
 import { updateCloseBehavior, useCloseBehavior, useCloseBehaviorSupported } from '../close-behavior'
 import type { CloseBehavior } from '../../../shared/close-behavior'
 import { formatBytes } from '../wire-entries'
@@ -56,7 +56,7 @@ import {
   PulseIcon,
   ProxyIcon,
   DanmakuIcon,
-  TerminalIcon, PhoneIcon, ArchiveIcon, LaptopIcon, MonitorIcon } from './icons'
+  TerminalIcon, PhoneIcon, ArchiveIcon, LaptopIcon, MonitorIcon, PlayIcon } from './icons'
 import { ChatCommandSettings } from './ChatCommandSettings'
 import { KnowledgeBaseSettings } from './KnowledgeBaseSettings'
 import { SkillsSettingsSection } from './SkillsSettingsSection'
@@ -128,6 +128,31 @@ function WindowTraySettings() {
       description={t('WindowTray.closeActionDescription')}
       control={(labelId) => (
         <Segmented labelId={labelId} value={behavior} options={options} onChange={(next) => void updateCloseBehavior(next)} />
+      )}
+    />
+  )
+}
+
+function StartupSettings() {
+  const [state, setState] = useState<{ supported: boolean; enabled: boolean } | null>(null)
+  // Read again on focus: the user may have just changed it in System Settings or Task Manager.
+  useEffect(() => {
+    let live = true
+    const read = () => void getLoginItem().then((found) => { if (live) setState(found) })
+    read()
+    window.addEventListener('focus', read)
+    return () => { live = false; window.removeEventListener('focus', read) }
+  }, [])
+  const toggle = async (enabled: boolean) => {
+    setState((current) => current && { ...current, enabled })
+    setState(await setLoginItem(enabled))
+  }
+  return (
+    <SettingsRow
+      label={t('Startup.openAtLoginLabel')}
+      description={t('Startup.openAtLoginDescription')}
+      control={(labelId) => (
+        <Toggle labelId={labelId} checked={state?.enabled ?? false} disabled={!state?.supported} onChange={(next) => void toggle(next)} />
       )}
     />
   )
@@ -762,6 +787,17 @@ const SECTIONS: readonly Section[] = localized(() => ([
   }
 ]))
 
+// macOS and Windows only: Electron has no login item on Linux.
+const STARTUP_SECTION: Section = localized(() => ({
+  id: 'startup',
+  group: t('SettingsPage.interface'),
+  title: t('Startup.title'),
+  description: t('Startup.description'),
+  keywords: ['startup', 'launch', 'login', 'boot', 'autostart', 'auto start', '启动', '开机', '登录', '自动启动', t('Startup.openAtLoginLabel')],
+  Icon: PlayIcon,
+  Body: StartupSettings
+}))
+
 // Windows and Linux only: macOS keeps the app in the dock and plain browsers have no tray.
 const WINDOW_TRAY_SECTION: Section = localized(() => ({
   id: 'window-tray',
@@ -1031,7 +1067,7 @@ export function SettingsPage() {
     const support = SECTIONS.filter((section) => section.id === 'support')
     const own = SECTIONS.filter((section) => section.id !== 'about' && section.id !== 'support' && (section.id !== 'notifications' || canNotify() || canShowRequestPopup()))
       .flatMap((section) => {
-        if (section.id === 'keyboard-shortcuts') return closeBehavior ? [section, WINDOW_TRAY_SECTION] : [section]
+        if (section.id === 'keyboard-shortcuts') return [section, ...(canManageLoginItem() ? [STARTUP_SECTION] : []), ...(closeBehavior ? [WINDOW_TRAY_SECTION] : [])]
         if (section.id === 'agents') return [
           section, ...(accounts ? [ACCOUNTS_SECTION] : []), ...(modelProviders ? [MODEL_PROVIDERS_SECTION] : []), ...(agentProxy ? [AGENT_PROXY_SECTION] : []), ...(run || permissions ? [RUN_PERMISSIONS_SECTION] : []),
           ...(backendLocation ? [BACKEND_LOCATION_SECTION] : []), CONVERSATION_SECTION, ...(chatCommands ? [CHAT_COMMANDS_SECTION] : []), ...(sessionImport ? [SESSION_IMPORT_SECTION] : [])

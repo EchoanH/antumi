@@ -12,6 +12,7 @@ import { AgentPreviewRef, connectRpc, coreUrl, PLUGIN_PAGE_SCHEME, PluginPageFil
 import { AGENT_PREVIEW_SCHEME } from '../shared/agent-preview'
 import { CloseBehavior, CloseConfirmResponse, DEFAULT_CLOSE_BEHAVIOR, supportsSystemTray } from '../shared/close-behavior'
 import { readCloseBehavior, writeCloseBehavior } from './close-behavior-store'
+import { launchesAtLogin, supportsLoginItem, type LoginItemState } from '../shared/login-item'
 import { trayIconPath, trayMenuTemplate, WindowCloseController } from './system-tray'
 import { applicationMenu } from './application-menu'
 import type { BackendFileRead } from './linux-backend/backend-elsewhere'
@@ -156,6 +157,18 @@ ipcMain.handle('antumi:close-behavior-set', async (event, behavior: unknown) => 
   closeController.cancelPrompt()
   sendCloseBehavior(closeBehavior)
   return { supported: isTrayActive(), behavior: closeBehavior }
+})
+// The OS keeps the setting, so it is read back each time: turning Antumi off in Task Manager or
+// System Settings shows. Unpackaged, the executable is Electron itself and is never registered.
+function loginItemState(): LoginItemState {
+  if (!supportsLoginItem(process.platform) || !app.isPackaged) return { supported: false, enabled: false }
+  return { supported: true, enabled: launchesAtLogin(process.platform, app.getLoginItemSettings()) }
+}
+ipcMain.handle('antumi:login-item-get', () => loginItemState())
+ipcMain.handle('antumi:login-item-set', (event, enabled: unknown) => {
+  if (!fromMain(event.sender) || typeof enabled !== 'boolean') return
+  if (loginItemState().supported) app.setLoginItemSettings({ openAtLogin: enabled })
+  return loginItemState()
 })
 ipcMain.handle('antumi:close-confirm-response', async (event, response: unknown) => {
   if (!fromMain(event.sender)) return

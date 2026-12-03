@@ -72,6 +72,8 @@ contextBridge.exposeInMainWorld('antumi', {
   pickFolder: (defaultPath?: string, title?: string): Promise<unknown> => ipcRenderer.invoke('antumi:pick-folder', defaultPath, title),
   getCloseBehavior: (): Promise<unknown> => ipcRenderer.invoke('antumi:close-behavior-get'),
   setCloseBehavior: (behavior: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:close-behavior-set', behavior),
+  getLoginItem: (): Promise<unknown> => ipcRenderer.invoke('antumi:login-item-get'),
+  setLoginItem: (enabled: boolean): Promise<unknown> => ipcRenderer.invoke('antumi:login-item-set', enabled),
   respondCloseConfirm: (response: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:close-confirm-response', response),
   onCloseBehaviorChanged: (listener: (behavior: unknown) => void): (() => void) => {
     const handler = (_event: IpcRendererEvent, behavior: unknown) => listener(behavior)
