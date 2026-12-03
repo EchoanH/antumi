@@ -11229,6 +11229,8 @@ button.squad-member-main { cursor: pointer; }
 .squad-run-heading > .muted { flex: 1 1 8em; min-width: 0; font-size: 12px; }
 .squad-run-heading > .button, .squad-run-heading > .chat-picker { align-self: center; }
 .squad-run-heading > .chat-picker { margin-left: auto; }
+.squad-permission-notice { margin: 0; padding: 8px 12px; border-radius: var(--radius); background: var(--fill); font-size: 12px; line-height: 1.5; color: var(--warning-text); }
+.squad-permission-notice > .link-button { margin-inline-start: 6px; }
 .squad-members { list-style: none; margin: 0 -8px; padding: 0; display: flex; flex-direction: column; }
 .squad-member { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; width: 100%; padding: 8px; border: 0; border-radius: var(--radius); background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .squad-member:hover:not(:disabled) { background: var(--fill); }

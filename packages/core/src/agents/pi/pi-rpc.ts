@@ -297,6 +297,10 @@ export class PiRpc implements ChatDriver {
     return [...this.requests.values()].some((request) => request.type === 'set_model' || request.type === 'set_thinking_level' || (!this.options.lockdown && modeCommand(request) !== null))
   }
 
+  optionChanging(): boolean {
+    return this.changing()
+  }
+
   optionResult(frame: unknown): { pending: boolean; error: string | null } {
     const id = Command.safeParse(frame).data?.id
     return id === undefined ? { pending: false, error: null } : { pending: this.requests.has(id), error: this.optionErrors.get(id) ?? null }

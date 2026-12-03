@@ -460,6 +460,7 @@ export class ClaudeStream implements ChatDriver {
   private effort: string | null = null
   // Option switches sent and not yet answered, by request id.
   private readonly optionRequests = new Map<string, { subtype: string; value: string }>()
+  private readonly optionErrors = new Map<string, string>()
   private optionsSent = 0
   private suggestionPauses = 0
   private suggested: string | null = null
@@ -648,6 +649,7 @@ export class ClaudeStream implements ChatDriver {
 
   setOption(option: ChatOption, value: string): unknown[] {
     if (!this.ready()) throw new Rejection('chat-starting', 'the agent is still starting')
+    if (this.optionRequests.size > 0) throw new Rejection('chat-option-changing', '请等待 Claude Code 确认上一项配置变更')
     const state = this.state.current
     const request = (body: Record<string, unknown>) => [{ type: 'control_request', request_id: `${OPTION_PREFIX}${this.optionsSent + 1}`, request: body }]
     if (option === 'permissionMode') {
@@ -664,6 +666,16 @@ export class ClaudeStream implements ChatDriver {
     const model = state.models.find((each) => each.id === state.model)
     if (!model?.efforts.includes(value)) throw new Rejection('chat-option-invalid', `the model takes no effort ${value}`)
     return request({ subtype: 'apply_flag_settings', settings: { effortLevel: value } })
+  }
+
+  optionChanging(): boolean {
+    return this.optionRequests.size > 0
+  }
+
+  optionResult(frame: unknown): { pending: boolean; error: string | null } {
+    const id = ControlRequest.safeParse(frame).data?.request_id
+    if (!id?.startsWith(OPTION_PREFIX)) return { pending: false, error: null }
+    return { pending: this.optionRequests.has(id), error: this.optionErrors.get(id) ?? null }
   }
 
   logged(frame: unknown): unknown | null {
@@ -1343,7 +1355,9 @@ export class ClaudeStream implements ChatDriver {
     if (switched) {
       this.optionRequests.delete(requestId)
       if (subtype !== 'success') {
-        this.items.notice('warning', `没能切换：${error ?? '未知原因'}`, at)
+        const message = error ?? '未知原因'
+        this.optionErrors.set(requestId, message)
+        this.items.notice('warning', `没能切换：${message}`, at)
       } else if (switched.subtype === 'set_model') {
         this.reportedModel = switched.value
       } else if (switched.subtype === 'apply_flag_settings') {

@@ -1,5 +1,5 @@
 import { t } from './i18n'
-import { squadWorkActive, squadWorkOpen, type Conversation, type ConversationDoing, type SquadMember, type SquadRun, type SquadWork } from '@antumi/protocol'
+import { ChatPermissionMode, squadWorkActive, squadWorkOpen, type Conversation, type ConversationDoing, type SquadMember, type SquadRun, type SquadWork, type SquadWorkPermissionSync } from '@antumi/protocol'
 import { toolLabel } from './chat-tools'
 
 // How a squad's run reads at a glance: who works now and at what, and its work in the order the
@@ -62,6 +62,37 @@ export function memberProgress(run: SquadRun, conversations: Readonly<Record<str
     const [next] = queued
     if (live && next) return { member, leader, state: 'queued', detail: queued.length > 1 ? t('squadProgress.assignmentsQueued', { value1: queued.length }) : workHeadline(next.instruction), conversationId, since: null }
     return { member, leader, state: 'idle', detail: null, conversationId, since: null }
+  })
+}
+
+export type ActivePermissionLag = {
+  workId: string
+  memberName: string
+  effectiveMode: ChatPermissionMode | null
+  sync: SquadWorkPermissionSync | null
+  awaiting: boolean
+  conversationId: string | null
+}
+
+// Active develop works whose live CLI stayed on an earlier mode after the squad run switched.
+export function activePermissionLags(run: SquadRun, conversations: Readonly<Record<string, Conversation>>): ActivePermissionLag[] {
+  if (run.state !== 'running' && run.state !== 'paused') return []
+  return run.works.flatMap((work) => {
+    if (work.capability !== 'develop' || !squadWorkActive(work)) return []
+    const conversation = work.conversationId ? conversations[work.conversationId] : undefined
+    const parsed = ChatPermissionMode.safeParse(work.permissionMode ?? conversation?.chatOptions?.permissionMode ?? null)
+    const effectiveMode = parsed.success ? parsed.data : null
+    if (effectiveMode === run.permissionMode) return []
+    if (!work.permissionSync && !effectiveMode) return []
+    const member = run.squad.members.find((each) => each.id === work.memberId)
+    return [{
+      workId: work.id,
+      memberName: member?.name ?? '',
+      effectiveMode,
+      sync: work.permissionSync ?? null,
+      awaiting: work.state === 'awaiting' || conversation?.chat?.turn === 'awaiting',
+      conversationId: work.conversationId
+    }]
   })
 }
 

@@ -9558,6 +9558,38 @@ export const MESSAGES = {
     "zh": "还没有团队运行记录。",
     "en": "No team run history yet."
   },
+  "SquadWorkPanel.previousPermissions": {
+    "zh": "原权限",
+    "en": "its earlier mode"
+  },
+  "SquadWorkPanel.permissionLagRestartRequired": {
+    "zh": "成员「{member}」当前工作仍按「{actual}」运行（需重启 CLI 才能切换到「{target}」）；后续新派发的工作将按「{target}」启动。",
+    "en": "{member}'s current work is still running in {actual} (CLI restart required to switch to {target}); newly dispatched work will start in {target}."
+  },
+  "SquadWorkPanel.permissionLagAfterTurn": {
+    "zh": "成员「{member}」当前工作仍按「{actual}」运行（当前回合无法热切换）；后续新派发的工作将按「{target}」启动。",
+    "en": "{member}'s current work is still running in {actual} (cannot switch mid-turn); newly dispatched work will start in {target}."
+  },
+  "SquadWorkPanel.permissionLagUnsupported": {
+    "zh": "成员「{member}」当前会话不支持「{target}」，本次工作仍按「{actual}」运行。",
+    "en": "{member}'s active session does not support {target}; this work remains in {actual}."
+  },
+  "SquadWorkPanel.permissionLagFailed": {
+    "zh": "成员「{member}」未能切换到「{target}」，当前工作仍按「{actual}」运行。",
+    "en": "{member} could not switch to {target}; this work remains in {actual}."
+  },
+  "SquadWorkPanel.permissionLagGeneric": {
+    "zh": "成员「{member}」当前工作仍按「{actual}」运行，与团队当前目标「{target}」不一致。",
+    "en": "{member}'s current work is still running in {actual} instead of the team's current {target} mode."
+  },
+  "SquadWorkPanel.permissionModeBlocked": {
+    "zh": "团队开发成员不支持当前「{target}」模式，新的开发工作已暂停，请调整主会话权限或在团队面板重新选择权限模式。",
+    "en": "This team's developers do not support {target}; new development work is paused until you adjust the calling conversation or pick a supported mode here."
+  },
+  "SquadWorkPanel.handleWaitingApproval": {
+    "zh": "处理待审批",
+    "en": "Review pending approval"
+  },
   "Squads.readOnlyLeaderBreaksDownWorkAssignsMembers": {
     "zh": "队长只读：拆分工作、分派给成员、汇总验证结果，自己不改代码。",
     "en": "Read-only team lead: breaks down work, assigns members, and summarizes verification; does not edit code."

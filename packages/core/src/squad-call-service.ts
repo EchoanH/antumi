@@ -23,6 +23,7 @@ type Options = {
 export class SquadCallService {
   private chain: Promise<unknown> = Promise.resolve()
   private readonly starting = new Set<string>()
+  private readonly syncing = new Set<string>()
   private scheduled = false
   private closed = false
   constructor(private readonly store: SquadCallStore, private readonly tasks: TaskService, private readonly squads: SquadService,
@@ -41,6 +42,19 @@ export class SquadCallService {
   memberAllowed(member: Member): void {
     if (this.options.disabled().includes(member.agent)) throw new Rejection('agent-disabled', '成员使用的外部智能体已停用')
     if (this.options.quota(member).state === 'exhausted') throw new Rejection('agent-quota-exhausted', `${member.name} 的额度已用完，请改派其他成员或等待额度恢复`)
+  }
+  developBlocked(run: SquadRun, launchedWithBypass?: boolean): string | null {
+    const call = this.store.forTask(run.taskId)
+    if (!call) return null
+    let parent: Conversation
+    try { parent = this.chats.get(call.parentId) } catch { return null }
+    if (parent.archivedAt != null) return null
+    if (callerReadOnly(parent)) return '主会话当前只能规划或读取，暂不允许启动新的开发工作'
+    const resolved = this.parentPermission(parent, run.squad)
+    const parentChanged = resolved.permissionMode !== call.permissionMode || resolved.allowBypass !== call.allowBypass
+    if (parentChanged && !resolved.valid) return '团队开发成员不支持当前权限模式，请调整主会话权限或在团队面板重新选择权限模式'
+    if (launchedWithBypass && !resolved.allowBypass) return '主会话已收回全部放行授权'
+    return null
   }
   private eligible(parent: Conversation): boolean {
     return canDelegate(parent, Boolean(parent.taskId && this.tasks.get(parent.taskId).squadId))
@@ -213,18 +227,27 @@ export class SquadCallService {
       }).finally(() => { this.starting.delete(call.id); this.tick() })
     }
   }
+  private parentPermission(parent: Conversation, squad: Squad): { permissionMode: ChatPermissionMode; allowBypass: boolean; valid: boolean; readOnly: boolean } {
+    const readOnly = callerReadOnly(parent)
+    const parentAllowsBypass = !readOnly && this.chats.allowsBypass(parent.id)
+    const modes = squadModes(squad, parentAllowsBypass)
+    const permissionMode = ChatPermissionMode.parse(delegatedMode(readOnly ? 'ask' : parent.chatOptions?.permissionMode, parentAllowsBypass, modes))
+    const valid = !readOnly && modes.includes(permissionMode)
+    return { permissionMode, allowBypass: valid && permissionMode === 'bypass' && parentAllowsBypass, valid, readOnly }
+  }
   private async start(call: SquadCall): Promise<void> {
     let permissionMode = call.permissionMode
     let allowBypass = call.allowBypass
     const parent = this.chats.listAll().find((entry) => entry.id === call.parentId)
     if (parent && parent.archivedAt == null) {
       if (callerReadOnly(parent)) throw new Rejection('squad-call-forbidden', '主会话现在只允许读取，不能启动开发团队')
-      allowBypass = this.chats.allowsBypass(parent.id)
-      const modes = squadModes(call.squad, allowBypass)
-      permissionMode = ChatPermissionMode.parse(delegatedMode(parent.chatOptions?.permissionMode, allowBypass, modes))
-      if (!modes.includes(permissionMode)) throw new Rejection('chat-option-invalid')
+      const resolved = this.parentPermission(parent, call.squad)
+      if (!resolved.valid) throw new Rejection('chat-option-invalid')
+      permissionMode = resolved.permissionMode
+      allowBypass = resolved.allowBypass
+    } else {
+      allowBypass = permissionMode === 'bypass' && allowBypass
     }
-    allowBypass = permissionMode === 'bypass' && allowBypass
     this.patch(call.id, { permissionMode, allowBypass })
     await this.squads.start(call.taskId, allowBypass, { permissionMode }, call.squad.id)
   }
@@ -234,13 +257,39 @@ export class SquadCallService {
     let parent: Conversation
     try { parent = this.chats.get(call.parentId) } catch { return }
     if (parent.archivedAt != null) return
-    const allowBypass = run.allowBypass && this.chats.allowsBypass(parent.id)
-    const modes = squadModes(run.squad, allowBypass)
-    const mode = ChatPermissionMode.parse(delegatedMode(parent.chatOptions?.permissionMode, allowBypass, modes))
-    if (mode === call.permissionMode || !modes.includes(mode)) return
-    this.patch(call.id, { permissionMode: mode })
+    const resolved = this.parentPermission(parent, run.squad)
+    const mode = resolved.permissionMode
+    const allowBypass = resolved.allowBypass
+    const parentChanged = mode !== call.permissionMode || allowBypass !== call.allowBypass
+    const bypassOutOfSync = run.allowBypass !== allowBypass
+    const grantIncomplete = allowBypass && !run.allowBypass
+    const needsDowngrade = !allowBypass && run.permissionMode === 'bypass'
+    if (!parentChanged && !bypassOutOfSync && !needsDowngrade) {
+      if (!resolved.readOnly && run.state === 'running' && run.works.some((work) => work.state === 'queued' && work.capability === 'develop') && !this.developBlocked(run)) {
+        this.squads.tick()
+      }
+      return
+    }
+    if (this.syncing.has(call.id)) return
+    this.syncing.add(call.id)
+    // Keep a manual run mode override when only allowBypass is being aligned; otherwise follow the parent's target.
+    const nextMode = parentChanged || grantIncomplete || needsDowngrade ? mode : run.permissionMode
+    const commitCall = () => {
+      if (this.closed) return
+      const current = this.store.get(call.id)
+      if (current.permissionMode !== mode || current.allowBypass !== allowBypass) {
+        this.patch(call.id, { permissionMode: mode, allowBypass })
+      }
+    }
     // Not awaited: the run's chain may be busy starting a member, and calls must not wait on it.
-    void this.squads.setPermissionMode(run.id, mode).catch((error: unknown) => console.error('[antumi-core] following the calling conversation\'s mode failed', error))
+    void this.squads.syncParentPermission(run.id, nextMode, allowBypass, commitCall)
+      .then(
+        () => { this.syncing.delete(call.id); this.tick() },
+        (error: unknown) => {
+          this.syncing.delete(call.id)
+          console.error('[antumi-core] following the calling conversation\'s mode failed', error)
+        }
+      )
   }
   private patch(id: string, fields: Partial<SquadCall>): SquadCall {
     const call = this.store.patch(id, fields); this.options.changed(call); return call

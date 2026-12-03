@@ -880,7 +880,7 @@ squadCalls = new SquadCallService(new SquadCallStore(paths.database), service, s
 })
 const teamCalls = squadCalls
 service.setWorkspaceStarts((id) => teamCalls.starts(id))
-squads.registerRunPolicy({ snapshot: (id) => teamCalls.snapshot(id), brief: (id) => teamCalls.brief(id), beforeStart: (id) => teamCalls.beforeStart(id), beforeFinish: (run) => teamCalls.beforeFinish(run), memberAllowed: (member) => teamCalls.memberAllowed(member) })
+squads.registerRunPolicy({ snapshot: (id) => teamCalls.snapshot(id), brief: (id) => teamCalls.brief(id), beforeStart: (id) => teamCalls.beforeStart(id), beforeFinish: (run) => teamCalls.beforeFinish(run), memberAllowed: (member) => teamCalls.memberAllowed(member), developBlocked: (run, launchedWithBypass) => teamCalls.developBlocked(run, launchedWithBypass) })
 const delivery = new DelegationDeliveryService(paths.database, conversations, (id) => conversations.refreshDelegation(id))
 delivery.hold(sourceRunHalted)
 delivery.register(profiles.deliverySource())

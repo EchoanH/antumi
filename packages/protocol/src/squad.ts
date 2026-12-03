@@ -67,6 +67,9 @@ export function squadReadOnlyIssues(squad: Pick<Squad, 'members' | 'leaderId'>):
   return issues
 }
 
+export const SquadWorkPermissionSync = z.enum(['afterTurn', 'restartRequired', 'unsupported', 'failed'])
+export type SquadWorkPermissionSync = z.infer<typeof SquadWorkPermissionSync>
+
 export const SquadWork = z.object({
   id: z.string().uuid(),
   memberId: z.string().uuid(),
@@ -78,6 +81,10 @@ export const SquadWork = z.object({
   error: z.string().nullable(),
   delivered: z.boolean(),
   retryOf: z.string().uuid().nullable().optional(),
+  // Effective permission mode of this develop work's process; differs from SquadRun.permissionMode
+  // when a live CLI could not adopt a mid-run switch.
+  permissionMode: ChatPermissionMode.nullable().optional(),
+  permissionSync: SquadWorkPermissionSync.nullable().optional(),
   createdAt: z.number(),
   updatedAt: z.number()
 })

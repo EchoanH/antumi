@@ -26,6 +26,7 @@ export const codex: AgentAdapter = {
   },
   providerModels: codexProviderModels,
   permissionModes: Object.keys(CODEX_MODES),
+  permissionModeNextTurn: true,
   // A thread is Codex's own, wherever the conversation's folder moved.
   session: { preassignedId: false, folderBound: false, nativeFork: 'any' },
   // Codex asks only before a tool it reads as acting on the outside world, which Antumi's own are

@@ -278,6 +278,10 @@ export class ZCodeAppServer implements ChatDriver {
     return this.command('switchModelConfig', { provider: config.provider, model: config.model, thought: value }, { baseRevision: this.session.revision ?? 0 }, id)
   }
 
+  optionChanging(): boolean {
+    return this.changing()
+  }
+
   optionResult(frame: unknown): { pending: boolean; error: string | null } {
     const id = Frame.safeParse(frame).data?.id
     if (id === undefined) return { pending: false, error: null }

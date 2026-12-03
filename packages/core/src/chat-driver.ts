@@ -183,6 +183,8 @@ export interface ChatDriver {
   setOption(option: ChatOption, value: string): unknown[]
   // Providers whose configuration responses acknowledge a switch, rather than just the write.
   optionResult?(frame: unknown): { pending: boolean; error: string | null }
+  // Whether an option switch request is still awaiting the CLI's confirmation.
+  optionChanging?(): boolean
   // The queued message, once the agent is ready and idle to take it.
   queuedToSend(): Omit<ChatQueued, 'held'> | null
   // What of an incoming frame to keep in the log, or null for nothing: streamed deltas are

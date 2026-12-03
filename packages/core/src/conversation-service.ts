@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { lstat, mkdir, realpath, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { channelPlatform, branchSwitchMessage, withoutBranchSwitchNote, delegationWritingMessage, withoutDelegationWritingNote, chatReferencesFor, chatReferencesIn, canHaveHelper, helperAllowsMode, isHelper, agentDescriptor, agentSupportsReadOnly, modelPrice, providerEndpoint, type CostBaseline, canAddConversationProject, checkEditAdditionalProjects, checkSwitchBranch, handoffMessage, isPlanApproval, parseHandoffMessage, MAX_TASK_REPOS, type AgentKind, type ChatCatalog, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatSettings, type CommitPushResult, type CommitResult, type PushResult, type Conversation, type ConversationMessage, type ConversationSearchHit, type ConversationStage, type FileDiff, type FolderChanges, type ProjectBranches, type ProjectHead, type ChatDecision, type KnowledgeBase, type TaskSource, type UnattendedMode, type ChatPermissionMode, startModes, unattendedPermission, isAntumiRequest , PROCESS_OWNER_ENV, processOwner, parseProcessOwner } from '@antumi/protocol'
+import { channelPlatform, branchSwitchMessage, withoutBranchSwitchNote, delegationWritingMessage, withoutDelegationWritingNote, chatReferencesFor, chatReferencesIn, canHaveHelper, helperAllowsMode, isHelper, agentDescriptor, agentSupportsReadOnly, modelPrice, providerEndpoint, type CostBaseline, canAddConversationProject, checkEditAdditionalProjects, checkSwitchBranch, handoffMessage, isPlanApproval, parseHandoffMessage, MAX_TASK_REPOS, type AgentKind, type ChatCatalog, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatSettings, type CommitPushResult, type CommitResult, type PushResult, type Conversation, type ConversationMessage, type ConversationSearchHit, type ConversationStage, type FileDiff, type FolderChanges, type ProjectBranches, type ProjectHead, type ChatDecision, type KnowledgeBase, type TaskSource, type UnattendedMode, ChatPermissionMode, type SquadWorkPermissionSync, startModes, unattendedPermission, isAntumiRequest , PROCESS_OWNER_ENV, processOwner, parseProcessOwner } from '@antumi/protocol'
 import type { DaemonEvent, SessionInfo } from '@antumi/protocol/node'
 import { ALLOW_SITE_ALWAYS, MEMORY_NOTE_TOOL, canReuseConversation, forChannels, DEFAULT_ACCOUNT, plainTeamMentions, type ConversationChannel, type ConversationConfiguration, type TaskLaunchOptions } from '@antumi/protocol'
 import { channelPrompt } from './channel-prompt'
@@ -2240,6 +2240,7 @@ export class ConversationService {
       return
     }
     if (option === 'permissionMode') {
+      if (value === 'bypass' && !this.allowsBypass(id)) throw new Rejection('chat-option-invalid', '当前会话未开启全部放行授权')
       const stage = this.store.activeStage(id)
       const adapter = adapterOf(agent)
       const restartModes: readonly string[] = adapter.restartForModes?.(stage?.backend) ?? []
@@ -2303,14 +2304,64 @@ export class ConversationService {
     this.store.setChatOptions(id, { [agent]: { ...chosen[agent], [option]: value } })
   }
 
-  // A develop member follows its run's mode when the user switches it: at once if its agent runs,
-  // else from its next start. Not the user's to call on the member itself (see setOption).
-  async followSquadMode(id: string, mode: string): Promise<void> {
+  // A develop member follows its run's mode when switched: at once when its live process can take
+  // it for the work under way, else reporting the actual mode that process keeps. Not the user's
+  // to call on the member itself (see setOption).
+  async followSquadMode(id: string, mode: ChatPermissionMode, allowBypass?: boolean): Promise<{ status: 'applied' | SquadWorkPermissionSync; effectiveMode: ChatPermissionMode | null }> {
     const conversation = this.get(id)
     if (!conversation.squadRunId || conversation.workspaceReadOnly) throw new Rejection('squad-managed')
-    if (this.chats.activity(id) !== null) await this.chats.setOption(id, 'permissionMode', mode)
-    this.store.setChatOptions(id, { permissionMode: mode })
-    this.changed(this.get(id))
+    if (mode === 'bypass' && allowBypass === false) throw new Rejection('chat-option-invalid', '当前团队运行未开启全部放行授权')
+    const activity = this.chats.activity(id)
+    const stage = activity !== null ? this.store.activeStage(id) : null
+    const state = stage ? this.chats.items(this.chatStage(conversation, stage)).findLast((item) => item.kind === 'state') : null
+    const parsedCurrent = ChatPermissionMode.safeParse((state?.kind === 'state' ? state.permissionMode : null) ?? this.store.chatOptions(id).permissionMode ?? null)
+    const effectiveMode = parsedCurrent.success ? parsedCurrent.data : null
+    if (activity === null) {
+      this.store.setChatOptions(id, { permissionMode: mode, ...(allowBypass !== undefined ? { allowBypass } : {}) })
+      this.changed(this.get(id))
+      return { status: 'applied', effectiveMode: mode }
+    }
+    if (this.chats.optionChanging(id)) {
+      return { status: 'afterTurn', effectiveMode }
+    }
+    if (effectiveMode === mode) {
+      if (this.store.chatOptions(id).permissionMode !== mode) {
+        this.store.setChatOptions(id, { permissionMode: mode })
+        this.changed(this.get(id))
+      }
+      return { status: 'applied', effectiveMode: mode }
+    }
+    const adapter = adapterOf(conversation.agent)
+    const descriptor = agentDescriptor(conversation.agent)
+    const stageAllowBypass = this.chats.stageAllowBypass(id) ?? false
+    const restartModes: readonly string[] = adapter.restartForModes?.(stage?.backend) ?? []
+    if (restartModes.includes(mode) || (effectiveMode !== null && restartModes.includes(effectiveMode))) {
+      return { status: 'restartRequired', effectiveMode }
+    }
+    const offeredModes = state?.kind === 'state' ? state.permissionModes : []
+    if (offeredModes.length > 0 && !offeredModes.includes(mode)) {
+      if (mode === 'bypass' && !stageAllowBypass && descriptor.capabilities.bypass) return { status: 'restartRequired', effectiveMode }
+      return { status: 'unsupported', effectiveMode }
+    }
+    const inTurn = activity !== 'idle' && !this.chats.betweenTurns(id)
+    if (inTurn && (!descriptor.capabilities.optionsWhileBusy || adapter.permissionModeNextTurn)) {
+      return { status: 'afterTurn', effectiveMode }
+    }
+    try {
+      await this.chats.setOption(id, 'permissionMode', mode)
+      this.store.setChatOptions(id, { permissionMode: mode })
+      this.changed(this.get(id))
+      return { status: 'applied', effectiveMode: mode }
+    } catch (error) {
+      console.error('[antumi-core] switching squad member mode failed', error)
+      if (error instanceof Rejection) {
+        if (error.reason === 'chat-busy' || error.reason === 'chat-starting' || error.reason === 'chat-option-changing') return { status: 'afterTurn', effectiveMode }
+        if (error.reason === 'chat-option-invalid') {
+          return { status: mode === 'bypass' && !stageAllowBypass && descriptor.capabilities.bypass ? 'restartRequired' : 'unsupported', effectiveMode }
+        }
+      }
+      return { status: 'failed', effectiveMode }
+    }
   }
 
   private async chooseForNextStart(conversation: Conversation, option: ChatOption, value: string): Promise<void> {
@@ -2581,6 +2632,7 @@ export class ConversationService {
     if (!conversation || mode?.kind !== 'state' || !mode.permissionMode || (isHelper(conversation) && !helperAllowsMode(mode.permissionMode))) return
     if (this.store.chatOptions(conversationId).permissionMode !== mode.permissionMode) {
       this.store.setChatOptions(conversationId, { permissionMode: mode.permissionMode })
+      this.changed(conversation)
     }
   }
 

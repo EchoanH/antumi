@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { ChatPermissionMode, squadModes, type SquadRun, type SquadWork } from '@antumi/protocol'
 import { perform, useCore } from '../core-store'
 import { rememberSquadMode, squadModeLabel } from '../squads'
-import { clockText, memberProgress, orderedWorks, workHeadline, type MemberProgress, type MemberState } from '../squad-progress'
+import { activePermissionLags, clockText, memberProgress, orderedWorks, workHeadline, type ActivePermissionLag, type MemberProgress, type MemberState } from '../squad-progress'
 import { durationText } from '../stat-format'
 import { useNow } from '../usage-format'
 import { ChatMarkdown } from './ChatMarkdown'
@@ -115,12 +115,27 @@ function RunMode({ run }: { run: SquadRun }) {
     onChange={(value) => { const parsed = ChatPermissionMode.safeParse(value); if (parsed.success && parsed.data !== run.permissionMode) void switchTo(parsed.data) }} />
 }
 
+function permissionLagText(lag: ActivePermissionLag, targetMode: ChatPermissionMode): string {
+  const actual = lag.effectiveMode ? squadModeLabel(lag.effectiveMode) : t('SquadWorkPanel.previousPermissions')
+  const target = squadModeLabel(targetMode)
+  const values = { member: lag.memberName, actual, target }
+  switch (lag.sync) {
+    case 'restartRequired': return t('SquadWorkPanel.permissionLagRestartRequired', values)
+    case 'afterTurn': return t('SquadWorkPanel.permissionLagAfterTurn', values)
+    case 'unsupported': return t('SquadWorkPanel.permissionLagUnsupported', values)
+    case 'failed': return t('SquadWorkPanel.permissionLagFailed', values)
+    case null: return t('SquadWorkPanel.permissionLagGeneric', values)
+  }
+}
+
 function RunSection({ run, current, now, onConversation }: { run: SquadRun; current: boolean; now: number; onConversation(id: string): void }) {
   const conversations = useCore((state) => state.conversations)
   const switchable = useCore((state) => state.rpc?.features.includes('squad-permission-mode') ?? false)
   const [showAll, setShowAll] = useState(false)
   const live = current && (run.state === 'running' || run.state === 'paused')
   const members = memberProgress(run, conversations)
+  const permissionLags = live ? activePermissionLags(run, conversations) : []
+  const modeUnsupported = live && !squadModes(run.squad, run.allowBypass).includes(run.permissionMode)
   const { open, ended } = orderedWorks(run.works)
   const shown = showAll ? ended : ended.slice(0, RECENT_ENDED)
   const working = members.filter((member) => member.state === 'running' || member.state === 'starting' || member.state === 'awaiting').length
@@ -135,6 +150,19 @@ function RunSection({ run, current, now, onConversation }: { run: SquadRun; curr
         {live && switchable && <RunMode run={run} />}
         {live && <button type="button" className="button ghost" onClick={() => void perform((rpc) => rpc.call('squads.control', { id: run.id, action: run.state === 'paused' ? 'resume' : 'stop' }))}>{run.state === 'paused' ? t('SquadWorkPanel.resumeSquad') : t('SquadWorkPanel.stopSquad')}</button>}
       </header>
+      {modeUnsupported && (
+        <p className="squad-permission-notice" role="status">
+          {t('SquadWorkPanel.permissionModeBlocked', { target: squadModeLabel(run.permissionMode) })}
+        </p>
+      )}
+      {permissionLags.map((lag) => (
+        <p key={lag.workId} className="squad-permission-notice" role="status">
+          {permissionLagText(lag, run.permissionMode)}
+          {lag.awaiting && lag.conversationId && (
+            <button type="button" className="link-button" onClick={() => onConversation(lag.conversationId!)}>{t('SquadWorkPanel.handleWaitingApproval')}</button>
+          )}
+        </p>
+      ))}
       {current && (
         <ul className="squad-members" aria-label={t('DiscussionDraft.members')}>
           {members.map((progress) => <MemberRow key={progress.member.id} progress={progress} now={now} onConversation={onConversation} />)}

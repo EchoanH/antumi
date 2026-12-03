@@ -3,8 +3,9 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { Squad } from '@antumi/protocol'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { squadModes, type Squad } from '@antumi/protocol'
+import { adapterOf } from './agents'
 import { AgentMemoryService } from './agent-memory-service'
 import { AgentMemoryStore } from './agent-memory-store'
 import { AgentProfileService } from './agent-profile-service'
@@ -67,7 +68,7 @@ describe('a chat invoking a team', () => {
       quota: () => ({ state: exhausted ? 'exhausted' : 'ok', window: null, stale: false })
     })
     squads.setProfiles((id) => profiles.get(id))
-    squads.registerRunPolicy({ snapshot: (id) => calls.snapshot(id), brief: (id) => calls.brief(id), beforeStart: (id) => calls.beforeStart(id), beforeFinish: (run) => calls.beforeFinish(run), memberAllowed: (member) => calls.memberAllowed(member) })
+    squads.registerRunPolicy({ snapshot: (id) => calls.snapshot(id), brief: (id) => calls.brief(id), beforeStart: (id) => calls.beforeStart(id), beforeFinish: (run) => calls.beforeFinish(run), memberAllowed: (member) => calls.memberAllowed(member), developBlocked: (run, launchedWithBypass) => calls.developBlocked(run, launchedWithBypass) })
     taskService.setSquads(squads); taskService.setWorkspaceStarts((id) => calls.starts(id))
     chats.setSquadGuard((conversation) => squads.guardMember(conversation))
     chats.setCapacity({ maxConcurrentAgents: 20, agentConcurrency: { claude: 10 } }, () => { squads.tick(); calls.tick() })
@@ -192,6 +193,378 @@ describe('a chat invoking a team', () => {
     calls.tick()
     await calls.reconcile()
     expect(squads.runs(call.taskId)[0]?.permissionMode).toBe('acceptEdits')
+  })
+
+  it('dynamically inherits parent bypass into a running team, keeps active non-bypass CLI truthful, and matches new delegations', async () => {
+    const parent = await chats.create('claude', [repo], true, { permissionMode: 'acceptEdits' })
+    const call = await calls.dispatch(parent.id, squad.id, 'Implement feature', 'dynamic-bypass')
+    await waitFor(() => store.get(call.id).state === 'running')
+    const runId = squads.runs(call.taskId)[0]!.id
+    expect(store.get(call.id)).toMatchObject({ permissionMode: 'acceptEdits', allowBypass: false })
+    expect(squads.runs(call.taskId)[0]).toMatchObject({ permissionMode: 'acceptEdits', allowBypass: false })
+    expect(squadModes(squads.runs(call.taskId)[0]!.squad, squads.runs(call.taskId)[0]!.allowBypass)).not.toContain('bypass')
+    await expect(squads.setPermissionMode(runId, 'bypass')).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+
+    const leader = chats.get(squads.runs(call.taskId)[0]!.leaderConversationId!)
+    await squads.dispatch(leader.id, squad.members[1]!.id, 'First step', 'develop')
+    daemon.emit(leader.sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'delegated', terminal_reason: 'completed', duration_ms: 5 })
+    await waitFor(() => squads.runs(call.taskId)[0]?.works[0]?.state === 'running')
+    const firstDevId = squads.runs(call.taskId)[0]!.works[0]!.conversationId!
+    expect(chats.allowsBypass(firstDevId)).toBe(false)
+    expect(daemon.spawns.at(-1)?.args).not.toContain('--allow-dangerously-skip-permissions')
+
+    // Member enters approval wait before parent grants bypass.
+    daemon.emit(chats.get(firstDevId).sessionId!, { type: 'control_request', request_id: 'dev-approval', request: {
+      subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'pnpm test' }, tool_use_id: 'bash-1'
+    } })
+    await waitFor(() => squads.runs(call.taskId)[0]?.works[0]?.state === 'awaiting')
+
+    await chats.setOption(parent.id, 'permissionMode', 'bypass')
+    await waitFor(() => squads.runs(call.taskId)[0]?.permissionMode === 'bypass' && squads.runs(call.taskId)[0]?.allowBypass === true)
+    await waitFor(() => squads.runs(call.taskId)[0]?.works[0]?.permissionSync === 'restartRequired')
+    expect(store.get(call.id)).toMatchObject({ permissionMode: 'bypass', allowBypass: true })
+    expect(squadModes(squads.runs(call.taskId)[0]!.squad, squads.runs(call.taskId)[0]!.allowBypass)).toContain('bypass')
+    // Active CLI started without --allow-dangerously-skip-permissions is not killed or falsely marked bypass.
+    expect(squads.runs(call.taskId)[0]?.works[0]).toMatchObject({ state: 'awaiting', permissionMode: 'acceptEdits', permissionSync: 'restartRequired' })
+    expect(chats.get(firstDevId).chatOptions?.permissionMode).toBe('acceptEdits')
+    expect(daemon.killed.some((entry) => entry.sessionId === chats.get(firstDevId).sessionId)).toBe(false)
+    expect(chats.get(leader.id).workspaceReadOnly).toBe(true)
+    expect(chats.allowsBypass(leader.id)).toBe(false)
+
+    // Existing approval flow still unblocks the waiting developer cleanly.
+    await chats.respond(firstDevId, 'dev-approval', { decision: 'allow' })
+    daemon.emit(chats.get(firstDevId).sessionId!, { type: 'assistant', uuid: 'a-1', message: { id: 'm-1', content: [{ type: 'text', text: 'first done' }] }, parent_tool_use_id: null })
+    daemon.emit(chats.get(firstDevId).sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'first done', terminal_reason: 'completed', duration_ms: 5 })
+    await waitFor(() => squads.runs(call.taskId)[0]?.works[0]?.delivered === true)
+    expect(squads.runs(call.taskId)[0]?.works[0]).toMatchObject({ state: 'completed', permissionSync: null })
+
+    // Next develop work starts in bypass; a subsequent read-only work still stays read-only with allowBypass false.
+    const nextLeader = chats.get(squads.runs(call.taskId)[0]!.leaderConversationId!)
+    await squads.dispatch(nextLeader.id, squad.members[1]!.id, 'Second step', 'develop')
+    daemon.emit(nextLeader.sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'delegated again', terminal_reason: 'completed', duration_ms: 5 })
+    await waitFor(() => squads.runs(call.taskId)[0]?.works[1]?.state === 'running')
+    const secondWork = squads.runs(call.taskId)[0]!.works[1]!
+    const secondDev = chats.get(secondWork.conversationId!)
+    expect(secondWork).toMatchObject({ permissionMode: 'bypass', permissionSync: null })
+    expect(secondDev.chatOptions?.permissionMode).toBe('bypass')
+    expect(chats.allowsBypass(secondDev.id)).toBe(true)
+    expect(daemon.spawns.some((spawn) => spawn.args.includes('--allow-dangerously-skip-permissions') && spawn.args.includes('bypassPermissions'))).toBe(true)
+
+    // A newly dispatched team from the same parent inherits the exact same permission policy.
+    const newer = await calls.dispatch(parent.id, squad.id, 'Second delegation', 'dynamic-bypass-new')
+    await waitFor(() => store.get(newer.id).state === 'running')
+    expect(store.get(newer.id)).toMatchObject({ permissionMode: 'bypass', allowBypass: true })
+    expect(squads.runs(newer.taskId)[0]).toMatchObject({ permissionMode: 'bypass', allowBypass: true })
+
+    // Switching parent back down to acceptEdits downgrades the run, revokes allowBypass, and live-switches the bypass-capable developer.
+    await chats.setOption(parent.id, 'permissionMode', 'acceptEdits')
+    await waitFor(() => squads.runs(call.taskId)[0]?.permissionMode === 'acceptEdits' && squads.runs(call.taskId)[0]?.allowBypass === false)
+    await waitFor(() => chats.get(secondDev.id).chatOptions?.permissionMode === 'acceptEdits')
+    expect(store.get(call.id)).toMatchObject({ permissionMode: 'acceptEdits', allowBypass: false })
+    expect(squads.runs(call.taskId)[0]?.works[1]).toMatchObject({ permissionMode: 'acceptEdits', permissionSync: null })
+    await expect(squads.setPermissionMode(runId, 'bypass')).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+
+    // Read-only work dispatched after bypass inheritance stays strictly read-only with allowBypass false.
+    await chats.setOption(parent.id, 'permissionMode', 'bypass')
+    await waitFor(() => squads.runs(call.taskId)[0]?.allowBypass === true)
+    daemon.emit(secondDev.sessionId!, { type: 'assistant', uuid: 'a-2', message: { id: 'm-2', content: [{ type: 'text', text: 'second done' }] }, parent_tool_use_id: null })
+    daemon.emit(secondDev.sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'second done', terminal_reason: 'completed', duration_ms: 5 })
+    await waitFor(() => squads.runs(call.taskId)[0]?.works[1]?.delivered === true)
+    const reviewLeader = chats.get(squads.runs(call.taskId)[0]!.leaderConversationId!)
+    await squads.dispatch(reviewLeader.id, squad.members[1]!.id, 'Read-only check', 'readOnly')
+    daemon.emit(reviewLeader.sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'delegated review', terminal_reason: 'completed', duration_ms: 5 })
+    await waitFor(() => squads.runs(call.taskId)[0]?.works[2]?.state === 'running')
+    const reviewWork = squads.runs(call.taskId)[0]!.works[2]!
+    const reviewer = chats.get(reviewWork.conversationId!)
+    expect(reviewWork).toMatchObject({ capability: 'readOnly', permissionMode: null, permissionSync: null })
+    expect(reviewer.workspaceReadOnly).toBe(true)
+    expect(chats.allowsBypass(reviewer.id)).toBe(false)
+  })
+
+  it('inherits parent bypass while paused and applies it when resumed', async () => {
+    const parent = await chats.create('claude', [repo], true, { permissionMode: 'acceptEdits' })
+    const call = await calls.dispatch(parent.id, squad.id, 'Paused work', 'paused-bypass')
+    await waitFor(() => store.get(call.id).state === 'running')
+    const runId = squads.runs(call.taskId)[0]!.id
+    await squads.control(runId, 'stop')
+    await waitFor(() => store.get(call.id).state === 'paused')
+
+    await chats.setOption(parent.id, 'permissionMode', 'bypass')
+    await waitFor(() => squads.runs(call.taskId)[0]?.permissionMode === 'bypass' && squads.runs(call.taskId)[0]?.allowBypass === true)
+    expect(store.get(call.id)).toMatchObject({ state: 'paused', permissionMode: 'bypass', allowBypass: true })
+
+    await squads.control(runId, 'resume')
+    await waitFor(() => squads.runs(call.taskId)[0]?.state === 'running')
+    const leader = chats.get(squads.runs(call.taskId)[0]!.leaderConversationId!)
+    await squads.dispatch(leader.id, squad.members[1]!.id, 'Run after resume', 'develop')
+    await waitFor(() => squads.runs(call.taskId)[0]?.works[0]?.state === 'running')
+    const developer = chats.get(squads.runs(call.taskId)[0]!.works[0]!.conversationId!)
+    expect(developer.chatOptions?.permissionMode).toBe('bypass')
+    expect(chats.allowsBypass(developer.id)).toBe(true)
+    expect(daemon.spawns.at(-1)?.args).toEqual(expect.arrayContaining(['--allow-dangerously-skip-permissions', '--permission-mode', 'bypassPermissions']))
+  })
+
+  it('preserves manual team switches after inheriting bypass and revokes bypass when parent changes or loses allowance', async () => {
+    const parent = await chats.create('claude', [repo], true, { permissionMode: 'acceptEdits' })
+    const call = await calls.dispatch(parent.id, squad.id, 'Interactive team', 'manual-vs-parent')
+    await waitFor(() => store.get(call.id).state === 'running')
+    const runId = squads.runs(call.taskId)[0]!.id
+
+    await chats.setOption(parent.id, 'permissionMode', 'bypass')
+    await waitFor(() => squads.runs(call.taskId)[0]?.allowBypass === true && squads.runs(call.taskId)[0]?.permissionMode === 'bypass')
+
+    // User manually lowers the team in the team panel while parent stays in bypass.
+    await squads.setPermissionMode(runId, 'acceptEdits')
+    calls.tick()
+    await calls.reconcile()
+    expect(squads.runs(call.taskId)[0]).toMatchObject({ permissionMode: 'acceptEdits', allowBypass: true })
+
+    // User can still switch back to bypass manually while parent authorizes bypass.
+    await squads.setPermissionMode(runId, 'bypass')
+    expect(squads.runs(call.taskId)[0]).toMatchObject({ permissionMode: 'bypass', allowBypass: true })
+
+    // Lower manually again, then revoke parent bypass allowance: run.allowBypass must drop to false.
+    await squads.setPermissionMode(runId, 'acceptEdits')
+    conversationStore.setChatOptions(parent.id, { allowBypass: false })
+    await calls.reconcile()
+    await waitFor(() => squads.runs(call.taskId)[0]?.allowBypass === false)
+    expect(store.get(call.id)).toMatchObject({ permissionMode: 'acceptEdits', allowBypass: false })
+    expect(squads.runs(call.taskId)[0]).toMatchObject({ permissionMode: 'acceptEdits', allowBypass: false })
+    await expect(squads.setPermissionMode(runId, 'bypass')).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+  })
+
+  it('never grants bypass to a running team when the parent conversation lacks bypass authorization', async () => {
+    const parent = await chats.create('claude', [repo], false, { permissionMode: 'acceptEdits' })
+    const call = await calls.dispatch(parent.id, squad.id, 'No bypass', 'unauthorized-parent')
+    await waitFor(() => store.get(call.id).state === 'running')
+    await expect(chats.setOption(parent.id, 'permissionMode', 'bypass')).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+
+    conversationStore.setChatOptions(parent.id, { permissionMode: 'bypass' })
+    await calls.reconcile()
+    expect(store.get(call.id)).toMatchObject({ permissionMode: 'acceptEdits', allowBypass: false })
+    expect(squads.runs(call.taskId)[0]).toMatchObject({ permissionMode: 'acceptEdits', allowBypass: false })
+  })
+
+  it('handles TRAE developer awaiting approval when parent switches to bypass, then launches next work in bypass', async () => {
+    const prepare = vi.spyOn(adapterOf('trae').launch!, 'prepare').mockResolvedValue({ command: 'traecli' })
+    try {
+      const traeSquad = squads.create({ name: 'TRAE Delivery', leaderId: '55555555-5555-4555-8555-555555555555', members: [
+        { id: '55555555-5555-4555-8555-555555555555', name: 'Leader', agent: 'claude', capability: 'readOnly' },
+        { id: '66666666-6666-4666-8666-666666666666', name: 'TraeDev', agent: 'trae', capability: 'develop' }
+      ] })
+      const parent = await chats.create('claude', [repo], true, { permissionMode: 'acceptEdits' })
+      const call = await calls.dispatch(parent.id, traeSquad.id, 'Run checks on Windows', 'trae-bypass')
+      await waitFor(() => store.get(call.id).state === 'running')
+      const runId = squads.runs(call.taskId)[0]!.id
+      const leader = chats.get(squads.runs(call.taskId)[0]!.leaderConversationId!)
+
+      const openTrae = async (sessionId: string, expectedInitialMode?: string) => {
+        const sent = (method: string) => daemon.written(sessionId).find((frame) => typeof frame === 'object' && frame !== null && Reflect.get(frame, 'method') === method)
+        await waitFor(() => Boolean(sent('initialize')))
+        daemon.emit(sessionId, { jsonrpc: '2.0', id: 'trae-init', result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+        await waitFor(() => Boolean(sent('session/new')))
+        daemon.emit(sessionId, { jsonrpc: '2.0', id: 'trae-session', result: {
+          sessionId: `trae-sess-${sessionId}`,
+          configOptions: [{ type: 'select', id: 'mode', name: 'Mode', category: 'mode', currentValue: 'default', options: [
+            { value: 'default', name: 'Workspace Edit' }, { value: 'plan', name: 'Plan' },
+            { value: 'auto', name: 'Auto' }, { value: 'bypass_permissions', name: 'Full Access' }
+          ] }]
+        } })
+        if (expectedInitialMode) {
+          await waitFor(() => Boolean(sent('session/set_config_option')))
+          const setMode = sent('session/set_config_option')
+          const modeParams = typeof setMode === 'object' && setMode !== null ? Reflect.get(setMode, 'params') : null
+          const modeValue = typeof modeParams === 'object' && modeParams !== null ? Reflect.get(modeParams, 'value') : null
+          const setModeId = typeof setMode === 'object' && setMode !== null ? Reflect.get(setMode, 'id') : null
+          expect(modeValue).toBe(expectedInitialMode)
+          daemon.emit(sessionId, { jsonrpc: '2.0', id: setModeId, result: {
+            configOptions: [{ type: 'select', id: 'mode', name: 'Mode', category: 'mode', currentValue: expectedInitialMode, options: [
+              { value: 'default', name: 'Workspace Edit' }, { value: 'plan', name: 'Plan' },
+              { value: 'auto', name: 'Auto' }, { value: 'bypass_permissions', name: 'Full Access' }
+            ] }]
+          } })
+        }
+      }
+
+      await squads.dispatch(leader.id, traeSquad.members[1]!.id, 'Inspect files', 'develop')
+      const firstSession = `pipe-${daemon.spawns.length + 1}`
+      daemon.emit(leader.sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'delegated', terminal_reason: 'completed', duration_ms: 5 })
+      await openTrae(firstSession)
+      await waitFor(() => squads.runs(call.taskId)[0]?.works[0]?.state === 'running')
+      const firstDevId = squads.runs(call.taskId)[0]!.works[0]!.conversationId!
+      const firstPrompt = daemon.written(firstSession).find((frame) => typeof frame === 'object' && frame !== null && Reflect.get(frame, 'method') === 'session/prompt')
+      const firstPromptId = typeof firstPrompt === 'object' && firstPrompt !== null ? Reflect.get(firstPrompt, 'id') : null
+
+      // TRAE enters Windows PowerShell command approval.
+      daemon.emit(firstSession, { jsonrpc: '2.0', id: 42, method: 'session/request_permission', params: {
+        sessionId: `trae-sess-${firstSession}`,
+        toolCall: { toolCallId: 'ps-1', title: 'Get-ChildItem src', kind: 'execute', rawInput: { command: 'Get-ChildItem src', threadId: 't1' } },
+        options: [{ optionId: 'approved', name: 'Allow', kind: 'allow_once' }, { optionId: 'abort', name: 'Reject', kind: 'reject_once' }]
+      } })
+      await waitFor(() => squads.runs(call.taskId)[0]?.works[0]?.state === 'awaiting')
+
+      // User grants bypass in main session.
+      await chats.setOption(parent.id, 'permissionMode', 'bypass')
+      await waitFor(() => squads.runs(call.taskId)[0]?.permissionMode === 'bypass' && squads.runs(call.taskId)[0]?.allowBypass === true)
+      await waitFor(() => squads.runs(call.taskId)[0]?.works[0]?.permissionSync === 'afterTurn')
+      expect(squads.runs(call.taskId)[0]?.works[0]).toMatchObject({ state: 'awaiting', permissionMode: 'acceptEdits', permissionSync: 'afterTurn' })
+      expect(chats.get(firstDevId).chatOptions?.permissionMode).toBe('acceptEdits')
+      expect(daemon.written(firstSession).filter((frame) => JSON.stringify(frame).includes('session/set_config_option'))).toEqual([])
+
+      // Existing approval unblocks TRAE without breaking the protocol.
+      const approval = chats.chatPage(firstDevId).items.find((item) => item.kind === 'approval' && item.resolution === null)
+      if (approval?.kind !== 'approval') throw new Error('expected pending approval')
+      await chats.respond(firstDevId, approval.requestId, { decision: 'allow', choice: 'approved' })
+      daemon.emit(firstSession, { jsonrpc: '2.0', method: 'session/update', params: { sessionId: `trae-sess-${firstSession}`, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'inspected' } } } })
+      daemon.emit(firstSession, { jsonrpc: '2.0', id: firstPromptId, result: { stopReason: 'end_turn' } })
+      await waitFor(() => squads.runs(call.taskId)[0]?.works[0]?.delivered === true)
+
+      // Next TRAE develop work starts directly in bypass_permissions.
+      const nextLeader = chats.get(squads.runs(call.taskId)[0]!.leaderConversationId!)
+      await squads.dispatch(nextLeader.id, traeSquad.members[1]!.id, 'Finish fix', 'develop')
+      const secondSession = `pipe-${daemon.spawns.length + 1}`
+      daemon.emit(nextLeader.sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'delegated 2', terminal_reason: 'completed', duration_ms: 5 })
+      await openTrae(secondSession, 'bypass_permissions')
+      await waitFor(() => squads.runs(call.taskId)[0]?.works[1]?.state === 'running')
+      expect(squads.runs(call.taskId)[0]?.works[1]).toMatchObject({ permissionMode: 'bypass', permissionSync: null })
+
+      // Switching parent down to ask (unsupported by TRAE) keeps target ask without escalating to acceptEdits,
+      // revokes bypass, reports unsupported on the running TRAE work, and blocks new develop dispatches until resolved.
+      await chats.setOption(parent.id, 'permissionMode', 'ask')
+      await waitFor(() => squads.runs(call.taskId)[0]?.permissionMode === 'ask' && squads.runs(call.taskId)[0]?.allowBypass === false)
+      expect(squads.runs(call.taskId)[0]?.works[1]).toMatchObject({ permissionMode: 'bypass', permissionSync: 'unsupported' })
+      await expect(squads.setPermissionMode(runId, 'bypass')).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+      await expect(squads.dispatch(nextLeader.id, traeSquad.members[1]!.id, 'Should stay blocked', 'develop')).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+
+      // Explicitly selecting a supported non-bypass mode on the team panel unblocks develop work without restoring bypass.
+      await squads.setPermissionMode(runId, 'acceptEdits')
+      expect(squads.runs(call.taskId)[0]).toMatchObject({ permissionMode: 'acceptEdits', allowBypass: false })
+      await squads.dispatch(nextLeader.id, traeSquad.members[1]!.id, 'Explicitly accepted edit work', 'develop')
+      expect(squads.runs(call.taskId)[0]?.works[2]?.state).toBe('queued')
+    } finally {
+      prepare.mockRestore()
+    }
+  })
+
+  it('does not escalate mixed TRAE + Kimi squads to auto when parent downgrades to ask, and unblocks once parent permits auto', async () => {
+    const traePrepare = vi.spyOn(adapterOf('trae').launch!, 'prepare').mockResolvedValue({ command: 'traecli' })
+    const kimiPrepare = vi.spyOn(adapterOf('kimi').launch!, 'prepare').mockResolvedValue({ command: 'kimi' })
+    try {
+      daemon.models = daemon.models.map((model) => ({ ...model, supportsAutoMode: true }))
+      const mixedSquad = squads.create({ name: 'Mixed Delivery', leaderId: '77777777-7777-4777-8777-777777777777', members: [
+        { id: '77777777-7777-4777-8777-777777777777', name: 'Leader', agent: 'claude', capability: 'readOnly' },
+        { id: '88888888-8888-4888-8888-888888888888', name: 'TraeDev', agent: 'trae', capability: 'develop' },
+        { id: '99999999-9999-4999-8999-999999999999', name: 'KimiDev', agent: 'kimi', capability: 'develop' }
+      ] })
+      const parent = await chats.create('claude', [repo], true, { permissionMode: 'bypass' })
+      const call = await calls.dispatch(parent.id, mixedSquad.id, 'Mixed check', 'mixed-downgrade')
+      await waitFor(() => store.get(call.id).state === 'running')
+      const run = squads.runs(call.taskId)[0]!
+      const leader = chats.get(run.leaderConversationId!)
+
+      // Queue a develop work while leader is still busy, then downgrade parent to ask before leader finishes.
+      await squads.dispatch(leader.id, mixedSquad.members[1]!.id, 'Blocked work', 'develop')
+      await chats.setOption(parent.id, 'permissionMode', 'ask')
+      await waitFor(() => squads.runs(call.taskId)[0]?.permissionMode === 'ask' && squads.runs(call.taskId)[0]?.allowBypass === false)
+      const spawnsBefore = daemon.spawns.length
+      daemon.emit(leader.sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'done', terminal_reason: 'completed', duration_ms: 5 })
+      await new Promise((resolve) => setTimeout(resolve, 60))
+
+      // Must NOT escalate to auto (the only common non-bypass mode of TRAE + Kimi); queued develop work stays blocked.
+      expect(squads.runs(call.taskId)[0]?.permissionMode).toBe('ask')
+      expect(squads.runs(call.taskId)[0]?.works[0]?.state).toBe('queued')
+      expect(daemon.spawns.length).toBe(spawnsBefore)
+      expect(squads.awaiting(call.taskId)).toBe(true)
+
+      // Switching parent to auto unblocks the queued develop work.
+      await chats.setOption(parent.id, 'permissionMode', 'auto')
+      await waitFor(() => squads.runs(call.taskId)[0]?.permissionMode === 'auto')
+      await waitFor(() => squads.runs(call.taskId)[0]?.works[0]?.state === 'starting')
+    } finally {
+      traePrepare.mockRestore()
+      kimiPrepare.mockRestore()
+    }
+  })
+
+  it('blocks new develop work while the parent enters plan mode and unblocks when the parent returns to writable', async () => {
+    const parent = await chats.create('claude', [repo], true, { permissionMode: 'bypass' })
+    const call = await calls.dispatch(parent.id, squad.id, 'Plan guard test', 'plan-guard')
+    await waitFor(() => store.get(call.id).state === 'running')
+    const leader = chats.get(squads.runs(call.taskId)[0]!.leaderConversationId!)
+
+    // Queue a develop work, then put parent into plan mode before leader releases.
+    await squads.dispatch(leader.id, squad.members[1]!.id, 'Queued develop', 'develop')
+    await chats.setOption(parent.id, 'permissionMode', 'plan')
+    await waitFor(() => squads.runs(call.taskId)[0]?.permissionMode === 'ask' && squads.runs(call.taskId)[0]?.allowBypass === false)
+    await expect(squads.dispatch(leader.id, squad.members[1]!.id, 'Another develop', 'develop')).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+    const spawnsBefore = daemon.spawns.length
+    daemon.emit(leader.sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'queued', terminal_reason: 'completed', duration_ms: 5 })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(squads.runs(call.taskId)[0]?.works[0]?.state).toBe('queued')
+    expect(daemon.spawns.length).toBe(spawnsBefore)
+
+    // Returning parent to ask (same mapped mode, no longer read-only) wakes and starts the queued develop work.
+    await chats.setOption(parent.id, 'permissionMode', 'ask')
+    await waitFor(() => squads.runs(call.taskId)[0]?.works[0]?.state === 'running')
+    expect(squads.runs(call.taskId)[0]).toMatchObject({ permissionMode: 'ask', allowBypass: false })
+  })
+
+  it('aborts sending the first prompt and re-queues develop work if the parent downgrades while the member CLI is booting or awaiting gitGuard', async () => {
+    const parent = await chats.create('claude', [repo], true, { permissionMode: 'bypass' })
+    const call = await calls.dispatch(parent.id, squad.id, 'Boot race test', 'boot-race')
+    await waitFor(() => store.get(call.id).state === 'running')
+    const leader = chats.get(squads.runs(call.taskId)[0]!.leaderConversationId!)
+
+    await squads.dispatch(leader.id, squad.members[1]!.id, 'Do not send in bypass after downgrade', 'develop')
+    let gitGuardTriggered = false
+    let interceptedSession: string | null = null
+    chats.setGitGuard(async () => {
+      if (gitGuardTriggered) return
+      const work = squads.runs(call.taskId)[0]?.works[0]
+      const sessionId = work?.conversationId ? chats.get(work.conversationId).sessionId : null
+      if (!sessionId) return
+      gitGuardTriggered = true
+      interceptedSession = sessionId
+      // Parent revokes bypass (switches to acceptEdits) while sendNow() is awaiting gitGuard, after continue() finished.
+      await chats.setOption(parent.id, 'permissionMode', 'acceptEdits')
+    })
+    try {
+      daemon.emit(leader.sessionId!, { type: 'result', subtype: 'success', is_error: false, result: 'delegated', terminal_reason: 'completed', duration_ms: 5 })
+      await waitFor(() => gitGuardTriggered && squads.runs(call.taskId)[0]?.permissionMode === 'acceptEdits' && squads.runs(call.taskId)[0]?.allowBypass === false)
+      // The aborted bypass session was stopped before any user prompt went out, and the re-queued work restarted without bypass.
+      expect(interceptedSession).toBeTruthy()
+      expect(daemon.killed.some((entry) => entry.sessionId === interceptedSession)).toBe(true)
+      expect(daemon.written(interceptedSession!).some((frame) => typeof frame === 'object' && frame !== null && Reflect.get(frame, 'type') === 'user')).toBe(false)
+      await waitFor(() => squads.runs(call.taskId)[0]?.works[0]?.state === 'running')
+      const restartedId = squads.runs(call.taskId)[0]!.works[0]!.conversationId!
+      expect(chats.get(restartedId).sessionId).not.toBe(interceptedSession)
+      expect(daemon.spawns.at(-1)?.args).not.toContain('--allow-dangerously-skip-permissions')
+    } finally {
+      chats.setGitGuard(async () => {})
+    }
+  })
+
+  it('commits call permission only once the run accepts it so an interrupted sync recovers on reconcile, and converges rapid switches', async () => {
+    const parent = await chats.create('claude', [repo], true, { permissionMode: 'acceptEdits' })
+    const call = await calls.dispatch(parent.id, squad.id, 'Restart window test', 'restart-window')
+    await waitFor(() => store.get(call.id).state === 'running')
+
+    // Simulate core crashing/failing before syncParentPermission commits the run.
+    const failOnce = vi.spyOn(squads, 'syncParentPermission').mockRejectedValueOnce(new Error('core restarting'))
+    await chats.setOption(parent.id, 'permissionMode', 'ask')
+    await waitFor(() => failOnce.mock.calls.length === 1)
+    // Because the run did not commit, call still records acceptEdits rather than silently swallowing ask.
+    expect(store.get(call.id).permissionMode).toBe('acceptEdits')
+    failOnce.mockRestore()
+
+    // Reconcile after restart detects the unconsumed parent change and applies ask.
+    await calls.reconcile()
+    await waitFor(() => squads.runs(call.taskId)[0]?.permissionMode === 'ask' && store.get(call.id).permissionMode === 'ask')
+
+    // Rapid parent switches acceptEdits -> bypass -> ask converge to the final state.
+    await chats.setOption(parent.id, 'permissionMode', 'bypass')
+    await chats.setOption(parent.id, 'permissionMode', 'ask')
+    await waitFor(() => squads.runs(call.taskId)[0]?.permissionMode === 'ask' && squads.runs(call.taskId)[0]?.allowBypass === false && store.get(call.id).permissionMode === 'ask')
   })
   it('inherits a newly selected bypass mode when a queued team starts', async () => {
     const parent = await chats.create('claude', [repo], true, { permissionMode: 'ask' })

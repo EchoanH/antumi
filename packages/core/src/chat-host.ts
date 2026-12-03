@@ -302,6 +302,15 @@ export class ChatHost {
     return this.liveOf(conversationId)?.driver.activity() ?? null
   }
 
+  stageAllowBypass(conversationId: string): boolean | null {
+    const live = this.liveOf(conversationId)
+    return live ? Boolean(live.options.allowBypass) : null
+  }
+
+  optionChanging(conversationId: string): boolean {
+    return this.liveOf(conversationId)?.driver.optionChanging?.() ?? false
+  }
+
   supportsImageInput(conversationId: string): boolean {
     return this.liveOf(conversationId)?.driver.supportsImageInput?.() ?? true
   }

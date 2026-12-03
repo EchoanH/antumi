@@ -142,6 +142,8 @@ export interface AgentAdapter {
   permissionModesFor?(backend?: string | null): readonly string[]
   // Permission modes that require restarting the process (with session resume) to enter or leave.
   restartForModes?(backend?: string | null): readonly ChatPermissionMode[]
+  // Permission mode changes only take effect from the next turn, not one already under way.
+  readonly permissionModeNextTurn?: boolean
   // True when each account keeps isolated provider session storage so another account cannot resume its sessionId.
   accountScopedSessions?(backend?: string | null): boolean
   // The mode a stage starts in when the chosen one is not among its modes; without one, the CLI's

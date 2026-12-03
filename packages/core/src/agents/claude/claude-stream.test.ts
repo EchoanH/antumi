@@ -551,8 +551,14 @@ describe('ClaudeStream options', () => {
 
   it('says so when the CLI refuses a switch', () => {
     const driver = live()
-    driver.apply({ dir: 'out', at, frame: driver.setOption('model', 'sonnet')[0] })
+    const [frame] = driver.setOption('model', 'sonnet')
+    driver.apply({ dir: 'out', at, frame })
+    expect(driver.optionChanging()).toBe(true)
+    expect(driver.optionResult(frame)).toEqual({ pending: true, error: null })
+    expect(() => driver.setOption('permissionMode', 'ask')).toThrow(expect.objectContaining({ reason: 'chat-option-changing' }))
     driver.apply({ dir: 'in', at, frame: { type: 'control_response', response: { subtype: 'error', request_id: 'antumi-option-2', error: "Model 'sonnet' not found" } } })
+    expect(driver.optionChanging()).toBe(false)
+    expect(driver.optionResult(frame)).toEqual({ pending: false, error: "Model 'sonnet' not found" })
     expect(ofKind(driver.items.list(), 'notice').at(-1)?.text).toContain("Model 'sonnet' not found")
     expect(ofKind(driver.items.list(), 'state')[0]?.model).toBe('haiku')
   })

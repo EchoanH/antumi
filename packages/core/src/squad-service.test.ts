@@ -15,6 +15,7 @@ import { ProjectConfigStore } from './project-config'
 import { ProjectRegistry } from './project-registry'
 import { SquadService } from './squad-service'
 import { SquadStore } from './squad-store'
+import { adapterOf } from './agents'
 import { TaskService } from './task-service'
 import { TaskStore } from './task-store'
 import { WorktreeSetup } from './worktree-setup'
@@ -925,6 +926,168 @@ describe('squad execution', () => {
     expect(current()).toMatchObject({ state: 'running', permissionMode: 'acceptEdits' })
     await squads.cancel(taskId)
     await expect(squads.setPermissionMode(run.id, 'ask')).rejects.toMatchObject({ reason: 'not-running' })
+  })
+
+  it('switches a waiting bypass-capable Claude developer live without bypassing its pending approval, and clears lag when switched back', async () => {
+    await squads.start(taskId, true, { permissionMode: 'ask' })
+    const first = await dispatch(id(2))
+    const review = await dispatch(id(4), 'readOnly')
+    await releaseLeader()
+    await waitFor(() => current().works.filter((work) => work.state === 'running').length === 2)
+    const developer = current().works.find((work) => work.id === first.id)!
+    const reader = current().works.find((work) => work.id === review.id)!
+    expect(chats.allowsBypass(developer.conversationId!)).toBe(true)
+    expect(chats.allowsBypass(reader.conversationId!)).toBe(false)
+
+    daemon.emit(workSession(developer), { type: 'control_request', request_id: 'wait-approval', request: {
+      subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: path.join(root, 'project', 'a.ts'), content: 'x' }, tool_use_id: 'write-1'
+    } })
+    await waitFor(() => current().works.find((work) => work.id === first.id)?.state === 'awaiting')
+
+    const updated = await squads.setPermissionMode(current().id, 'bypass')
+    expect(updated.permissionMode).toBe('bypass')
+    const awaitingWork = updated.works.find((work) => work.id === first.id)!
+    expect(awaitingWork).toMatchObject({ state: 'awaiting', permissionMode: 'bypass', permissionSync: null })
+    // Pending approval is never auto-approved behind the user's back; user still answers it normally.
+    expect(daemon.written(workSession(developer)).filter((frame) => JSON.stringify(frame).includes('"behavior":"allow"'))).toEqual([])
+    await chats.respond(developer.conversationId!, 'wait-approval', { decision: 'allow' })
+    complete(workSession(developer)); complete(workSession(reader), 'reviewed')
+    await waitFor(() => current().works.every((work) => work.state === 'completed'))
+  })
+
+  it('reports afterTurn for a running Codex developer instead of faking a mid-turn switch, and clears sync when switched back', async () => {
+    squads.update(squad.id, { ...squad, members: squad.members.map((member) => member.id === id(2) || member.id === id(3) ? { ...member, agent: 'codex' } : member) })
+    await squads.start(taskId, true, { permissionMode: 'acceptEdits' })
+    await dispatch(id(2))
+    const sessionId = `pipe-${daemon.spawns.length + 1}`
+    complete(chats.get(leaderId()).sessionId!, 'delegated to Codex')
+    await openCodex(sessionId)
+    await waitFor(() => current().works[0]?.state === 'running')
+    await waitFor(() => Boolean(frameSent(sessionId, 'turn/start')))
+    const devId = current().works[0]!.conversationId!
+    expect(chats.get(devId).chatOptions?.permissionMode).toBe('acceptEdits')
+
+    const switched = await squads.setPermissionMode(current().id, 'bypass')
+    expect(switched.permissionMode).toBe('bypass')
+    expect(switched.works[0]).toMatchObject({ state: 'running', permissionMode: 'acceptEdits', permissionSync: 'afterTurn' })
+    expect(chats.get(devId).chatOptions?.permissionMode).toBe('acceptEdits')
+
+    // Switching back to the active work's actual mode clears permissionSync.
+    const reverted = await squads.setPermissionMode(current().id, 'acceptEdits')
+    expect(reverted.works[0]).toMatchObject({ permissionMode: 'acceptEdits', permissionSync: null })
+  })
+
+  it('records failed permissionSync without overwriting member options or interrupting work when live setOption fails', async () => {
+    await squads.start(taskId, true, { permissionMode: 'ask' })
+    await dispatch(id(2))
+    await releaseLeader()
+    const devId = current().works[0]!.conversationId!
+    const follow = vi.spyOn(chats, 'followSquadMode').mockRejectedValueOnce(new Error('cli rejected switch'))
+    try {
+      const updated = await squads.setPermissionMode(current().id, 'acceptEdits')
+      expect(updated.permissionMode).toBe('acceptEdits')
+      expect(updated.works[0]).toMatchObject({ state: 'running', permissionMode: 'ask', permissionSync: 'failed' })
+      expect(chats.get(devId).chatOptions?.permissionMode).toBe('ask')
+      expect(daemon.killed.some((entry) => entry.sessionId === chats.get(devId).sessionId)).toBe(false)
+    } finally {
+      follow.mockRestore()
+    }
+  })
+
+  it('waits for Claude CLI control_response before marking a switch applied, handles rejection, and delivers rapid round-trip switches', async () => {
+    await squads.start(taskId, true, { permissionMode: 'ask' })
+    await dispatch(id(2))
+    await releaseLeader()
+    const devId = current().works[0]!.conversationId!
+    const devSession = chats.get(devId).sessionId!
+    const optionReq = (index: number) => daemon.written(devSession).filter((frame) => JSON.stringify(frame).includes('set_permission_mode'))[index]
+
+    // CLI rejects the first switch: work must stay on ask with permissionSync = 'failed'.
+    daemon.answerOptions = false
+    const failing = squads.setPermissionMode(current().id, 'bypass')
+    await waitFor(() => Boolean(optionReq(0)))
+    const req0 = optionReq(0)
+    const req0Id = typeof req0 === 'object' && req0 !== null ? String(Reflect.get(req0, 'request_id')) : ''
+    daemon.emit(devSession, { type: 'control_response', response: { subtype: 'error', request_id: req0Id, error: 'mode switch denied' } })
+    const afterReject = await failing
+    expect(afterReject.works[0]).toMatchObject({ state: 'running', permissionMode: 'ask', permissionSync: 'failed' })
+    expect(chats.get(devId).chatOptions?.permissionMode).toBe('ask')
+
+    // Rapid bypass -> ask while the first control_response is still in flight: second waits in queue and reverts CLI to ask.
+    const toBypass = squads.setPermissionMode(current().id, 'bypass')
+    await waitFor(() => Boolean(optionReq(1)))
+    const toAsk = squads.setPermissionMode(current().id, 'ask')
+    const req1 = optionReq(1)
+    const req1Id = typeof req1 === 'object' && req1 !== null ? String(Reflect.get(req1, 'request_id')) : ''
+    daemon.emit(devSession, { type: 'control_response', response: { subtype: 'success', request_id: req1Id, response: { mode: 'bypassPermissions' } } })
+    daemon.emit(devSession, { type: 'system', subtype: 'status', status: null, permissionMode: 'bypassPermissions' })
+    await toBypass
+    await waitFor(() => Boolean(optionReq(2)))
+    const req2 = optionReq(2)
+    const req2Id = typeof req2 === 'object' && req2 !== null ? String(Reflect.get(req2, 'request_id')) : ''
+    expect(req2).toMatchObject({ request: { subtype: 'set_permission_mode', mode: 'default' } })
+    daemon.emit(devSession, { type: 'control_response', response: { subtype: 'success', request_id: req2Id, response: { mode: 'default' } } })
+    daemon.emit(devSession, { type: 'system', subtype: 'status', status: null, permissionMode: 'default' })
+    const afterRoundTrip = await toAsk
+    expect(afterRoundTrip.permissionMode).toBe('ask')
+    expect(afterRoundTrip.works[0]).toMatchObject({ permissionMode: 'ask', permissionSync: null })
+    expect(chats.get(devId).chatOptions?.permissionMode).toBe('ask')
+  })
+
+  it('syncs active develop work permissionMode and clears permissionSync when the CLI reports a mode change', async () => {
+    await squads.start(taskId, true, { permissionMode: 'ask' })
+    await dispatch(id(2))
+    await releaseLeader()
+    const devId = current().works[0]!.conversationId!
+    const devSession = chats.get(devId).sessionId!
+    daemon.answerOptions = false
+    const failing = squads.setPermissionMode(current().id, 'acceptEdits')
+    await waitFor(() => daemon.written(devSession).some((frame) => JSON.stringify(frame).includes('set_permission_mode')))
+    const req = daemon.written(devSession).find((frame) => JSON.stringify(frame).includes('set_permission_mode'))
+    const reqId = typeof req === 'object' && req !== null ? String(Reflect.get(req, 'request_id')) : ''
+    daemon.emit(devSession, { type: 'control_response', response: { subtype: 'error', request_id: reqId, error: 'temporary failure' } })
+    await failing
+    expect(current().works[0]).toMatchObject({ permissionMode: 'ask', permissionSync: 'failed' })
+
+    // Native CLI mode report updates both work and conversation state and clears the lag notice once aligned.
+    daemon.emit(devSession, { type: 'system', subtype: 'status', status: null, permissionMode: 'acceptEdits' })
+    await waitFor(() => current().works[0]?.permissionMode === 'acceptEdits' && current().works[0]?.permissionSync === null)
+    expect(chats.get(devId).chatOptions?.permissionMode).toBe('acceptEdits')
+  })
+
+  it('reports restartRequired for Antigravity agy-cli bypass transitions without interrupting running work', async () => {
+    const agy = adapterOf('antigravity')
+    const resolveBackend = vi.spyOn(agy, 'resolveBackend').mockResolvedValue('agy-cli')
+    const prepare = vi.spyOn(agy.launch!, 'prepare').mockResolvedValue({ command: 'agy', args: ['acp'] })
+    try {
+      squads.update(squad.id, { ...squad, members: squad.members.map((member) => member.id === id(2) || member.id === id(3) ? { ...member, agent: 'antigravity' } : member) })
+      await squads.start(taskId, true, { permissionMode: 'acceptEdits' })
+      await dispatch(id(2))
+      const sessionId = `pipe-${daemon.spawns.length + 1}`
+      complete(chats.get(leaderId()).sessionId!, 'delegated to Antigravity')
+      await waitFor(() => Boolean(frameSent(sessionId, 'initialize')))
+      daemon.emit(sessionId, { jsonrpc: '2.0', id: 'antigravity-init', result: { protocolVersion: 1, authMethods: [{ id: 'oauth-personal' }] } })
+      await waitFor(() => Boolean(frameSent(sessionId, 'authenticate')))
+      daemon.emit(sessionId, { jsonrpc: '2.0', id: 'antigravity-auth', result: {} })
+      await waitFor(() => Boolean(frameSent(sessionId, 'session/new')))
+      daemon.emit(sessionId, { jsonrpc: '2.0', id: 'antigravity-session', result: {
+        sessionId: 'agy-sess-1',
+        configOptions: [{ type: 'select', id: 'mode', name: 'Mode', category: 'mode', currentValue: 'accept-edits', options: [
+          { value: 'default', name: 'Ask' }, { value: 'accept-edits', name: 'Accept Edits' }, { value: 'auto', name: 'Auto' }, { value: 'plan', name: 'Plan' }
+        ] }]
+      } })
+      await waitFor(() => current().works[0]?.state === 'running')
+      const devId = current().works[0]!.conversationId!
+
+      const switched = await squads.setPermissionMode(current().id, 'bypass')
+      expect(switched.permissionMode).toBe('bypass')
+      expect(switched.works[0]).toMatchObject({ state: 'running', permissionMode: 'acceptEdits', permissionSync: 'restartRequired' })
+      expect(chats.get(devId).chatOptions?.permissionMode).toBe('acceptEdits')
+      expect(daemon.killed.some((entry) => entry.sessionId === sessionId)).toBe(false)
+    } finally {
+      prepare.mockRestore()
+      resolveBackend.mockRestore()
+    }
   })
 
   it('rejects dispatch by members, developer work by readers and execution with unfinished dependencies', async () => {

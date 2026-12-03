@@ -35,6 +35,8 @@ export function fakeChatDaemon() {
     deliver: (_event: DaemonEvent) => {},
     // Whether a new session answers the initialize request by itself, and with which models.
     answerInit: true,
+    // Whether option switches answer automatically (set false to test delayed or rejected acks).
+    answerOptions: true,
     models: FAKE_MODELS,
     // A stubborn process lets stop-sequence tests observe escalation before ending it explicitly.
     exitOnKill: true,
@@ -105,11 +107,18 @@ export function fakeChatDaemon() {
         }
         // A mode switch is taken as Claude takes it: acknowledged, then reported.
         const switched = /"request_id":"(antumi-option-\d+)","request":\{"subtype":"set_permission_mode","mode":"(\w+)"/.exec(text)
-        if (switched) {
+        if (switched && fake.answerOptions) {
           const [, requestId, mode] = switched
           queueMicrotask(() => {
             fake.emit(sessionId, { type: 'control_response', response: { subtype: 'success', request_id: requestId, response: { mode } } })
             fake.emit(sessionId, { type: 'system', subtype: 'status', status: null, permissionMode: mode })
+          })
+        }
+        const otherOption = /"request_id":"(antumi-option-\d+)","request":\{"subtype":"(set_model|apply_flag_settings)"/.exec(text)
+        if (otherOption && fake.answerOptions) {
+          const [, requestId] = otherOption
+          queueMicrotask(() => {
+            fake.emit(sessionId, { type: 'control_response', response: { subtype: 'success', request_id: requestId } })
           })
         }
         // Its checkpoints of the files: put back, or what would be, as Claude answers rewind_files.

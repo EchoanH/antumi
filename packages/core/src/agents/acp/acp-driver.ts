@@ -466,6 +466,10 @@ export class AcpDriver implements ChatDriver {
     return this.modeChanges.size > 0 || [...this.requests.values()].some((request) => ['session/set_config_option', 'session/set_mode', 'session/set_model'].includes(request.method))
   }
 
+  optionChanging(): boolean {
+    return this.changing()
+  }
+
   optionResult(frame: unknown): { pending: boolean; error: string | null } {
     const id = Frame.safeParse(frame).data?.id
     return id === undefined ? { pending: false, error: null } : { pending: this.requests.has(keyOf(id)), error: this.optionErrors.get(keyOf(id)) ?? null }

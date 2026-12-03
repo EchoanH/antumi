@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Squad, SquadRun, type Conversation } from '@antumi/protocol'
-import { clockText, memberProgress, orderedWorks, workHeadline } from './squad-progress'
+import { activePermissionLags, clockText, memberProgress, orderedWorks, workHeadline } from './squad-progress'
 
 const id = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`
 const squad = Squad.parse({ id: id(1), name: 'Delivery', leaderId: id(2), archivedAt: null, createdAt: 0, updatedAt: 0, members: [
@@ -54,5 +54,41 @@ describe('a squad run at a glance', () => {
     expect(clockText(192_000)).toBe('3:12')
     expect(clockText(3_725_000)).toBe('1:02:05')
     expect(clockText(-5)).toBe('0:00')
+  })
+
+  it('reports active develop works whose live CLI did not adopt the run mode, ignoring ended or read-only works', () => {
+    const lagged = SquadRun.parse({
+      ...run,
+      permissionMode: 'bypass',
+      allowBypass: true,
+      works: [
+        { ...work(30, id(3), 'completed', 100, 21), permissionMode: 'acceptEdits', permissionSync: 'afterTurn' },
+        { ...work(31, id(3), 'awaiting', 200, 22), permissionMode: 'acceptEdits', permissionSync: 'afterTurn' },
+        { ...work(32, id(4), 'running', 300, 23), capability: 'readOnly', permissionMode: 'ask', permissionSync: 'unsupported' }
+      ]
+    })
+    expect(activePermissionLags(lagged, {})).toEqual([
+      { workId: id(31), memberName: '开发', effectiveMode: 'acceptEdits', sync: 'afterTurn', awaiting: true, conversationId: id(22) }
+    ])
+    expect(activePermissionLags({ ...lagged, state: 'review' }, {})).toEqual([])
+    expect(activePermissionLags({ ...lagged, permissionMode: 'acceptEdits' }, {})).toEqual([])
+
+    // Legacy work without permissionSync still reports lag from its live conversation mode,
+    // while a work updated by observe() is not masked by an older conversation snapshot.
+    const legacy = SquadRun.parse({
+      ...run,
+      permissionMode: 'bypass',
+      allowBypass: true,
+      works: [work(31, id(3), 'running', 200, 22)]
+    })
+    const liveDev = { ...conversation(22, { turn: 'running' }), chatOptions: { permissionMode: 'acceptEdits', model: null, effort: null } }
+    expect(activePermissionLags(legacy, { [id(22)]: liveDev })).toEqual([
+      { workId: id(31), memberName: '开发', effectiveMode: 'acceptEdits', sync: null, awaiting: false, conversationId: id(22) }
+    ])
+    const observedCaughtUp = SquadRun.parse({
+      ...lagged,
+      works: [{ ...work(31, id(3), 'running', 200, 22), permissionMode: 'bypass', permissionSync: null }]
+    })
+    expect(activePermissionLags(observedCaughtUp, { [id(22)]: liveDev })).toEqual([])
   })
 })
