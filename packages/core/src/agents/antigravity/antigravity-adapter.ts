@@ -39,10 +39,12 @@ const command = (launch?: AgentLaunch) => {
 async function removeAntigravitySession(sessionId: string, backend: AntigravityBackend, home?: string): Promise<void> {
   if (!/^[\w-]+$/.test(sessionId)) return
   const data = backendDataDir(backend, home)
+  // Windows may hold SQLite handles briefly after process exit (same retry budget as removeScratchDir).
+  const retry = { force: true, maxRetries: 5, retryDelay: 200 }
   await Promise.all([
-    ...['.db', '.db-wal', '.db-shm', '.meta'].map((suffix) => rm(path.join(data, 'conversations', sessionId + suffix), { force: true, maxRetries: 3, retryDelay: 100 })),
-    rm(path.join(data, 'brain', sessionId), { force: true, recursive: true, maxRetries: 3, retryDelay: 100 }),
-    rm(path.join(data, 'annotations', sessionId + '.pbtxt'), { force: true, maxRetries: 3, retryDelay: 100 })
+    ...['.db', '.db-wal', '.db-shm', '.meta'].map((suffix) => rm(path.join(data, 'conversations', sessionId + suffix), retry)),
+    rm(path.join(data, 'brain', sessionId), { ...retry, recursive: true }),
+    rm(path.join(data, 'annotations', sessionId + '.pbtxt'), retry)
   ].map((removal) => removal.catch(() => {})))
 }
 

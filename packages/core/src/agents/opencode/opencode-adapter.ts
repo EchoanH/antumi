@@ -5,7 +5,7 @@ import { Rejection } from '../../rejection'
 import type { AgentAdapter, AgentStage } from '../agent-adapter'
 import { clearMcpReadyFile, mcpReadyFile, mcpReadyWithin, mcpServerReporting } from '../mcp-ready-file'
 import { OPENCODE_MODES, OpenCodeAcp } from './opencode-acp'
-import { detectOpenCode, opencodeCatalog, opencodeInstallation, requireOpenCode } from './opencode-cli'
+import { detectOpenCode, opencodeCatalog, opencodeCompatible, opencodeInstallation, requireOpenCode } from './opencode-cli'
 import { PROVIDER_KEY_ENV, PROVIDER_MARK_ENV } from '../../provider-launch'
 import { opencodeConfig, opencodeProviderModels } from './opencode-config'
 import { opencodeRewind } from './opencode-rewind'
@@ -25,7 +25,17 @@ export const opencode: AgentAdapter = {
     return [path.join(config, 'skill'), path.join(config, 'skills'), ...claude, path.join(os.homedir(), '.agents', 'skills')]
   },
   transcripts: opencodeTranscripts(),
-  maintenance: { packageName: '@opencode/cli', brew: { name: 'opencode', cask: false }, native: { roots: { darwin: ['.opencode/bin'], linux: ['.opencode/bin'] }, args: ['upgrade'], latestUrl: 'https://registry.npmjs.org/@opencode/cli/latest' } },
+  maintenance: {
+    packageName: '@opencode/cli',
+    brew: { name: 'opencode', cask: false },
+    native: {
+      roots: { darwin: ['.opencode/bin'], linux: ['.opencode/bin'] },
+      args: ['upgrade'],
+      // OpenCode 1.x's `upgrade` stays on 1.x unless `--major` is passed to migrate to 2.x.
+      extraArgs: (version) => version !== null && !opencodeCompatible(version) ? ['--major'] : [],
+      latestUrl: 'https://registry.npmjs.org/@opencode/cli/latest'
+    }
+  },
   createDriver: (stageId, options) => new OpenCodeAcp(stageId, options),
   // Extra projects and a vault it may write go in the ACP session's additionalDirectories, and
   // Antumi's MCP servers in its mcpServers (AcpDriver); the rest rides in its config.

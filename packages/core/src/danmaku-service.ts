@@ -98,7 +98,7 @@ export function danmakuPrompt(params: DanmakuGenerateParams): string {
     ...toneInstruction(params),
     'Requirements:',
     '- Reply in English. Each line 6-18 words, punchy, no markdown, no line breaks.',
-    '- Include at least 1 "progress" line about a concrete step or completed work, and 1 standout "highlight" or "spotlight" line.',
+    '- Include at least 2 "progress" lines about concrete steps or completed work, and 1 standout "highlight" or "spotlight" line grounded in real progress.',
     '- Lines are templates. Wherever a line would name the task, who is working, the current step, the step just finished, the minutes elapsed or the extra detail, write {title}, {actor}, {step}, {done}, {min} or {extra} instead (the snapshot fields of the same names), never the value itself. Use no other curly braces.',
     '- Output ONLY a JSON array of objects: [{"t":"{actor} just wrestled {done} into submission","v":"chatter|progress|highlight|spotlight","b":"short badge","s":0}].',
     '- "b" (<=12 chars) and "s" (snapshot index) are optional. No code fences, no explanation.',
@@ -108,7 +108,7 @@ export function danmakuPrompt(params: DanmakuGenerateParams): string {
     ...toneInstruction(params),
     '输出要求：',
     '- 用简体中文，每条 8–26 字，干脆利落，不含换行或 Markdown。',
-    '- 至少包含 1 条 v="progress"（点出已完成步骤或当前动作），以及 1–2 条 v="highlight" 或 v="spotlight"（全场最抽象/最亮眼的金句）。',
+    '- 重点围绕任务真实进度：至少包含 2–3 条 v="progress"（明确点出刚完成的步骤或当前动作），以及 1–2 条 v="highlight" 或 v="spotlight"（结合进度的亮眼金句），少写与进度无关的空话。',
     '- 弹幕是模板：凡要提到任务名、谁在干活、当前步骤、刚完成的步骤、已用分钟数或补充信息，一律写占位符 {title}、{actor}、{step}、{done}、{min}、{extra}（对应 snapshot 里同名字段），绝不写出它们的原文；除这几个占位符外不要用花括号。',
     '- 只输出纯 JSON 数组，不要解释、不要代码块包裹，格式：[{"t":"{actor} 刚把 {done} 摁进土里","v":"chatter|progress|highlight|spotlight","b":"可选短徽章","s":0}]。',
     '- b 为可选短标签（≤6字，如“进度”“暴击”“脑洞”“高光”），s 为对应快照下标。',
@@ -162,6 +162,45 @@ function normalizeEntry(raw: unknown, snapshotCount: number): DanmakuGeneratedLi
   }
 }
 
+// Scan top-level JSON objects ignoring braces inside string literals, so {title}/{step}
+// placeholders inside "t" do not break truncated-array recovery.
+function extractJsonObjects(text: string): unknown[] {
+  const recovered: unknown[] = []
+  let inString = false
+  let escaped = false
+  let depth = 0
+  let objectStart = -1
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      continue
+    }
+    if (ch === '{') {
+      if (depth === 0) objectStart = i
+      depth += 1
+    } else if (ch === '}' && depth > 0) {
+      depth -= 1
+      if (depth === 0 && objectStart >= 0) {
+        try {
+          recovered.push(JSON.parse(text.slice(objectStart, i + 1)))
+        } catch {
+          // Ignore malformed fragment.
+        }
+        objectStart = -1
+      }
+    }
+  }
+  return recovered
+}
+
 function extractJsonArray(text: string): unknown[] | null {
   const stripped = text.trim()
     .replace(/^```(?:json)?\s*/i, '')
@@ -186,16 +225,7 @@ function extractJsonArray(text: string): unknown[] | null {
 
   // Recover complete JSON objects from a truncated array if max_tokens cut the tail.
   if (start >= 0) {
-    const tail = stripped.slice(start)
-    const recovered: unknown[] = []
-    const objectMatches = tail.match(/\{[^{}]*\}/g) ?? []
-    for (const chunk of objectMatches) {
-      try {
-        recovered.push(JSON.parse(chunk))
-      } catch {
-        // Ignore incomplete fragment.
-      }
-    }
+    const recovered = extractJsonObjects(stripped.slice(start))
     if (recovered.length > 0) return recovered
   }
   return null

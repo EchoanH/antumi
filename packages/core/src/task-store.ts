@@ -579,7 +579,8 @@ export const MIGRATIONS = [
    ALTER TABLE discussion_posts ADD COLUMN initial INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE discussion_posts ADD COLUMN delivery TEXT;
    ALTER TABLE discussion_posts ADD COLUMN reply_to TEXT;
-   CREATE UNIQUE INDEX discussion_opening_post ON discussion_posts(discussion_id) WHERE initial = 1;`
+   CREATE UNIQUE INDEX discussion_opening_post ON discussion_posts(discussion_id) WHERE initial = 1;`,
+  `ALTER TABLE conversations ADD COLUMN project_group_path TEXT;`
 ]
 
 

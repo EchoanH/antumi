@@ -1,10 +1,11 @@
 import type { AgentAuthentication, AgentCliInstallation, AgentKind, ChatCatalog, ChatModel, ChatPermissionMode, EnvironmentCheck, FileRewind, KnowledgeBase } from '@antumi/protocol'
-import type { AgentCommand, AgentMcpServer, McpServer } from '../agent-command'
+import type { AccountAuthCommand, AgentCommand, AgentMcpServer, McpServer } from '../agent-command'
 import type { ChatDriver, ChatPreferences, ChatStageOptions } from '../chat-driver'
 import type { ResetCreditUse, UsageSource } from '../usage-source'
 import type { QuickAnswer } from '../model-metering'
 import type { ProviderLaunch } from '../provider-launch'
 import type { TranscriptSource } from '../agent-transcripts'
+import type { Rejection } from '../rejection'
 
 // What a chat stage's agent starts with, which its adapter turns into its own command line. The
 // stream carries every message, the handoff prompt included: none goes in argv.
@@ -76,7 +77,7 @@ export type AccountSupport = {
   // that sign in at that one, beside env(home). For sign-in only.
   site?(site: string): Record<string, string>
   // Managed runtimes may authenticate over their protocol instead of a CLI subcommand.
-  authCommand?(action: 'login' | 'logout', home?: string): Promise<AgentCommand & { backend?: string }>
+  authCommand?(action: 'login' | 'logout', home?: string): Promise<AccountAuthCommand>
   // Synchronizes credentials after a login terminal exits successfully.
   afterLogin?(home: string | undefined, backend?: string): Promise<void>
   // Preserves account data before its private folder is deleted.
@@ -112,6 +113,7 @@ export type SessionRewind = {
 
 // The stage an adapter's launch steps act for.
 export type AgentStage = { sessionsRoot: string; conversationId: string; stageId: string; planOnly: boolean }
+type PreparedLaunch = { command?: string; args?: readonly string[]; env?: Record<string, string>; unsetEnv?: readonly string[] }
 
 // Everything core knows of one agent beyond its descriptor: how to start it, speak to it, find it
 // and read its limits. Core asks the adapter rather than the agent's name, so an agent is added by
@@ -126,7 +128,15 @@ export interface AgentAdapter {
     // a newer one is still offered, with a way back.
     checkedVersion?: string
     brew?: { name: string; cask: boolean }
-    native?: { roots: Partial<Record<NodeJS.Platform, readonly string[]>>; args: readonly string[]; latestUrl?: string; tagPrefix?: string }
+    native?: {
+      roots: Partial<Record<NodeJS.Platform, readonly string[]>>
+      args: readonly string[]
+      // Extra flags appended when the installed version needs them (e.g. a major-version jump),
+      // kept only when `<subcommand> --help` advertises them.
+      extraArgs?: (version: string | null) => readonly string[]
+      latestUrl?: string
+      tagPrefix?: string
+    }
   }
   readonly kind: AgentKind
   // Resolves the active backend for a new stage.
@@ -213,9 +223,15 @@ export interface AgentAdapter {
     // arguments naming files the step wrote, and variables pointing at them. A file that must not
     // outlive the process goes in the stage's own private folder (stage-launch.ts), which core
     // removes once the process is gone.
-    prepare(stage: AgentStage, mcp: McpServer | undefined, launch: AgentLaunch): Promise<{ command?: string; args?: readonly string[]; env?: Record<string, string>; unsetEnv?: readonly string[] }>
+    prepare(stage: AgentStage, mcp: McpServer | undefined, launch: AgentLaunch): Promise<PreparedLaunch>
     // After its handshake, before its first message.
-    ready(stage: AgentStage): Promise<void>
+    ready(stage: AgentStage, signal?: AbortSignal): Promise<void>
+    // One more attempt after a readiness failure and confirmed exit, before any prompt was sent.
+    recovery?: {
+      reason: string
+      notice: string
+      prepare(stage: AgentStage, launch: AgentLaunch, failure: Rejection): Promise<PreparedLaunch>
+    }
   }
   // How its turns are handled beyond what its driver does.
   readonly turns?: {

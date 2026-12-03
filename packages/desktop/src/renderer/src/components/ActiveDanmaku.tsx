@@ -13,7 +13,7 @@ import {
 } from '../core-store'
 import { danmakuBacklogSummary, holdDanmakuEvents, releaseDanmakuBacklog } from '../danmaku-backlog'
 import { DanmakuActivityTracker, type DanmakuActivity, type DanmakuEvent, type DanmakuJumpTarget } from '../danmaku-events'
-import { DanmakuScheduler, type DanmakuContext } from '../danmaku-scheduler'
+import { DanmakuScheduler, type AwaitingStageEffect, type DanmakuContext } from '../danmaku-scheduler'
 import { useLocale } from '../i18n'
 import { hideReason } from '../pet-yield'
 import { usePreferences } from '../preferences'
@@ -58,7 +58,9 @@ export function ActiveDanmaku({ settingsOpen }: { settingsOpen: boolean }) {
   const stageRef = useRef<DanmakuStageHandle>(null)
   const trackerRef = useRef(new DanmakuActivityTracker())
   const runningRef = useRef<DanmakuActivity[]>([])
+  const activitiesRef = useRef<ReadonlyMap<string, DanmakuActivity>>(new Map())
   const backlogRef = useRef<DanmakuEvent[]>([])
+  const pendingSyncRef = useRef(false)
   const ctxRef = useRef<DanmakuContext>({ prefs, locale, reduced })
   ctxRef.current = { prefs, locale, reduced }
   const settingsOpenRef = useRef(settingsOpen)
@@ -78,6 +80,13 @@ export function ActiveDanmaku({ settingsOpen }: { settingsOpen: boolean }) {
   }
   const scheduler = schedulerRef.current
 
+  const applyStageEffect = useCallback((effect: AwaitingStageEffect) => {
+    const stage = stageRef.current
+    if (!stage) return
+    for (const key of effect.dismissKeys) stage.dismissAwaiting(key)
+    if (effect.updateCount) stage.updateAwaitingCount(effect.updateCount.key, effect.updateCount.queueMore)
+  }, [])
+
   // Nothing can be shown: what settles meanwhile waits in the backlog.
   const suspended = useCallback(() =>
     settingsOpenRef.current
@@ -92,22 +101,33 @@ export function ActiveDanmaku({ settingsOpen }: { settingsOpen: boolean }) {
   }, [])
 
   const release = useCallback(() => {
+    const ctx = ctxRef.current
+    if (pendingSyncRef.current) {
+      pendingSyncRef.current = false
+      applyStageEffect(scheduler.syncActivities(activitiesRef.current, ctx))
+    }
     if (backlogRef.current.length === 0) return
     const tracker = trackerRef.current
-    const { shown, folded } = releaseDanmakuBacklog(backlogRef.current, (key) => tracker.stateOf(key))
+    const { awaiting, shown, folded } = releaseDanmakuBacklog(backlogRef.current, (key) => tracker.stateOf(key))
     backlogRef.current = []
-    const ctx = ctxRef.current
     // Two banners a side fit, so the summary takes the side the others leave room on.
     if (folded) {
       const summary = danmakuBacklogSummary(folded, ctx.locale)
-      const bottom = shown.filter((event) => event.fromBackground && event.kind !== 'completed').length
+      const hasAwaiting = awaiting.length > 0 || scheduler.hasPendingAwaiting()
+      const bottom = shown.filter((event) => event.fromBackground && event.kind !== 'completed').length + (hasAwaiting ? 1 : 0)
       const top = shown.filter((event) => event.fromBackground && event.kind === 'completed').length
       const edge = top === bottom ? (summary.variant === 'milestone' ? 'top' : 'bottom') : top < bottom ? 'top' : 'bottom'
       scheduler.pushBanner(summary.text, summary.variant, edge, ctx)
     }
     // Each goes to the front of the queue, so the most pressing goes last.
-    scheduler.handleEvents([...shown].reverse(), runningRef.current, ctx)
-  }, [scheduler])
+    if (shown.length > 0) {
+      applyStageEffect(scheduler.handleEvents([...shown].reverse(), runningRef.current, ctx))
+    }
+    // Serialized confirmations: enqueue in order so only one appears first and the rest follow one by one.
+    if (awaiting.length > 0) {
+      applyStageEffect(scheduler.handleEvents(awaiting, runningRef.current, ctx))
+    }
+  }, [applyStageEffect, scheduler])
 
   const step = useCallback(() => {
     const stage = stageRef.current
@@ -124,7 +144,10 @@ export function ActiveDanmaku({ settingsOpen }: { settingsOpen: boolean }) {
       const item = scheduler.tick(runningRef.current, (key) => tracker.recentDoneFor(key), ctxRef.current, stage.visibleCount())
       if (item) stage.push(item)
     }
-    const quiet = runningRef.current.length === 0 && scheduler.pendingCount() === 0 && backlogRef.current.length === 0
+    const quiet = runningRef.current.length === 0
+      && scheduler.pendingCount() === 0
+      && backlogRef.current.length === 0
+      && !pendingSyncRef.current
     if (quiet && stage.idle()) stop()
   }, [release, scheduler, stop])
 
@@ -139,7 +162,7 @@ export function ActiveDanmaku({ settingsOpen }: { settingsOpen: boolean }) {
 
   const observe = useCallback(() => {
     const core = useCore.getState()
-    const { events, running } = trackerRef.current.observe({
+    const { events, running, activities } = trackerRef.current.observe({
       section: core.section,
       selectedId: core.selectedId,
       selectedConversationId: core.selectedConversationId,
@@ -151,12 +174,26 @@ export function ActiveDanmaku({ settingsOpen }: { settingsOpen: boolean }) {
       discussions: core.discussions
     }, ctxRef.current.prefs.scope)
     runningRef.current = running
-    if (events.length > 0) {
-      if (suspended()) backlogRef.current = holdDanmakuEvents(backlogRef.current, events)
-      else scheduler.handleEvents(events, running, ctxRef.current)
+    activitiesRef.current = activities
+    if (suspended()) {
+      pendingSyncRef.current = true
+      if (events.length > 0) backlogRef.current = holdDanmakuEvents(backlogRef.current, events)
+    } else {
+      applyStageEffect(scheduler.syncActivities(activities, ctxRef.current))
+      if (events.length > 0) applyStageEffect(scheduler.handleEvents(events, running, ctxRef.current))
     }
-    if (events.length > 0 || running.length > 0) kick()
-  }, [kick, scheduler, suspended])
+    if (events.length > 0 || running.length > 0 || scheduler.pendingCount() > 0) kick()
+  }, [applyStageEffect, kick, scheduler, suspended])
+
+  const handleJump = useCallback((target: DanmakuJumpTarget, awaitingKey?: string) => {
+    if (awaitingKey) scheduler.markAwaitingJumped(awaitingKey)
+    navigateToTarget(target)
+  }, [scheduler])
+
+  const handleDismiss = useCallback((awaitingKey: string) => {
+    applyStageEffect(scheduler.dismissAwaiting(awaitingKey, ctxRef.current))
+    kick()
+  }, [applyStageEffect, kick, scheduler])
 
   // The store, not hooks on it: a render for every chat update would be the costliest part.
   useEffect(() => {
@@ -196,21 +233,22 @@ export function ActiveDanmaku({ settingsOpen }: { settingsOpen: boolean }) {
     stageRef.current?.reskin(prefs.skin)
   }, [prefs.skin])
 
-  // Lines queued in the old voice would play on in it.
+  // Lines queued in the old voice would play on in it, while pending confirmations stay intact.
   const voiceRef = useRef(`${prefs.tone}:${persona}`)
   useEffect(() => {
     const voice = `${prefs.tone}:${persona}`
     if (voiceRef.current === voice) return
     voiceRef.current = voice
-    scheduler.clear()
+    scheduler.clear(true)
   }, [prefs.tone, persona, scheduler])
 
   const scopeRef = useRef(prefs.scope)
   useEffect(() => {
     if (scopeRef.current === prefs.scope) return
     scopeRef.current = prefs.scope
-    scheduler.clear()
+    scheduler.clear(false)
     backlogRef.current = []
+    pendingSyncRef.current = false
     trackerRef.current.reset()
     observe()
   }, [observe, prefs.scope, scheduler])
@@ -246,7 +284,8 @@ export function ActiveDanmaku({ settingsOpen }: { settingsOpen: boolean }) {
       paused={prefs.paused}
       reduced={reduced}
       suspended={settingsOpen}
-      onJump={navigateToTarget}
+      onJump={handleJump}
+      onDismiss={handleDismiss}
     />
   )
 }

@@ -12,9 +12,11 @@ const SHOWN_ON_RETURN = 2
 export type DanmakuBacklogCounts = Record<SettledDanmakuKind, number>
 
 export type DanmakuBacklogRelease = {
-  // Each its own banner, most pressing first.
+  // Still-awaiting background confirmations kept in order for serialized one-at-a-time display.
+  awaiting: DanmakuEvent[]
+  // Other settled work (failed / completed), each its own banner, most pressing first.
   shown: DanmakuEvent[]
-  // The rest, told in one banner.
+  // The rest of non-awaiting settled work, told in one banner.
   folded: DanmakuBacklogCounts | null
 }
 
@@ -35,19 +37,36 @@ export function releaseDanmakuBacklog(
   backlog: readonly DanmakuEvent[],
   stateOf: (key: string) => DanmakuActivity['state'] | null
 ): DanmakuBacklogRelease {
-  const kept = backlog
-    .filter((event) => event.kind !== 'awaiting' || stateOf(event.activity.key) === 'awaiting')
-    .map((event, index) => ({ event, index }))
+  const awaiting: DanmakuEvent[] = []
+  const others: { event: DanmakuEvent; index: number }[] = []
+
+  for (let index = 0; index < backlog.length; index++) {
+    const event = backlog[index]
+    if (!event) continue
+    if (event.kind === 'awaiting') {
+      if (stateOf(event.activity.key) !== 'awaiting') continue
+      if (event.fromBackground) {
+        awaiting.push(event)
+        continue
+      }
+    }
+    others.push({ event, index })
+  }
+
+  // Oldest waiting confirmation goes first so tasks waiting longest are confirmed in order.
+  awaiting.sort((a, b) => a.at - b.at)
+
+  const sortedOthers = others
     .sort((a, b) => rank(a.event) - rank(b.event) || b.event.at - a.event.at || b.index - a.index)
     .map(({ event }) => event)
-  const shown = kept.slice(0, SHOWN_ON_RETURN)
-  const rest = kept.slice(SHOWN_ON_RETURN)
-  if (rest.length === 0) return { shown, folded: null }
+  const shown = sortedOthers.slice(0, SHOWN_ON_RETURN)
+  const rest = sortedOthers.slice(SHOWN_ON_RETURN)
+  if (rest.length === 0) return { awaiting, shown, folded: null }
   const folded: DanmakuBacklogCounts = { awaiting: 0, failed: 0, completed: 0 }
   for (const event of rest) {
     if (isSettledDanmakuKind(event.kind)) folded[event.kind] += 1
   }
-  return { shown, folded }
+  return { awaiting, shown, folded }
 }
 
 export function danmakuBacklogSummary(counts: DanmakuBacklogCounts, locale: UiLocale): { text: string; variant: 'milestone' | 'alert' } {

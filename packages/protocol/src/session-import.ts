@@ -11,6 +11,7 @@ export const ExternalSession = z.object({
   agent: AgentKind,
   sessionId: z.string(),
   cwd: z.string(),
+  projectGroupPath: z.string().optional(),
   title: z.string(),
   firstPrompt: z.string(),
   startedAt: z.number(),

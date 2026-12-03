@@ -91,10 +91,11 @@ describe('parseDanmakuLines', () => {
     ])
   })
 
-  it('recovers complete items from a max_tokens truncated JSON array', () => {
-    const truncated = '[{"t":"第一条完整弹幕","v":"progress","b":"进度"},{"t":"第二条完整弹幕","v":"highlight"},{"t":"第三条被截断'
+  it('recovers complete items from a max_tokens truncated JSON array even when lines hold placeholders', () => {
+    const truncated = '[{"t":"{actor} 刚把 \\"{done}\\" 搞定","v":"progress","b":"进度","s":0},{"t":"「{title}」冲向 {step}","v":"highlight"},{"t":"第三条 {title} 被截断'
     const lines = parseDanmakuLines(truncated, 6, [SAMPLE_SNAP])
-    expect(lines.map((line) => line.text)).toEqual(['第一条完整弹幕', '第二条完整弹幕'])
+    expect(lines.map((line) => line.text)).toEqual(['{actor} 刚把 "{done}" 搞定', '「{title}」冲向 {step}'])
+    expect(lines[0]).toMatchObject({ variant: 'progress', badge: '进度', sourceIndex: 0 })
     expect(lines[1]?.variant).toBe('highlight')
   })
 

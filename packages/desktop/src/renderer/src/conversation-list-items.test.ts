@@ -67,6 +67,17 @@ describe('conversation list items', () => {
     expect(groupOf(chat(3), 'project')).toEqual({ label: '无项目', rank: 1 })
   })
 
+  it('groups imported checkouts with the original project and keeps a second project of the same name separate', () => {
+    const source = '/code/app'
+    const imported = chat(2, { projectPaths: ['/worktrees/ww-one'], projectGroupPath: source })
+    const items = [chat(1, { projectPaths: [source] }), imported, chat(3, { projectPaths: ['/worktrees/ww-two'], projectGroupPath: source }), chat(4, { projectPaths: ['/elsewhere/app'] })]
+    const groups = arrangeItems(items, 'project', 'created')
+    expect(groups.map(({ label, project }) => [label, project])).toEqual([['app', '/elsewhere/app'], ['app', source]])
+    expect(groups.find((group) => group.project === source)?.items.map(({ id }) => id)).toEqual([id(3), id(2), id(1)])
+    expect(itemMatches(imported, 'app')).toBe(true)
+    expect(itemMatches(imported, 'ww-one')).toBe(true)
+  })
+
   it('gives group chats a group of their own after the agents', () => {
     const groups = arrangeItems([chat(1), group(2), chat(3, { agent: 'codex' })], 'agent', 'recent')
     expect(groups.map((each) => [each.label, each.items.map((item) => item.id)])).toEqual([['Claude Code', [id(1)]], ['Codex', [id(3)]], ['群聊', [id(2)]]])

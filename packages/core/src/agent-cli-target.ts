@@ -79,6 +79,11 @@ export function desktopCli(file: string, platform: NodeJS.Platform): boolean {
   return platform === 'darwin' ? /\.app\/contents\//.test(normalized) : platform === 'win32' && /\/(?:windowsapps|(?:chatgpt|codex)(?: desktop)?\/(?:app\/)?resources)\//.test(normalized)
 }
 
+function advertisesFlag(help: string, flag: string): boolean {
+  const escaped = flag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(?:^|[\\s,|])${escaped}(?=$|[\\s,|=])`, 'm').test(help)
+}
+
 export async function resolveCliTarget(agent: AgentKind, environment: Environment, host: CliTargetHost = cliTargetHost): Promise<CliTarget | null> {
   const check = environment.checks.find((entry) => entry.tool === agent)
   const selected = check?.path
@@ -149,7 +154,15 @@ export async function resolveCliTarget(agent: AgentKind, environment: Environmen
         const entry = line.trimStart()
         return command.test(entry.startsWith(prefix) ? entry.slice(prefix.length).trimStart() : entry)
       })
-      if (advertised) return target('native', { command: selected, args: [...native.args] }, native.latestUrl ?? null, native.tagPrefix)
+      if (advertised) {
+        let args = [...native.args]
+        const extra = native.extraArgs?.(version) ?? []
+        if (extra.length) {
+          const subHelp = await host.run({ command: selected, args: [subcommand, '--help'] }, agent).catch(() => '')
+          if (extra.every((flag) => advertisesFlag(subHelp, flag))) args = [...args, ...extra]
+        }
+        return target('native', { command: selected, args }, native.latestUrl ?? null, native.tagPrefix)
+      }
     }
   }
   return target('unknown', null, null)

@@ -239,9 +239,10 @@ export class AgentCliMaintenance {
         else if (comparison > 0 && (!operation.target || (reached !== null && reached >= 0))) phase = 'succeeded'
         else if (comparison === 0) { phase = 'unchanged'; error = 'agent-cli-version-unchanged' }
         else error = 'agent-cli-target-not-reached'
+        if (after) this.targets.set(agent, after)
         this.update(agent, {
           currentVersion: after?.version ?? null, phase, error, checkedAt: this.now(), availability: phase === 'succeeded' && operation.target ? 'current' : this.status(agent).availability,
-          ...(after ? { compatibility: compatibility(after, this.status(agent).latestVersion) } : {})
+          ...(after ? { upgradeCommand: after.command && cliCommandText(after.command), compatibility: compatibility(after, this.status(agent).latestVersion) } : {})
         })
         this.release(agent)
         await this.deps.invalidate(agent)

@@ -46,39 +46,100 @@ export async function antigravityAccountSignedIn(home?: string, backend?: Antigr
   return hasAnyAntigravityCredential(home, backend)
 }
 
+// The one-file ACP launcher starts a worker from the same executable. A browser it launched
+// is NOT part of the server: never use taskkill /T. Pin each process handle before rechecking
+// its image, birth time and parent, so a recycled PID cannot identify a different process.
+const stopWindowsAcpWorkers = String.raw`
+$ErrorActionPreference = 'Stop'
+function Stop-AcpWorkers([Diagnostics.Process] $parent, [string] $image) {
+  $parentId = $parent.Id
+  foreach ($row in (Get-CimInstance Win32_Process -Filter "ParentProcessId=$parentId" -Property ProcessId,ExecutablePath)) {
+    if ($row.ExecutablePath -ine $image) { continue }
+    $worker = $null
+    try {
+      $worker = [Diagnostics.Process]::GetProcessById([int]$row.ProcessId)
+      $null = $worker.Handle
+      if ($worker.MainModule.FileName -ine $image -or $worker.StartTime -lt $parent.StartTime) { continue }
+      if (!(Get-CimInstance Win32_Process -Filter "ProcessId=$($worker.Id) AND ParentProcessId=$parentId" -Property ProcessId)) { continue }
+      Stop-AcpWorkers $worker $image
+      if (!$worker.HasExited) { $worker.Kill(); [void]$worker.WaitForExit(300) }
+    } catch [ArgumentException] { } catch [InvalidOperationException] { }
+    finally { if ($worker) { $worker.Dispose() } }
+  }
+}
+$root = [Diagnostics.Process]::GetProcessById([int]$env:ANTUMI_ACP_LAUNCHER_PID)
+try { $null = $root.Handle; Stop-AcpWorkers $root $root.MainModule.FileName } finally { $root.Dispose() }
+`
+
 // Run in a daemon-owned terminal so closing settings cannot interrupt browser authorization.
 // Only initialize/authenticate are sent: no session or model request is needed to sign in.
 export const antigravityLoginScript = String.raw`
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { createInterface } = require('node:readline');
-const child = spawn(process.argv[1], process.platform === 'linux' ? ['--uid='] : [], { stdio: ['pipe', 'pipe', 'inherit'] });
+const { ELECTRON_RUN_AS_NODE, ...childEnv } = process.env;
+const piped = process.platform === 'win32';
+const diagnostics = piped ? process.stdout : process.stderr;
+// A pipe has no tty to turn \n into a new line, and the terminal panel draws exactly what it gets.
+const write = text => diagnostics.write(piped ? String(text).replace(/\r?\n/g, '\r\n') : text);
+const report = message => write(message + '\n');
+const say = message => process.stdout.write(message + (piped ? '\r\n' : '\n'));
+const child = spawn(process.argv[1], process.platform === 'linux' ? ['--uid='] : [], { env: childEnv, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+// Never give a browser descended from ACP a handle into the daemon-owned terminal.
+child.stderr.on('data', write);
 let finished = false;
+let grace;
+function stopOwnedServer() {
+  if (child.pid && child.exitCode === null && child.signalCode === null) {
+    if (process.platform === 'win32') {
+      const shell = require('node:path').join(process.env.SystemRoot || 'C:/Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const stopped = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', ${JSON.stringify(stopWindowsAcpWorkers)}], {
+        windowsHide: true, stdio: 'ignore', timeout: 5000, env: { ...childEnv, ANTUMI_ACP_LAUNCHER_PID: String(child.pid) }
+      });
+      if (stopped.status !== 0) report('Could not confirm Antigravity worker cleanup.');
+      child.kill('SIGKILL');
+    } else {
+      // A one-file launcher forwards SIGTERM to its worker; SIGKILL would orphan it.
+      child.kill();
+      setTimeout(() => child.kill('SIGKILL'), 2000).unref();
+    }
+  }
+  child.stderr.off('data', write);
+  child.stderr.destroy();
+  child.stdout.destroy();
+  child.stdin.destroy();
+}
 function finish(code) {
   if (finished) return;
   finished = true;
   clearTimeout(timer);
-  child.kill();
   process.exitCode = code;
-  const force = setTimeout(() => child.kill('SIGKILL'), 2000);
-  force.unref();
+  // EOF lets the worker unwind and the launcher reap it, even when stdout is inherited.
+  child.stdin.end();
+  grace = setTimeout(stopOwnedServer, 2000);
+  grace.unref();
 }
-const timer = setTimeout(() => { console.error('Google sign-in timed out. Please retry.'); finish(1); }, 330000);
-child.on('error', (error) => { console.error(error.message); finish(1); });
-child.on('exit', (code) => { if (!finished) { clearTimeout(timer); process.exitCode = code || 1; } });
+const timer = setTimeout(() => { report('Google sign-in timed out. Please retry.'); finish(1); }, 330000);
+child.on('error', (error) => { report(error.message); finish(1); });
+child.on('close', (code) => {
+  clearTimeout(timer);
+  clearTimeout(grace);
+  if (!finished) process.exitCode = code || 1;
+});
 child.stdin.on('error', () => finish(1));
 process.on('SIGINT', () => finish(1));
 process.on('SIGTERM', () => finish(1));
 function send(id, method, params) { child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); }
 createInterface({ input: child.stdout }).on('line', (line) => {
+  if (finished) return;
   let frame;
   try { frame = JSON.parse(line); } catch { return; }
   if (frame.id !== 1 && frame.id !== 2) return;
-  if (frame.error) { console.error(frame.error.message || 'Google sign-in failed'); finish(1); return; }
+  if (frame.error) { report(frame.error.message || 'Google sign-in failed'); finish(1); return; }
   if (!('result' in frame)) return;
   if (frame.id === 1) {
-    console.log('Complete Google sign-in in your browser.');
+    say('Complete Google sign-in in your browser.');
     send(2, 'authenticate', { methodId: 'oauth-personal' });
-  } else { console.log('Google sign-in complete.'); finish(0); }
+  } else { say('Google sign-in complete.'); finish(0); }
 });
 send(1, 'initialize', { protocolVersion: 1, clientInfo: { name: 'antumi', version: '1' }, clientCapabilities: {} });
 `
@@ -91,10 +152,13 @@ export const antigravityAccounts: AccountSupport = {
   login: [],
   logout: [],
   authCommand: async (action, home) => {
+    // The packaged core's executable is Electron. Only its inline Node helpers need this flag.
+    const helperEnv: Record<string, string> = home ? { GEMINI_HOME: home } : {}
+    const nodeEnv = process.versions.electron ? { ...helperEnv, ELECTRON_RUN_AS_NODE: '1' } : helperEnv
     if (action === 'logout') return {
       command: process.execPath,
       args: ['-e', "const fs = require('node:fs'); const path = require('node:path'); const configured = process.env.GEMINI_HOME || process.argv[1]; const home = configured.startsWith('~/') ? path.join(require('node:os').homedir(), configured.slice(2)) : configured; for (const file of ['antigravity-acp/acp_token.json', 'antigravity-cli-acp/antigravity-oauth-token', 'antigravity-acp-meta.json']) fs.rmSync(path.join(home, file), { force: true });", defaultGeminiHome()],
-      ...(home ? { env: { GEMINI_HOME: home } } : {})
+      env: nodeEnv
     }
     const backend = await activeAntigravityBackend()
     await ensureOAuthSettings(backend, home)
@@ -102,7 +166,8 @@ export const antigravityAccounts: AccountSupport = {
       const command = agyCliCommand(await requireAgyCli(), home, true)
       return { ...command, backend, unsetEnv: [...ANTIGRAVITY_STRIPPED_ENV], env: { ...command.env, ...antigravityBrowserEnv() } }
     }
-    return { backend, unsetEnv: [...ANTIGRAVITY_STRIPPED_ENV], command: process.execPath, args: ['-e', antigravityLoginScript, await requireAntigravity()], env: { ...(home ? { GEMINI_HOME: home } : {}), PYTHONUNBUFFERED: '1', AGY_ACP_FORCE_FILE_STORAGE: '1', ...antigravityBrowserEnv() } }
+    // The Windows GUI executable has reliable stdout/exit status over pipes, not ConPTY.
+    return { backend, ...(process.platform === 'win32' ? { io: 'pipe' as const } : {}), unsetEnv: [...ANTIGRAVITY_STRIPPED_ENV], command: process.execPath, args: ['-e', antigravityLoginScript, await requireAntigravity()], env: { ...nodeEnv, PYTHONUNBUFFERED: '1', AGY_ACP_FORCE_FILE_STORAGE: '1', ...antigravityBrowserEnv() } }
   },
   afterLogin: async (home, backend) => {
     const resolved: AntigravityBackend = backend === 'agy-cli' || backend === 'managed-acp' ? backend : await activeAntigravityBackend()

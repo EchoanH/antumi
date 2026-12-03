@@ -204,6 +204,69 @@ describe('CLI install identity and release versions', () => {
     expect(await resolveCliTarget('codex', standalone, { ...native, canonical: async () => '/home/.codex/packages/standalone-other/bin/codex' })).toMatchObject({ channel: 'unknown', command: null })
   })
 
+  it.each(['darwin', 'linux'] as const)('adds --major when upgrading a native OpenCode 1.x installation that advertises it on %s', async (platform) => {
+    const selected = '/home/.opencode/bin/opencode'
+    const installed: Environment = { ...environment, checks: [{ tool: 'opencode', status: 'unknown', problem: 'incompatible-version', version: '1.19.6', path: selected, signedIn: null }] }
+    const calls: string[][] = []
+    const native = (version: string, upgradeHelp: string) => host({
+      platform,
+      canonical: async (file) => file,
+      run: async ({ command, args }) => {
+        if (command !== selected) throw new Error('missing')
+        calls.push(args)
+        if (args[0] === '--version') return version
+        if (args[0] === '--help') return 'Commands:\n  opencode upgrade [target]  upgrade opencode to the latest or a specific version'
+        if (args[0] === 'upgrade' && args[1] === '--help') return upgradeHelp
+        throw new Error(`unexpected args: ${args.join(' ')}`)
+      }
+    })
+    expect(await resolveCliTarget('opencode', installed, native('1.19.6', 'Options:\n  --major  upgrade to OpenCode 2 and remove OpenCode 1'))).toMatchObject({
+      channel: 'native',
+      version: '1.19.6',
+      command: { command: selected, args: ['upgrade', '--major'] },
+      latestUrl: 'https://registry.npmjs.org/@opencode/cli/latest'
+    })
+    expect(await resolveCliTarget('opencode', installed, native('1.19.6', '  -m, --major=true  upgrade to OpenCode 2'))).toMatchObject({
+      channel: 'native',
+      command: { command: selected, args: ['upgrade', '--major'] }
+    })
+    // Older 1.x builds without --major (or with only a similar prefix/suffix, or failing subcommand help) fall back to plain upgrade.
+    expect(await resolveCliTarget('opencode', installed, native('1.10.0', 'Options:\n  --major-only  unrelated\n  --foo--major  unrelated\n  --method  installation method'))).toMatchObject({
+      channel: 'native',
+      command: { command: selected, args: ['upgrade'] }
+    })
+    const failingSubHelp = host({
+      platform,
+      canonical: async (file) => file,
+      run: async ({ command, args }) => {
+        if (command !== selected) throw new Error('missing')
+        if (args[0] === '--version') return '1.10.0'
+        if (args[0] === '--help') return 'Commands:\n  opencode upgrade [target]  upgrade opencode'
+        throw new Error('subcommand help failed')
+      }
+    })
+    expect(await resolveCliTarget('opencode', installed, failingSubHelp)).toMatchObject({
+      channel: 'native',
+      command: { command: selected, args: ['upgrade'] }
+    })
+    // OpenCode 2.x already satisfies the requirement and never probes or passes --major.
+    calls.length = 0
+    expect(await resolveCliTarget('opencode', installed, native('2.4.4', ''))).toMatchObject({
+      channel: 'native',
+      version: '2.4.4',
+      command: { command: selected, args: ['upgrade'] }
+    })
+    expect(calls).not.toContainEqual(['upgrade', '--help'])
+    // Unknown version also avoids guessing --major.
+    calls.length = 0
+    expect(await resolveCliTarget('opencode', installed, native('', ''))).toMatchObject({
+      channel: 'native',
+      version: null,
+      command: { command: selected, args: ['upgrade'] }
+    })
+    expect(calls).not.toContainEqual(['upgrade', '--help'])
+  })
+
   it('reads versions only from successful official metadata responses', async () => {
     const target = await resolveCliTarget('codex', environment, host())
     if (!target) throw new Error('no target')

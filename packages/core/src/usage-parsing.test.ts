@@ -57,6 +57,19 @@ describe('parseCodexUsage', () => {
     ])
   })
 
+  it('classifies daily and monthly windows by duration', () => {
+    const usage = parseCodexUsage({
+      rate_limit: {
+        primary_window: { used_percent: 0, limit_window_seconds: 2_592_000, reset_at: 1_792_592_000 },
+        secondary_window: { used_percent: 15, limit_window_seconds: 86_400, reset_at: 1_790_086_400 }
+      }
+    })
+    expect(usage.windows).toEqual([
+      { kind: 'monthly', model: null, usedPercent: 0, windowMinutes: 43_200, resetsAt: 1_792_592_000_000 },
+      { kind: 'daily', model: null, usedPercent: 15, windowMinutes: 1_440, resetsAt: 1_790_086_400_000 }
+    ])
+  })
+
   it('falls back to primary = session and secondary = weekly', () => {
     const usage = parseCodexUsage({
       rate_limit: { primary_window: { used_percent: 1 }, secondary_window: { used_percent: 2, limit_window_seconds: 7 } }

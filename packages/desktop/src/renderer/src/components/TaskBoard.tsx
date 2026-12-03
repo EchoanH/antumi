@@ -1,14 +1,14 @@
 import { SourceUpdatesPanel, SourceCommentBadge } from './SourceUpdatesPanel'
 import { getLocale, localized, t, tr } from '../i18n'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type DragEvent, type ReactNode } from 'react'
 import { create } from 'zustand'
-import { AGENT_KINDS, type AgentKind, type Task } from '@antumi/protocol'
+import { AGENT_KINDS, type AgentKind, manualMoves, type Task, type TaskStatus } from '@antumi/protocol'
 import { timeAgo } from '../conversation-state'
 import { selectTask, setNewTaskOpen, useCore } from '../core-store'
 import { agentLabel, STATUS_LABEL } from '../labels'
 import { setPreference, TASK_SORTS, usePreferences } from '../preferences'
 import { isShortcut, recordingShortcut, useShortcutLabel } from '../keyboard-shortcuts'
-import { boardColumns, boardProjects, type BoardColumn, type BoardFilter, type TaskSort } from '../task-board'
+import { boardColumns, boardProjects, canDropOn, type BoardColumn, type BoardFilter, type TaskSort } from '../task-board'
 import { waitingOn } from '../task-waiting'
 import { saveTaskText } from '../unsaved-edits'
 import { ChatPicker } from './ChatPicker'
@@ -16,7 +16,7 @@ import { menuPoint, type MenuPoint } from './ContextMenu'
 import { AgentIcon } from './icons'
 import { projectName, projectNames } from './ProjectPicker'
 import { StatusIcon } from './StatusIcon'
-import { cardAction, TaskContextMenu, useChatTurn } from './TaskActions'
+import { cardAction, moveTask, TaskContextMenu, useChatTurn } from './TaskActions'
 import { TaskAlerts } from './TaskAlerts'
 import { openQuickAdd, TaskQuickAdd } from './TaskQuickAdd'
 import { TitleEditor } from './TitleEditor'
@@ -62,6 +62,24 @@ export function TaskBoard() {
   const now = Date.now()
   // The task just written down, lit for a moment where it lands.
   const [freshId, setFreshId] = useState<string | null>(null)
+  const [dragId, setDragId] = useState<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<TaskStatus | null>(null)
+
+  const endDrag = useCallback(() => {
+    setDragId(null)
+    setDropTarget(null)
+  }, [])
+  // Not text/plain: a text field the card passes over would take the task id as typed text.
+  const beginDrag = useCallback((id: string, event: DragEvent<HTMLElement>) => {
+    setDragId(id)
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('application/x-antumi-task', id)
+  }, [])
+  const dropOn = useCallback((status: TaskStatus, event: DragEvent<HTMLElement>) => {
+    event.preventDefault()
+    if (dragId !== null && canDropOn(tasks, dragId, status)) void moveTask(dragId, status)
+    endDrag()
+  }, [tasks, dragId, endDrag])
 
   // N writes a task down, unless it is being typed somewhere or a dialog or menu is up.
   useEffect(() => {
@@ -103,7 +121,24 @@ export function TaskBoard() {
       <TaskDependencies columns={columns}>
         <div className="task-board-columns">
           {columns.map((column) => (
-            <Column key={column.status} column={column} narrowed={narrowed} top={column.status === 'pending' && <TaskQuickAdd onCreated={setFreshId} />}>
+            <Column
+              key={column.status}
+              column={column}
+              narrowed={narrowed}
+              top={column.status === 'pending' && <TaskQuickAdd onCreated={setFreshId} />}
+              dropAllowed={dragId !== null && canDropOn(tasks, dragId, column.status)}
+              dropTarget={dropTarget === column.status}
+              onDragOver={(event) => {
+                if (dragId === null || !canDropOn(tasks, dragId, column.status)) return
+                event.preventDefault()
+                event.dataTransfer.dropEffect = 'move'
+                setDropTarget(column.status)
+              }}
+              onDragLeave={(event) => {
+                if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropTarget(null)
+              }}
+              onDrop={(event) => dropOn(column.status, event)}
+            >
               {column.tasks.map((task) => (
                 <TaskCard
                   key={task.id}
@@ -113,6 +148,10 @@ export function TaskBoard() {
                   fresh={freshId === task.id}
                   renaming={renamingId === task.id}
                   menuOpen={menu?.id === task.id}
+                  draggable={renamingId !== task.id && manualMoves(task.status).length > 0}
+                  dragging={dragId === task.id}
+                  onDragBegin={beginDrag}
+                  onDragEnd={endDrag}
                   onRenamed={() => setRenamingId(null)}
                   onMenu={(at) => setMenu({ id: task.id, at })}
                 />
@@ -128,10 +167,29 @@ export function TaskBoard() {
   )
 }
 
-function Column({ column, narrowed, top, children }: { column: BoardColumn; narrowed: boolean; top?: ReactNode; children: ReactNode }) {
+function Column({ column, narrowed, top, dropAllowed, dropTarget, onDragOver, onDragLeave, onDrop, children }: {
+  column: BoardColumn
+  narrowed: boolean
+  top?: ReactNode
+  dropAllowed: boolean
+  dropTarget: boolean
+  onDragOver: (event: DragEvent<HTMLElement>) => void
+  onDragLeave: (event: DragEvent<HTMLElement>) => void
+  onDrop: (event: DragEvent<HTMLElement>) => void
+  children: ReactNode
+}) {
   const hidden = column.total - column.tasks.length
   return (
-    <section className="task-board-column" aria-label={STATUS_LABEL[column.status]} data-status={column.status}>
+    <section
+      className="task-board-column"
+      aria-label={STATUS_LABEL[column.status]}
+      data-status={column.status}
+      data-drop-allowed={dropAllowed || undefined}
+      data-drop-target={dropTarget || undefined}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
       <h3 className="task-board-column-title">
         <StatusIcon status={column.status} decorative />
         <span>{STATUS_LABEL[column.status]}</span>
@@ -146,13 +204,17 @@ function Column({ column, narrowed, top, children }: { column: BoardColumn; narr
   )
 }
 
-function TaskCard({ task, tasks, now, fresh, renaming, menuOpen, onRenamed, onMenu }: {
+function TaskCard({ task, tasks, now, fresh, renaming, menuOpen, draggable, dragging, onDragBegin, onDragEnd, onRenamed, onMenu }: {
   task: Task
   tasks: Readonly<Record<string, Task>>
   now: number
   fresh: boolean
   renaming: boolean
   menuOpen: boolean
+  draggable: boolean
+  dragging: boolean
+  onDragBegin: (id: string, event: DragEvent<HTMLElement>) => void
+  onDragEnd: () => void
   onRenamed: () => void
   onMenu: (at: MenuPoint) => void
 }) {
@@ -171,6 +233,10 @@ function TaskCard({ task, tasks, now, fresh, renaming, menuOpen, onRenamed, onMe
       data-menu-open={menuOpen || undefined}
       data-fresh={fresh || undefined}
       data-abandoned={task.status === 'abandoned' || undefined}
+      data-dragging={dragging || undefined}
+      draggable={draggable}
+      onDragStart={(event) => onDragBegin(task.id, event)}
+      onDragEnd={onDragEnd}
       onClick={(event) => {
         if (!renaming && !(event.target instanceof Element && event.target.closest('.task-card-action'))) selectTask(task.id)
       }}

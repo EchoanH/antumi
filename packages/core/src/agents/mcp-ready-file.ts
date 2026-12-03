@@ -22,9 +22,9 @@ export async function clearMcpReadyFile(file: string): Promise<void> {
   await rm(file, { force: true })
 }
 
-export async function mcpReadyWithin(file: string, waitMs: number): Promise<boolean> {
+export async function mcpReadyWithin(file: string, waitMs: number, signal?: AbortSignal): Promise<boolean> {
   const until = Date.now() + waitMs
-  while (Date.now() < until) {
+  while (!signal?.aborted && Date.now() < until) {
     if (await access(file).then(() => true, () => false)) return true
     await new Promise((resolve) => setTimeout(resolve, 50))
   }

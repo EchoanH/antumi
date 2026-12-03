@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Task } from '@antumi/protocol'
-import { boardColumns, boardProjects, DONE_SHOWN, latestProjects, type BoardFilter } from './task-board'
+import { boardColumns, boardProjects, canDropOn, DONE_SHOWN, latestProjects, type BoardFilter } from './task-board'
 
 const task = (id: string, patch: Partial<Task> = {}): Task => ({
   id,
@@ -60,6 +60,25 @@ describe('task board', () => {
     expect(pending({ query: 'web-7' })).toEqual(['c'])
     expect(pending({ project: '/code/web' })).toEqual(['c', 'a'])
     expect(pending({ query: 'fix', agent: 'codex' })).toEqual(['b'])
+  })
+
+  it('only allows drops to statuses the move rules permit', () => {
+    const tasks = {
+      a: task('a', { status: 'pending' }),
+      b: task('b', { status: 'running' }),
+      c: task('c', { status: 'review' }),
+      d: task('d', { status: 'done' }),
+      e: task('e', { status: 'abandoned' })
+    }
+    for (const id of ['a', 'b', 'c']) {
+      expect(canDropOn(tasks, id, 'done')).toBe(true)
+      expect(canDropOn(tasks, id, 'pending')).toBe(false)
+      expect(canDropOn(tasks, id, 'running')).toBe(false)
+      expect(canDropOn(tasks, id, 'review')).toBe(false)
+    }
+    expect(canDropOn(tasks, 'd', 'pending')).toBe(false)
+    expect(canDropOn(tasks, 'e', 'done')).toBe(false)
+    expect(canDropOn(tasks, 'missing', 'done')).toBe(false)
   })
 
   it('lists the projects with the most tasks first', () => {

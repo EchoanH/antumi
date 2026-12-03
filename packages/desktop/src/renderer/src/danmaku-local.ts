@@ -311,6 +311,14 @@ function modeBadge(mode: DanmakuMode, badge?: string): string | undefined {
 
 const RECENT_WINDOW = 28
 
+// Prefers templates whose {done}/{step} placeholders match real data on this activity, so the
+// first step does not awkwardly fill "上一步" when a concrete {title}/{step} line fits.
+function matchesRealProgress(template: string, activity: DanmakuActivity, recentDone: readonly string[]): boolean {
+  if (template.includes('{done}') && recentDone.length === 0) return false
+  if (template.includes('{step}') && !activity.action) return false
+  return true
+}
+
 // Built-in templates and the lines a model wrote earlier, played at no cost.
 export class LocalDanmakuBank {
   private readonly recent: string[] = []
@@ -351,23 +359,25 @@ export class LocalDanmakuBank {
 
   // The saved lines that may be played for this kind of moment over this activity. Once something
   // has settled, only a line written for that very moment fits, never one for a step in between.
-  savedFor(voice: DanmakuVoice, kind: DanmakuEventKind, activity: DanmakuActivity, locale: UiLocale): DanmakuCorpusEntry[] {
+  savedFor(voice: DanmakuVoice, kind: DanmakuEventKind, activity: DanmakuActivity, locale: UiLocale, recentDone: readonly string[] = []): DanmakuCorpusEntry[] {
     if (voice.tone === 'custom' && !voice.persona) return []
     const settled = isSettledDanmakuKind(kind)
-    const values = danmakuTemplateValues(activity, [], locale)
-    return this.saved[voice.tone].filter((entry) =>
+    const values = danmakuTemplateValues(activity, recentDone, locale)
+    const eligible = this.saved[voice.tone].filter((entry) =>
       entry.locale === locale
       && (voice.tone !== 'custom' || entry.persona === voice.persona)
       && (entry.kind === kind || (!settled && entry.kind === undefined))
       && fits(entry.text, values))
+    const grounded = eligible.filter((entry) => matchesRealProgress(entry.text, activity, recentDone))
+    return grounded.length > 0 ? grounded : eligible
   }
 
-  pick(voice: DanmakuVoice, kind: DanmakuEventKind, activity: DanmakuActivity, locale: UiLocale): DanmakuDraft {
+  pick(voice: DanmakuVoice, kind: DanmakuEventKind, activity: DanmakuActivity, locale: UiLocale, recentDone: readonly string[] = []): DanmakuDraft {
     this.pickCounter += 1
 
     // Every other line is a saved one when any fits, so they mix with the built-in ones.
     if (this.pickCounter % 2 === 0) {
-      const picked = this.pickFromSaved(this.savedFor(voice, kind, activity, locale))
+      const picked = this.pickFromSaved(this.savedFor(voice, kind, activity, locale, recentDone))
       if (picked) {
         return {
           template: picked.text,
@@ -382,7 +392,9 @@ export class LocalDanmakuBank {
     const table = voice.tone === 'encourage'
       ? (locale === 'en' ? ENCOURAGE_EN : ENCOURAGE_ZH)
       : (locale === 'en' ? ROAST_EN : ROAST_ZH)
-    const pool = table[kind]
+    const allPool = table[kind]
+    const grounded = allPool.filter((spec) => matchesRealProgress(spec.template, activity, recentDone))
+    const pool = grounded.length > 0 ? grounded : allPool
 
     let chosen: LineSpec = pool[this.cursor % pool.length] ?? { template: '{title}', variant: 'chatter' }
     for (let i = 0; i < pool.length; i++) {

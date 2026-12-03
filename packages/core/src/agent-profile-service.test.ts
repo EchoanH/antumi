@@ -94,6 +94,32 @@ describe('reusable agent roles and delegated work', () => {
     expect(() => profiles.save({ name: 'Cursor helper', agent: 'cursor', audience: 'channels' })).toThrow(expect.objectContaining({ reason: 'agent-no-lockdown' }))
   })
 
+  it('does not cancel a later turn’s delegation when the scoped interrupt waited in the operation queue', async () => {
+    const dispatch = profiles.dispatch(parentId, reviewer.id, 'next turn')
+    let current = true
+    const stale = profiles.cancelForParent(parentId, () => current)
+    current = false
+    const call = await dispatch
+    await stale
+    expect(store.call(call.id).state).not.toBe('cancelled')
+    await profiles.cancelForParent(parentId)
+    expect(store.call(call.id).state).toBe('cancelled')
+  })
+
+  it('finishes a cancellation it started but rechecks the turn before cancelling the next delegation', async () => {
+    const first = await profiles.dispatch(parentId, reviewer.id, 'first')
+    const second = await profiles.dispatch(parentId, reviewer.id, 'second')
+    let current = true
+    const patch = store.patchCall.bind(store)
+    vi.spyOn(store, 'patchCall').mockImplementation((id, update) => {
+      if (update.state === 'cancelled') current = false
+      return patch(id, update)
+    })
+    await profiles.cancelForParent(parentId, () => current)
+    expect([first, second].filter((call) => store.call(call.id).state === 'cancelled')).toHaveLength(1)
+    await profiles.cancelForParent(parentId)
+  })
+
   it.each(['gemini', 'kimi'] as const)('rejects unsupported read-only role saves for %s', (agent) => {
     const error = expect.objectContaining({ reason: 'agent-read-only-unsupported' })
     expect(() => profiles.save({ name: 'Reader', agent })).toThrow(error)

@@ -230,4 +230,43 @@ describe('CLI maintenance lifecycle', () => {
     finish(); await call
     expect(deps.terminals.upgradeCli).not.toHaveBeenCalled()
   })
+
+  it('refreshes the cached target and upgradeCommand after reconcile so multi-step upgrades proceed without target-changed errors', async () => {
+    const { service, sessions, deps } = setup()
+    const pathBin = '/home/.opencode/bin/opencode'
+    const makeTarget = (version: string, args: string[]): CliTarget => ({
+      agent: 'opencode',
+      path: pathBin,
+      identity: JSON.stringify({ pathBin, args }),
+      version,
+      channel: 'native',
+      command: { command: pathBin, args },
+      latestUrl: 'https://registry.npmjs.org/@opencode/cli/latest'
+    })
+    let current = makeTarget('1.10.0', ['upgrade'])
+    deps.resolve.mockImplementation(async () => current)
+    deps.latest.mockResolvedValue('2.4.4')
+
+    expect((await service.list('opencode'))[0]).toMatchObject({ availability: 'available', upgradeCommand: `${pathBin} upgrade` })
+    // Step 1: older 1.x upgrades to 1.19.6 (not yet at 2.4.4), which now advertises --major.
+    expect((await service.upgrade('opencode')).terminal).not.toBeNull()
+    current = makeTarget('1.19.6', ['upgrade', '--major'])
+    sessions[0]!.exited = true; sessions[0]!.exitCode = 0
+    await service.reconcile()
+    expect((await service.list('opencode'))[0]).toMatchObject({
+      phase: 'error', error: 'agent-cli-target-not-reached', currentVersion: '1.19.6',
+      upgradeCommand: `${pathBin} upgrade --major`
+    })
+
+    // Step 2: clicking upgrade again uses the refreshed target instead of failing with target-changed.
+    expect((await service.upgrade('opencode')).terminal).not.toBeNull()
+    expect(deps.terminals.upgradeCli).toHaveBeenLastCalledWith('opencode', expect.any(String), { command: pathBin, args: ['upgrade', '--major'] })
+    current = makeTarget('2.4.4', ['upgrade'])
+    sessions[1]!.exited = true; sessions[1]!.exitCode = 0
+    await service.reconcile()
+    expect((await service.list('opencode'))[0]).toMatchObject({
+      phase: 'succeeded', currentVersion: '2.4.4', availability: 'current',
+      upgradeCommand: `${pathBin} upgrade`
+    })
+  })
 })

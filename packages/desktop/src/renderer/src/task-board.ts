@@ -1,5 +1,5 @@
 import { getLocale } from './i18n'
-import { shortTaskId, type AgentKind, type Task, type TaskStatus } from '@antumi/protocol'
+import { checkMove, shortTaskId, type AgentKind, type Task, type TaskStatus } from '@antumi/protocol'
 import type { Preferences } from './preferences'
 
 export type TaskSort = Preferences['taskSort']
@@ -19,6 +19,13 @@ const COMPARE: Record<TaskSort, (a: Task, b: Task) => number> = {
   recent: (a, b) => b.updatedAt - a.updatedAt,
   created: (a, b) => b.createdAt - a.createdAt,
   title: (a, b) => a.title.localeCompare(b.title, getLocale())
+}
+
+// A card may only be dropped where the status rules allow a manual move. The board
+// asks protocol rather than encoding the transitions a second time.
+export function canDropOn(tasks: Readonly<Record<string, Task>>, id: string, target: TaskStatus): boolean {
+  const task = tasks[id]
+  return task !== undefined && checkMove(task, target) === null
 }
 
 // By title, issue key or the start of the task id, ignoring case.

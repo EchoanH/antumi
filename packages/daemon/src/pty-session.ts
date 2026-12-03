@@ -12,7 +12,8 @@ export function startPty({ command, args, cwd, env, unsetEnv }: Launch, cols: nu
   // older system one garbles them.
   const proc = pty.spawn(launch.file, launch.args, { name: 'xterm-256color', cwd, cols, rows, env: launch.env, useConptyDll: process.platform === 'win32' })
   proc.onData(events.output)
-  proc.onExit(({ exitCode }) => events.exit(exitCode))
+  // ConPTY can close without a status. Report an unknown failure, not a missing exit event.
+  proc.onExit(({ exitCode }) => events.exit(exitCode ?? -1))
   return {
     pid: proc.pid,
     write: (data) => proc.write(data),

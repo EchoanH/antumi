@@ -75,6 +75,7 @@ type Live = ChatStage & {
   exitedEarly: { code: number } | null
   stderr: string
   activity: ChatTurnActivity
+  interruptTurnKey: string | null
   turnStartedAt: number | null
   lastTurn: NonNullable<Conversation['lastTurn']> | null
   settledTurns: Set<string>
@@ -201,6 +202,7 @@ export class ChatHost {
       exitedEarly: null,
       stderr: '',
       activity: driver.activity(),
+      interruptTurnKey: null,
       turnStartedAt: null,
       lastTurn: null,
       settledTurns: new Set(driver.items.list().filter((item) => item.kind === 'turn').map((item) => item.id)),
@@ -322,6 +324,10 @@ export class ChatHost {
       if (item.kind === 'turn' || (item.kind === 'user' && !item.steer)) break
     }
     return ''
+  }
+
+  interruptTurnKey(conversationId: string): string | null {
+    return this.liveOf(conversationId)?.interruptTurnKey ?? null
   }
 
   turnStartedAt(conversationId: string): number | null {
@@ -981,7 +987,9 @@ export class ChatHost {
     }
     const ref = live.driver.activeTurnRef?.()
     const turnStartedAt = ref ? live.driver.items.get(`u:${ref}`)?.at ?? null : null
-    const turnStartChanged = live.turnStartedAt !== turnStartedAt
+    const interruptTurnKey = live.driver.interruptTurnKey?.() ?? null
+    const turnStartChanged = live.turnStartedAt !== turnStartedAt || live.interruptTurnKey !== interruptTurnKey
+    live.interruptTurnKey = interruptTurnKey
     live.turnStartedAt = turnStartedAt
     const progress = changed.deltas.length > 0 || changed.items.some((item) => item.kind === 'assistant' || item.kind === 'reasoning' || item.kind === 'tool' || item.kind === 'approval' || item.kind === 'question' || (item.kind === 'notice' && item.id !== `silent:${live.driver.activeTurnRef?.()}`))
     this.watchSilence(live, progress)

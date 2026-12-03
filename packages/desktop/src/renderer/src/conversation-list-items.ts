@@ -101,14 +101,16 @@ export function sortItems(items: readonly ListItem[], sort: SortBy): ListItem[] 
   return [...items].sort(COMPARE[sort])
 }
 
-// Groups keep a fixed order where there is one (running first, agents as listed, group chats after
-// them); projects go by name, with what has no project last. An item belongs to its primary project,
-// where its agents work; the others only lend it folders.
+function primaryProject(item: ListItem): string | undefined {
+  return (item.kind === 'conversation' ? item.conversation.projectGroupPath : undefined) ?? fields(item).projectPaths[0]
+}
+
+// Projects go by name, with what has no project last.
 export function groupOf(item: ListItem, by: Exclude<GroupBy, 'none'>): { label: string; rank: number } {
   switch (by) {
     case 'project': {
-      const { projectPaths } = fields(item)
-      return { label: primaryProjectName(projectPaths), rank: projectPaths.length > 0 ? 0 : 1 }
+      const project = primaryProject(item)
+      return { label: primaryProjectName(project ? [project] : []), rank: project ? 0 : 1 }
     }
     case 'agent':
       return item.kind !== 'discussion'
@@ -133,11 +135,12 @@ export function arrangeItems(items: readonly ListItem[], by: GroupBy, sort: Sort
   const groups = new Map<string, ItemGroup>()
   for (const item of rest) {
     const { label, rank } = groupOf(item, by)
-    const project = by === 'project' ? fields(item).projectPaths[0] : undefined
+    const project = by === 'project' ? primaryProject(item) : undefined
+    const key = project ? `project:${project}` : `group:${label}`
     const mark = by === 'agent' ? (item.kind !== 'discussion' ? { agent: item.conversation.agent } : { discussions: true as const }) : {}
-    const group = groups.get(label) ?? { key: `group:${label}`, label, rank, items: [], ...(project ? { project } : {}), ...mark }
+    const group = groups.get(key) ?? { key, label, rank, items: [], ...(project ? { project } : {}), ...mark }
     group.items.push(item)
-    groups.set(label, group)
+    groups.set(key, group)
   }
   return [...top, ...[...groups.values()].sort((a, b) => a.rank - b.rank || (a.label ?? '').localeCompare(b.label ?? '', getLocale()))]
 }
@@ -153,5 +156,7 @@ export function shownRows<T extends { id: string }>(items: T[], selected: string
 export function itemMatches(item: ListItem, query: string): boolean {
   const needle = query.toLowerCase()
   const { title, projectPaths } = fields(item)
-  return [title, ...projectPaths.map(projectName)].some((text) => text.toLowerCase().includes(needle))
+  const project = primaryProject(item)
+  return [title, ...projectPaths.map(projectName), ...(project && project !== projectPaths[0] ? [projectName(project)] : [])]
+    .some((text) => text.toLowerCase().includes(needle))
 }

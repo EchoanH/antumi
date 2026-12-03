@@ -429,9 +429,12 @@ export class AgentProfileService {
     })
   }
 
-  async cancelForParent(id: string): Promise<void> {
+  async cancelForParent(id: string, stillCurrent?: () => boolean): Promise<void> {
     await this.serially(async () => {
+      if (stillCurrent?.() === false) return
       for (const call of this.store.calls(id)) {
+        // Stopping an earlier child can outlive the parent turn that requested it.
+        if (stillCurrent?.() === false) return
         if (agentCallOpen(call)) await this.stopChild(call)
         if (agentCallOpen(call) || !call.delivered) await this.end(call.id, { state: agentCallOpen(call) ? 'cancelled' : call.state, delivered: true })
       }

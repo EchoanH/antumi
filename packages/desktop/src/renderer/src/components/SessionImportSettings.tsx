@@ -8,11 +8,24 @@ import { AgentIcon, CheckIcon, ChevronRightIcon, RefreshIcon } from './icons'
 import { Spinner } from './Spinner'
 import { projectName } from './ProjectPicker'
 import { useExternalSessions } from '../external-sessions'
+import { sessionProjectPath } from '../resumable-sessions'
 import { Toggle } from './SettingsControls'
 import { ChatPicker } from './ChatPicker'
 
 const keyOf = (session: ExternalSession) => `${session.agent}:${session.sessionId}`
 const selectable = (session: ExternalSession) => session.problem === null && session.status !== 'imported'
+
+// The input is ordered by recency, so each project appears where its newest session does.
+export function sessionImportGroups(sessions: readonly ExternalSession[]): Map<string, ExternalSession[]> {
+  const groups = new Map<string, ExternalSession[]>()
+  for (const session of sessions) {
+    const project = sessionProjectPath(session)
+    const members = groups.get(project)
+    if (members) members.push(session)
+    else groups.set(project, [session])
+  }
+  return groups
+}
 
 // Each source's history becomes a conversation in the folder it ran in.
 export function SessionImportSettings() {
@@ -46,22 +59,15 @@ export function SessionImportSettings() {
   const needle = query.trim().toLowerCase()
   const visible = (sessions ?? []).filter((session) => (agent === 'all' || session.agent === agent)
     && (!hideImported || session.status !== 'imported')
-    && (!needle || [session.title, session.firstPrompt, session.cwd].some((text) => text.toLowerCase().includes(needle))))
-  // By folder, the folder with the latest session first.
-  const byCwd = new Map<string, ExternalSession[]>()
-  for (const session of visible) {
-    const members = byCwd.get(session.cwd)
-    if (members) members.push(session)
-    else byCwd.set(session.cwd, [session])
-  }
-  const groups = [...byCwd]
+    && (!needle || [session.title, session.firstPrompt, session.cwd, sessionProjectPath(session)].some((text) => text.toLowerCase().includes(needle))))
+  const groups = [...sessionImportGroups(visible)]
   const picked = (sessions ?? []).filter((session) => chosen.has(keyOf(session)) && selectable(session))
-  const isExpanded = (cwd: string) => expanded.get(cwd) ?? Boolean(needle)
+  const isExpanded = (project: string) => expanded.get(project) ?? Boolean(needle)
   const visibleKeys = new Set(visible.map(keyOf))
   const hiddenPicked = picked.filter((session) => !visibleKeys.has(keyOf(session))).length
   const expandAll = (open: boolean) => setExpanded((current) => {
     const next = new Map(current)
-    groups.forEach(([cwd]) => next.set(cwd, open))
+    groups.forEach(([project]) => next.set(project, open))
     return next
   })
 
@@ -120,15 +126,15 @@ export function SessionImportSettings() {
       {groups.length > 0 && (
         <div className="session-import-list-actions">
           <span className="session-import-summary">{t('SessionImportSettings.summary', { folders: groups.length, count: visible.length })}</span>
-          <button type="button" className="button ghost" disabled={groups.every(([cwd]) => isExpanded(cwd))} onClick={() => expandAll(true)}>{t('SessionImportSettings.expandAll')}</button>
-          <button type="button" className="button ghost" disabled={groups.every(([cwd]) => !isExpanded(cwd))} onClick={() => expandAll(false)}>{t('SessionImportSettings.collapseAll')}</button>
+          <button type="button" className="button ghost" disabled={groups.every(([project]) => isExpanded(project))} onClick={() => expandAll(true)}>{t('SessionImportSettings.expandAll')}</button>
+          <button type="button" className="button ghost" disabled={groups.every(([project]) => !isExpanded(project))} onClick={() => expandAll(false)}>{t('SessionImportSettings.collapseAll')}</button>
         </div>
       )}
       {sessions === null ? <p className="settings-empty">{t('SessionImportSettings.scanning')}</p>
         : visible.length === 0 ? <p className="settings-empty">{sessions.length ? t('SessionImportSettings.noneMatch') : t('SessionImportSettings.none')}</p>
-          : groups.map(([cwd, members]) => (
-            <SessionImportGroup key={cwd} cwd={cwd} members={members} chosen={chosen} busy={busy} expanded={isExpanded(cwd)} toggle={toggle}
-              onExpand={() => setExpanded((current) => new Map(current).set(cwd, !isExpanded(cwd)))} />
+          : groups.map(([project, members]) => (
+            <SessionImportGroup key={project} project={project} members={members} chosen={chosen} busy={busy} expanded={isExpanded(project)} toggle={toggle}
+              onExpand={() => setExpanded((current) => new Map(current).set(project, !isExpanded(project)))} />
           ))}
       {/* The outcome where the import was asked for: the rows it took leave the list, so up there it went unseen. */}
       <div className="session-import-actions">
@@ -151,8 +157,8 @@ export function SessionImportSettings() {
   )
 }
 
-export function SessionImportGroup({ cwd, members, chosen, busy, expanded, toggle, onExpand }: {
-  cwd: string
+export function SessionImportGroup({ project, members, chosen, busy, expanded, toggle, onExpand }: {
+  project: string
   members: ExternalSession[]
   chosen: ReadonlySet<string>
   busy: boolean
@@ -169,11 +175,11 @@ export function SessionImportGroup({ cwd, members, chosen, busy, expanded, toggl
       <div className="session-import-folder">
         <input type="checkbox" checked={all} disabled={!available.length || busy} onChange={(event) => toggle(available, event.target.checked)}
           ref={(input) => { if (input) input.indeterminate = selected > 0 && !all }}
-          aria-label={t('SessionImportSettings.selectFolder', { value1: projectName(cwd) })} />
+          aria-label={t('SessionImportSettings.selectFolder', { value1: projectName(project) })} />
         <button type="button" className="session-import-folder-toggle" aria-expanded={expanded} aria-controls={listId} onClick={onExpand}>
           <ChevronRightIcon />
-          <span className="settings-project-name">{projectName(cwd)}</span>
-          <span className="settings-project-path mono" title={cwd}>{cwd}</span>
+          <span className="settings-project-name">{projectName(project)}</span>
+          <span className="settings-project-path mono" title={project}>{project}</span>
           <span className="session-import-count">{t('SessionImportSettings.sessionCount', { count: members.length })}</span>
           {selected > 0 && <span className="session-import-selected">{t('SessionImportSettings.selectedCount', { count: selected })}</span>}
         </button>
@@ -186,7 +192,7 @@ export function SessionImportGroup({ cwd, members, chosen, busy, expanded, toggl
               <input type="checkbox" checked={chosen.has(key) && selectable(session)} disabled={!selectable(session) || busy}
                 onChange={(event) => toggle([key], event.target.checked)} aria-label={t('SessionImportSettings.select', { value1: session.title })} />
               <span className="session-import-agent" title={agentLabel(session.agent)}><AgentIcon agent={session.agent} /></span>
-              <span className="session-import-title" title={session.firstPrompt}>{session.title}</span>
+              <span className="session-import-title" title={session.cwd === project ? session.firstPrompt : `${session.firstPrompt}\n${session.cwd}`}>{session.title}</span>
               {session.source && <span className="session-import-badge">{t(session.source === 'desktop' ? 'SessionImportSettings.desktop' : 'SessionImportSettings.cli')}</span>}
               {session.continuation === 'handoff' && <span className="session-import-badge" title={t('SessionImportSettings.handoffHint')}>{t('SessionImportSettings.handoff')}</span>}
               {session.problem === 'missing-cwd' && <span className="session-import-badge">{t('SessionImportSettings.missingFolder')}</span>}

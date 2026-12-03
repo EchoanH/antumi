@@ -19,7 +19,12 @@ export function checkStatusText(check: EnvironmentCheck): string {
   if (check.status === 'missing') return t('AgentPicker.notInstalled')
   if (check.requiresStandaloneCli) return t('environmentText.standaloneCliRequired')
   const outdated = isAgentKind(check.tool) ? agentDescriptor(check.tool, getLocale()).environment.outdated : undefined
-  if (check.status === 'unknown') return outdated && check.problem === 'incompatible-version' ? `${outdated.status}（${check.version ?? ''}）` : t('environmentText.foundVersionUnknown')
+  if (check.status === 'unknown') {
+    if (outdated && check.problem === 'incompatible-version') {
+      return check.version ? t('environmentText.incompatibleVersion', { status: outdated.status, version: check.version }) : outdated.status
+    }
+    return t('environmentText.foundVersionUnknown')
+  }
   return check.version ? t('environmentText.installed', { value1: check.version }) : t('InstalledAgentsSettings.installed')
 }
 

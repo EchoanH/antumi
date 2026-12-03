@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { ProviderEndpoint } from '@antumi/protocol'
 
 // One request to a model provider, as an agent would send it over that wire: what testing a
@@ -7,11 +8,21 @@ import type { ProviderEndpoint } from '@antumi/protocol'
 
 // headers: the provider's own (ModelProvider.headers), under the ones the wire needs.
 export type ProviderCall = { endpoint: ProviderEndpoint; apiKey: string; model: string; headers?: Readonly<Record<string, string>> }
+export type AskProviderOptions = {
+  maxTokens?: number
+  timeoutMs?: number
+  fetchImpl?: typeof fetch
+  // Notifies callers (such as a multi-endpoint probe) when a gateway required a temporary routing
+  // session header, so subsequent requests in the same probe can send it up front.
+  onSessionHeader?: (name: string, value: string) => void
+}
 export type ProviderReply =
   | { ok: true; text: string; usage: { input: number; output: number } | null; status: number; latencyMs: number }
   | { ok: false; status: number | null; message: string; latencyMs: number }
 
 const MESSAGE_LIMIT = 300
+const OPENCODE_SESSION_HEADER = 'x-opencode-session'
+const MISSING_OPENCODE_SESSION = /x-opencode-session|MissingSessionID/i
 export const CLAUDE_1M_CONTEXT = 1_000_000
 const CLAUDE_1M_SUFFIX = /(?:\s*\[1m\])+$/i
 
@@ -41,7 +52,7 @@ type Built = { url: string; headers: Record<string, string>; body: unknown }
 
 // The provider's headers under the ones a request needs: one the request sets, in any case, is
 // the request's alone.
-export function withProviderHeaders(own: Readonly<Record<string, string>>, needed: Record<string, string>): Record<string, string> {
+export function withProviderHeaders(own: Readonly<Record<string, string>>, needed: Readonly<Record<string, string>>): Record<string, string> {
   const taken = new Set(Object.keys(needed).map((name) => name.toLowerCase()))
   return { ...Object.fromEntries(Object.entries(own).filter(([name]) => !taken.has(name.toLowerCase()))), ...needed }
 }
@@ -101,19 +112,47 @@ export function failureText(text: string, apiKey: string): string {
   return redacted.length > MESSAGE_LIMIT ? `${redacted.slice(0, MESSAGE_LIMIT)}…` : redacted
 }
 
-export async function askProvider(call: ProviderCall, prompt: string, { maxTokens = 16, timeoutMs = 30_000, fetchImpl = fetch }: { maxTokens?: number; timeoutMs?: number; fetchImpl?: typeof fetch } = {}): Promise<ProviderReply> {
+const hasHeader = (headers: Readonly<Record<string, string>>, target: string) =>
+  Object.keys(headers).some((name) => name.toLowerCase() === target.toLowerCase())
+
+// Gateways such as OpenCode Go reject inference requests without a routing session header; retry
+// once with an ephemeral id only when the caller has not already supplied one.
+const needsOpenCodeSession = (status: number, text: string, headers: Readonly<Record<string, string>>) =>
+  status === 400 && !hasHeader(headers, OPENCODE_SESSION_HEADER) && MISSING_OPENCODE_SESSION.test(text)
+
+export async function askProvider(call: ProviderCall, prompt: string, { maxTokens = 16, timeoutMs = 30_000, fetchImpl = fetch, onSessionHeader }: AskProviderOptions = {}): Promise<ProviderReply> {
   const { url, headers, body } = build(call, prompt, maxTokens)
+  const payload = JSON.stringify(body)
   const started = Date.now()
   const elapsed = () => Date.now() - started
-  let response: Response
-  try {
-    response = await fetchImpl(url, { method: 'POST', headers, body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(timeoutMs) })
-  } catch (error) {
-    const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
-    const reason = timedOut ? `${Math.round(timeoutMs / 1000)} 秒内没有回应` : `连不上 ${new URL(url).host}：${error instanceof Error ? error.message : String(error)}`
-    return { ok: false, status: null, message: failureText(reason, call.apiKey), latencyMs: elapsed() }
+  // One deadline shared across the initial attempt and any session-header retry.
+  const signal = AbortSignal.timeout(Math.max(0, Math.trunc(timeoutMs)))
+
+  const send = async (requestHeaders: Record<string, string>): Promise<{ response: Response; text: string } | ProviderReply> => {
+    try {
+      if (signal.aborted) throw signal.reason
+      const response = await fetchImpl(url, { method: 'POST', headers: requestHeaders, body: payload, redirect: 'error', signal })
+      const text = await response.text().catch(() => '')
+      return { response, text }
+    } catch (error) {
+      const timedOut = signal.aborted || (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'))
+      const reason = timedOut ? `${Math.round(timeoutMs / 1000)} 秒内没有回应` : `连不上 ${new URL(url).host}：${error instanceof Error ? error.message : String(error)}`
+      return { ok: false, status: null, message: failureText(reason, call.apiKey), latencyMs: elapsed() }
+    }
   }
-  const text = await response.text().catch(() => '')
+
+  let attempt = await send(headers)
+  if ('ok' in attempt) return attempt
+  if (!attempt.response.ok && needsOpenCodeSession(attempt.response.status, attempt.text, headers)) {
+    const sessionId = `ses_antumi_${randomUUID()}`
+    const retried = await send({ ...headers, [OPENCODE_SESSION_HEADER]: sessionId })
+    if ('ok' in retried) return retried
+    if (retried.response.ok || !(retried.response.status === 400 && MISSING_OPENCODE_SESSION.test(retried.text))) {
+      onSessionHeader?.(OPENCODE_SESSION_HEADER, sessionId)
+    }
+    attempt = retried
+  }
+  const { response, text } = attempt
   if (!response.ok) return { ok: false, status: response.status, message: failureText(text || response.statusText, call.apiKey), latencyMs: elapsed() }
   let parsed: Record<string, unknown> | null = null
   try {

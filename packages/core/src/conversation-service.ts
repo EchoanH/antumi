@@ -140,7 +140,7 @@ function forkTakeover(agent: AgentKind, fork: ForkPoint, decision: RouteDecision
   if (nativeFork === 'latest' && fork.latest) return 'whole'
   return nativeFork === 'any' && fork.at !== null ? 'at' : null
 }
-type OpeningChat = { sessionId: string; stop: Promise<void> | null }
+type OpeningChat = { sessionId: string; stop: Promise<void> | null; abort: AbortController }
 type PendingLaunch = { agent: AgentKind; opening: OpeningChat | null; finished: Promise<void> }
 
 // A chat page stops adding older stages once it holds this many items.
@@ -741,7 +741,7 @@ export class ConversationService {
     agent: AgentKind,
     projectPaths: readonly string[],
     allowBypass?: boolean,
-    start: { permissionMode?: string; model?: string; effort?: string; worktree?: boolean; branch?: string; deferStart?: boolean; deferWorkspace?: boolean; helperOf?: string; modelProvider?: string; profile?: AgentProfile; parentId?: string; callId?: string; readOnly?: boolean; referencePaths?: readonly string[]; unlisted?: boolean; investigation?: { source: TaskSource; title: string; automaticId?: string } ; channel?: ConversationChannel; title?: string; account?: string } = {},
+    start: { permissionMode?: string; model?: string; effort?: string; worktree?: boolean; branch?: string; deferStart?: boolean; deferWorkspace?: boolean; helperOf?: string; modelProvider?: string; profile?: AgentProfile; parentId?: string; callId?: string; readOnly?: boolean; referencePaths?: readonly string[]; unlisted?: boolean; investigation?: { source: TaskSource; title: string; automaticId?: string } ; channel?: ConversationChannel; title?: string; account?: string; projectGroupPath?: string } = {},
     routine: { id: string; title: string } | null = null,
     id: string = randomUUID(),
     discussion: { id: string; title: string } | null = null,
@@ -819,7 +819,7 @@ export class ConversationService {
         if (head) starts[project] = head
       }
     }
-    const created = this.store.create(agent, workspace, projects, id, starts, null, routine, discussion, null, start.investigation ?? null)
+    const created = this.store.create(agent, workspace, projects, id, starts, null, routine, discussion, null, start.investigation ?? null, start.projectGroupPath)
     if (deferredWorkspace) this.store.setWorkspacePreparation(id, { projects: resolved.projects, worktree, ...(branch ? { branch } : {}) })
     if (start.modelProvider) this.store.setModelProvider(id, start.modelProvider)
     if (start.profile) this.store.setProfile(id, start.profile, start.parentId ?? null, start.callId ?? null)
@@ -835,7 +835,7 @@ export class ConversationService {
     if (model || effort || start.account) this.store.setChatOptions(id, { [agent]: { model, effort, ...(start.account ? { account: start.account } : {}) } })
     // The paths as picked, not resolved: the same strings a task stores for them. Not a worktree
     // Antumi laid out for a delegated member (start.unlisted): no one picks that again.
-    if (!start.unlisted) this.projects.remember(picked)
+    if (!start.unlisted) this.projects.remember(start.projectGroupPath ? [start.projectGroupPath] : picked)
     // The agent starts once setup ends; a failure shows in its tab, with no first message to tell the agent in.
     if (made.length && setups.length && this.worktreeSetup) {
       this.changed(created)
@@ -1611,6 +1611,10 @@ export class ConversationService {
     return done.canRewind && !done.error ? preview : done
   }
 
+  setImportedProjectGroup(id: string, cwd: string, projectGroupPath: string): void {
+    if (this.store.setImportedProjectGroup(id, cwd, projectGroupPath)) this.changed(this.get(id))
+  }
+
   // A session the agent ran outside Antumi, taken in as a stage that has ended, on that session: the
   // next start resumes it, as it would a stage of Antumi's own. title: what the session was called.
   importStage(id: string, agent: AgentKind, providerSessionId: string | null, transcript: Transcript, title: { text: string; locked: boolean } | null = null, update?: { stageId: string; order: readonly string[] }, origin?: { account?: string | null; backend?: string | null }): Conversation {
@@ -1847,7 +1851,8 @@ export class ConversationService {
     provider?: ProviderLaunch,
     // The agent account it runs on otherwise; the stage's account says which.
     account?: AccountLaunch | null,
-    beforeStart?: () => void
+    beforeStart?: () => void,
+    recoveryFailure?: Rejection
   ): Promise<Conversation> {
     const { id } = current
     const { agent } = stage
@@ -1878,6 +1883,7 @@ export class ConversationService {
     }
     const { options } = this.chatStage(current, stage, forkAt, knowledgeBase, userMcp)
     const { launch } = adapterOf(agent)
+    const recovery = locked ? undefined : launch?.recovery
     const agentStage = this.agentStage(id, stage)
     // Running as an agent (a profile's, a squad's member or its leader, a chat platform's asker),
     // it starts without its CLI's own memory, which is the user's; a conversation of the user's own
@@ -1936,7 +1942,9 @@ export class ConversationService {
       let env = command.env ?? {}
       let unsetEnv = [...(command.unsetEnv ?? [])]
       if (launch) {
-        const prepared = await launch.prepare(agentStage, options.mcp, agentLaunch)
+        const prepared = recovery && recoveryFailure
+          ? await recovery.prepare(agentStage, agentLaunch, recoveryFailure)
+          : await launch.prepare(agentStage, options.mcp, agentLaunch)
         if (prepared.command) command.command = prepared.command
         if (prepared.args) command.args = [...command.args, ...prepared.args]
         if (prepared.env) env = { ...env, ...prepared.env }
@@ -1972,6 +1980,10 @@ export class ConversationService {
         ? new Rejection('daemon-outdated', 'the running daemon predates chat mode; restart it')
         : error
     }
+    const pending = this.launching.get(id)
+    const opening: OpeningChat = { sessionId, stop: null, abort: new AbortController() }
+    let retry: Rejection | undefined
+    let checkingReady = false
     try {
       this.store.attachStage(stage.id, sessionId)
       this.changed(this.store.update(id, { agent, sessionId }))
@@ -1982,22 +1994,23 @@ export class ConversationService {
         }])
       }
       const opened = this.chatStage(current, stage, forkAt, knowledgeBase, userMcp)
-      const pending = this.launching.get(id)
-      const opening: OpeningChat = { sessionId, stop: null }
       if (pending) pending.opening = opening
       try {
         await this.chats.open(opened, sessionId, 0, true)
+        checkingReady = true
+        await launch?.ready(agentStage, opening.abort.signal)
+        checkingReady = false
       } finally {
         // Authentication can finish just as stop arrives. Honour a confirmed stop before any
         // handoff or first message, and keep the launch reserved until its cleanup is done.
         if (opening.stop && await opening.stop.then(() => true, () => false)) {
           throw new Rejection('chat-start-cancelled', '智能体启动已取消')
         }
-        if (pending) pending.opening = null
       }
+      if (pending) pending.opening = null
       const retired = this.rememberedOnProvider(this.store.chatOptions(id)[agent], opened.options.providerModels, adapterOf(agent))
       if (retired.dropped) this.chats.updateNotice(opened, { dir: 'note', at: Date.now(), level: 'info', id: `provider-model:${stage.id}`, text: `服务商不再提供上次用的模型 ${retired.dropped}，这次改用它的默认模型 ${retired.instead ?? ''}`.trim() })
-      await launch?.ready(agentStage)
+      if (recoveryFailure && recovery) this.chats.updateNotice(opened, { dir: 'note', at: Date.now(), level: 'info', text: recovery.notice })
       this.store.markLaunchPending(stage.id, null)
       if (handoff && !handoff.deferred) {
         const message = handoffMessage(handoff.path, handoff.note)
@@ -2005,13 +2018,24 @@ export class ConversationService {
       }
     } catch (error) {
       if (current.autoInvestigationId && handoff?.ref && this.sourceDeliveryReceipt(id, handoff.ref, 'uncertain')) throw error
+      const retryFailure = checkingReady && !recoveryFailure && recovery && error instanceof Rejection && error.reason === recovery.reason ? error : undefined
       try {
         this.store.markLaunchPending(stage.id, Date.now())
       } finally {
         this.chats.forget(sessionId, stage.id)
+        // The daemon acknowledges a kill before the process exits. Wait for the exit before starting a replacement.
+        if (retryFailure) await this.stopAgent(sessionId).catch((failure: unknown) => this.failedLaunchRecovery(id, failure))
         await this.stopFailedLaunch(stage, sessionId).catch((failure: unknown) => this.failedLaunchRecovery(id, failure))
       }
-      throw error
+      if (opening.stop && await opening.stop.then(() => true, () => false)) throw new Rejection('chat-start-cancelled', '智能体启动已取消')
+      if (!retryFailure || this.store.stage(stage.id) || this.store.pendingLaunch(id) || this.store.get(id)?.sessionId) throw error
+      retry = retryFailure
+    } finally {
+      if (pending) pending.opening = null
+    }
+    if (retry) {
+      const replacement = this.store.startStage(id, agent, stage.providerSessionId, stage.receivedSequence, randomUUID(), stage.planOnly, stage.route, stage.account, stage.backend, stage.workspacePath)
+      return this.startChat(current, replacement, resume, handoff, readable, forkAt, provider, account, beforeStart, retry)
     }
     // Only move queued messages after startup can no longer delete the new stage on rollback.
     const previous = this.store.stages(id).filter((candidate) => candidate.id !== stage.id).at(-1)
@@ -3049,7 +3073,19 @@ export class ConversationService {
     })
   }
 
-  async interrupt(id: string): Promise<void> {
+  matchesInterruptTurn(id: string, sessionId: string, key: string): boolean {
+    const current = this.get(id)
+    return current.sessionId === sessionId && current.chat?.interruptTurnKey === key
+  }
+
+  async interrupt(id: string, target?: { sessionId: string; interruptTurnKey: string }): Promise<void> {
+    if (target) {
+      if (!this.matchesInterruptTurn(id, target.sessionId, target.interruptTurnKey)) return
+      this.chats.cancelAsks(id)
+      // A failed write is not consent to end this process. Only the explicit follow-up may do so.
+      await this.chats.interrupt(id)
+      return
+    }
     if (this.launching.get(id)?.opening) {
       await this.stop(id)
       return
@@ -3187,7 +3223,7 @@ export class ConversationService {
     if (pending) {
       const { opening } = pending
       if (!opening) throw new Rejection('conversation-running')
-      opening.stop ??= this.stopAgent(opening.sessionId).catch((error: unknown) => {
+      opening.stop ??= this.stopAgent(opening.sessionId).then(() => opening.abort.abort()).catch((error: unknown) => {
         opening.stop = null
         throw error
       })
@@ -3537,6 +3573,10 @@ export class ConversationService {
     const request = turn ? this.chats.request(conversation.id) : null
     const doing = turn === 'running' ? this.chats.doing(conversation.id) : null
     const betweenTurns = turn === 'running' && this.chats.betweenTurns(conversation.id)
+    const starting = this.launching.has(conversation.id) || this.configurationChanges.has(conversation.id)
+    const activeKey = turn && turn !== 'idle' && !betweenTurns && !starting ? this.chats.interruptTurnKey(conversation.id) : null
+    // Managed calls, teams and startup cancellation keep their existing stop workflows.
+    const interruptTurnKey = activeKey && !conversation.agentCallId && !conversation.squadRunId && !this.squadLeader?.(conversation) ? activeKey : null
     const providerId = conversation.modelProvider ?? null
     const route = providerId === null ? null : conversationRoute(providerId, this.routeFor(conversation, conversation.agent), this.providers?.get(providerId)?.name ?? this.store.latestStage(conversation.id, conversation.agent)?.route?.name ?? null)
     const preparing = this.preparingOf(conversation)
@@ -3546,10 +3586,10 @@ export class ConversationService {
       ...(this.delegationStatus ? { delegation: this.delegationStatus(conversation.id) } : {}),
       ...(this.delegationDelivery ? { delegationDelivery: this.delegationDelivery.status(conversation.id) } : {}),
       ...(preparing ? { preparing } : {}),
-      starting: this.launching.has(conversation.id) || this.configurationChanges.has(conversation.id),
+      starting,
       lastTurn: this.chats.lastTurn(conversation.id),
       chat: turn ? {
-        turn, ...(turn !== 'idle' ? { turnStartedAt: this.chats.turnStartedAt(conversation.id) } : {}),
+        turn, ...(interruptTurnKey ? { interruptTurnKey } : {}), ...(turn !== 'idle' ? { turnStartedAt: this.chats.turnStartedAt(conversation.id) } : {}),
         ...(suggestion ? { suggestion } : {}),
         ...(request ? { request } : {}), ...(doing ? { doing } : {}), ...(betweenTurns ? { betweenTurns } : {})
       } : null,

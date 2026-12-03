@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -10,9 +10,11 @@ import { ConversationStore } from '../../conversation-store'
 import { fakeChatDaemon } from '../../fake-chat-agent'
 import { ProjectRegistry } from '../../project-registry'
 import { TaskStore } from '../../task-store'
+import { mcpReadyWithin } from '../mcp-ready-file'
 import { PI_CONFIG_ENV, PI_EXTENSION_SOURCE } from './pi-extension'
 
 vi.mock('./pi-cli', async (original) => ({ ...await original<object>(), requirePi: vi.fn(async () => '/fake/pi'), piCatalog: vi.fn(async () => null) }))
+vi.mock('../mcp-ready-file', { spy: true })
 const Frame = z.looseObject({ id: z.string().optional(), type: z.string(), message: z.string().optional() })
 const Spawn = z.object({ command: z.string(), args: z.array(z.string()), env: z.record(z.string(), z.string()) })
 const MODEL = { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', provider: 'anthropic', reasoning: true, input: ['text', 'image'], contextWindow: 200000 }
@@ -75,7 +77,7 @@ beforeEach(() => {
   }
 })
 
-afterEach(() => { vi.unstubAllEnvs(); projects.close(); store.close(); tasks.close(); rmSync(root, { recursive: true, force: true }) })
+afterEach(() => { vi.mocked(mcpReadyWithin).mockReset(); vi.unstubAllEnvs(); projects.close(); store.close(); tasks.close(); rmSync(root, { recursive: true, force: true }) })
 
 const spawn = (index: number) => Spawn.parse(daemon.spawns[index])
 const turns = (id: string) => service.chatPage(id).items.filter((item) => item.kind === 'turn')
@@ -98,6 +100,67 @@ it('starts Pi in RPC mode with Antumi extension, written for this start, and its
   expect(JSON.parse(env[PI_CONFIG_ENV] ?? '{}')).toMatchObject({ mode: 'ask', servers: { antumi: { command: 'node', args: expect.arrayContaining(['--ready-on-list']) } } })
   await service.send(created.id, 'hello'); await settle()
   expect(service.chatPage(created.id).items.filter((item) => item.kind === 'assistant').map((item) => item.kind === 'assistant' && item.text)).toEqual(['echo: hello'])
+})
+
+it('releases Pi after an MCP timeout and sends the first prompt once from the isolated retry', async () => {
+  vi.mocked(mcpReadyWithin).mockResolvedValueOnce(false)
+  daemon.exitOnKill = false
+  const profile = path.join(root, 'pi-account')
+  mkdirSync(profile)
+  writeFileSync(path.join(profile, 'auth.json'), '{}')
+  writeFileSync(path.join(profile, 'models.json'), '{"providers":{}}')
+  writeFileSync(path.join(profile, 'mcp.json'), '{"mcpServers":{"antumi":{"enabled":false}}}')
+  writeFileSync(path.join(profile, 'settings.json'), '{"extensions":["-builtin:mcp"]}')
+
+  const created = await service.create('pi', [], undefined, { deferStart: true })
+  const starting = service.continue(created.id)
+  await vi.waitFor(() => expect(daemon.killed).toHaveLength(1))
+  expect(daemon.spawns).toHaveLength(1)
+  daemon.exit('pipe-1', 143)
+  await starting
+  await service.send(created.id, 'first')
+  await settle()
+
+  expect(daemon.spawns).toHaveLength(2)
+  expect(daemon.released).toContain('pipe-1')
+  expect(service.stages(created.id)).toHaveLength(1)
+  expect(spawn(0).args).not.toContain('--no-extensions')
+  const { args, env } = spawn(1)
+  const isolated = env.PI_CODING_AGENT_DIR!
+  expect(args).toEqual(expect.arrayContaining(['--no-extensions', 'builtin:mcp', '--no-approve', '--session-dir']))
+  expect(isolated).not.toBe(profile)
+  expect(readFileSync(path.join(isolated, 'auth.json'), 'utf8')).toBe('{}')
+  expect(readFileSync(path.join(isolated, 'models.json'), 'utf8')).toBe('{"providers":{}}')
+  expect(existsSync(path.join(isolated, 'mcp.json'))).toBe(false)
+  expect(existsSync(path.join(isolated, 'settings.json'))).toBe(false)
+  expect(daemon.writes.filter(({ frame }) => Frame.parse(frame).type === 'prompt')).toEqual([
+    { sessionId: 'pipe-2', frame: expect.objectContaining({ message: 'first' }) }
+  ])
+  expect(service.chatPage(created.id).items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'notice', text: expect.stringContaining('独立配置') }),
+    expect.objectContaining({ kind: 'assistant', text: 'echo: first' })
+  ]))
+})
+
+it('stops retrying if the isolated Pi also cannot connect to MCP', async () => {
+  vi.mocked(mcpReadyWithin).mockResolvedValueOnce(false).mockResolvedValueOnce(false)
+  const created = await service.create('pi', [], undefined, { deferStart: true })
+  await expect(service.continue(created.id)).rejects.toMatchObject({ reason: 'pi-mcp-unavailable' })
+  expect(daemon.spawns).toHaveLength(2)
+  expect(daemon.released).toEqual(['pipe-1', 'pipe-2'])
+  expect(daemon.writes.some(({ frame }) => Frame.parse(frame).type === 'prompt')).toBe(false)
+})
+
+it('does not start a second Pi after the user stops it while MCP is loading', async () => {
+  vi.mocked(mcpReadyWithin).mockImplementationOnce((_file, _wait, signal) => new Promise((resolve) => {
+    signal?.addEventListener('abort', () => resolve(false), { once: true })
+  }))
+  const created = await service.create('pi', [], undefined, { deferStart: true })
+  const starting = service.continue(created.id).catch((error: unknown) => error)
+  await vi.waitFor(() => expect(mcpReadyWithin).toHaveBeenCalled())
+  await service.stop(created.id)
+  expect(await starting).toMatchObject({ reason: 'chat-start-cancelled' })
+  expect(daemon.spawns).toHaveLength(1)
 })
 
 it('starts a platform conversation with scoped project tools, a clean environment and MCP readiness intact', async () => {

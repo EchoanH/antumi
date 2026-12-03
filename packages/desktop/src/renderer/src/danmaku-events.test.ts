@@ -253,4 +253,51 @@ describe('DanmakuActivityTracker', () => {
     expect(index.get('b')?.id).toBe(MEM_2)
     expect(index.size).toBe(2)
   })
+
+  it('emits a fresh awaiting event when a second confirmation request replaces the first without leaving awaiting', () => {
+    const tracker = new DanmakuActivityTracker()
+    const convA = makeConversation(CONV_2, '后台构建', {
+      chat: {
+        turn: 'awaiting',
+        request: { requestId: 'req-1', kind: 'approval', tool: 'bash', title: 'pnpm install', decisions: ['allow', 'deny'], open: 2 }
+      }
+    })
+    tracker.observe(baseSlice({ conversations: { [CONV_2]: convA } }), 'global', 1000)
+
+    const next = tracker.observe(baseSlice({
+      conversations: {
+        [CONV_2]: {
+          ...convA,
+          chat: {
+            turn: 'awaiting',
+            request: { requestId: 'req-2', kind: 'approval', tool: 'bash', title: 'pnpm test', decisions: ['allow', 'deny'], open: 1 }
+          }
+        }
+      }
+    }), 'global', 2000)
+
+    expect(next.events).toHaveLength(1)
+    expect(next.events[0]?.kind).toBe('awaiting')
+    expect(next.events[0]?.activity.action).toBe('pnpm test')
+    expect(next.events[0]?.activity.awaitingId).toBe(`${CONV_2}:req-2`)
+  })
+
+  it('detects fast completed turns via turnId and squad work-count progress', () => {
+    const tracker = new DanmakuActivityTracker()
+    const conv = makeConversation(CONV_2, '快速检查', {
+      sessionId: null,
+      chat: { turn: 'idle' },
+      lastTurn: { stageId: 's1', id: 'turn-1', state: 'completed' }
+    })
+    const first = tracker.observe(baseSlice({ conversations: { [CONV_2]: conv } }), 'global', 1000)
+    expect(first.events).toHaveLength(0)
+
+    // Turn 2 starts and finishes before the next observe tick.
+    const second = tracker.observe(baseSlice({
+      conversations: {
+        [CONV_2]: { ...conv, lastTurn: { stageId: 's1', id: 'turn-2', state: 'completed' } }
+      }
+    }), 'global', 1500)
+    expect(second.events.map((e) => e.kind)).toEqual(['completed'])
+  })
 })

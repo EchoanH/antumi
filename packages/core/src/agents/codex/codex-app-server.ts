@@ -679,6 +679,7 @@ export class CodexAppServer implements ChatDriver {
   }
 
   activeTurnRef(): string | null { return this.turn?.ref ?? null }
+  interruptTurnKey(): string | null { return this.turn ? String(this.turns) : null }
 
   // Between turns, a command left running in its session keeps the stage busy, so it is neither
   // stopped as idle nor out of sight.

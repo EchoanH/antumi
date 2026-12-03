@@ -11,6 +11,13 @@ import { ConversationStore } from './conversation-store'
 import { AgentRunStore } from './agent-run-store'
 import { AgentMemoryStore } from './agent-memory-store'
 
+function openLegacyConversation(db: DatabaseSync, taskId: string | null = null): string {
+  const id = randomUUID()
+  db.prepare(`INSERT INTO conversations (id, title, title_locked, agent, workspace_path, managed_workspace, created_at, updated_at, task_id)
+    VALUES (?, 'Conversation', 0, 'claude', '/code/app', 0, 0, 0, ?)`).run(id, taskId)
+  return id
+}
+
 describe('TaskStore migrations', () => {
   let dir: string
   let file: string
@@ -332,8 +339,7 @@ describe('TaskStore migrations', () => {
     const upgrade = MIGRATIONS.findIndex((sql) => sql.includes('INSERT OR IGNORE INTO conversation_outside_content'))
     expect(upgrade).toBeGreaterThan(MIGRATIONS.findIndex((sql) => sql.includes('CREATE TABLE conversation_outside_content')))
     applyLegacyMigrations(raw, MIGRATIONS.slice(0, upgrade))
-    const conversations = new ConversationStore(file)
-    const open = (task: string | null = null) => conversations.create('claude', '/code/app', ['/code/app'], randomUUID(), {}, task ? { id: task, title: 'Task' } : null).id
+    const open = (taskId?: string) => openLegacyConversation(raw, taskId)
     // One that browsed by itself, and one that never did.
     const [browsed, never] = [open(), open()]
     // A delegation two deep whose innermost agent browsed.
@@ -346,14 +352,13 @@ describe('TaskStore migrations', () => {
     const leader = open('team-task')
     const [member, quiet] = [open(), open()]
     const run = randomUUID()
-    for (const id of [member, quiet]) conversations.setSquad(id, run, false)
+    raw.prepare('UPDATE conversations SET squad_run_id = ? WHERE id IN (?, ?)').run(run, member, quiet)
     raw.prepare('INSERT INTO squad_runs (id, task_id, data) VALUES (?, ?, ?)').run(run, 'team-task', JSON.stringify({ leaderConversationId: leader }))
     raw.prepare("INSERT INTO squad_calls (id, parent_id, ref, task_id, data) VALUES (?, ?, 'ref', 'team-task', '{}')").run(randomUUID(), teamCaller)
     const visit = raw.prepare("INSERT INTO browser_history (url, opened_by, title, visited_at, visits) VALUES (?, ?, 'Page', ?, 1)")
     // Pages the user opened name nobody; one opened for a conversation since deleted names no one left.
     const gone = randomUUID()
     for (const [url, by, at] of [['https://a.example/', browsed, 30], ['https://b.example/', browsed, 20], ['https://a.example/', grandchild, 40], ['https://a.example/', member, 50], ['https://a.example/', '', 10], ['https://a.example/', gone, 10]] as const) visit.run(url, by, at)
-    conversations.close()
     raw.close()
 
     new TaskStore(file).close()
@@ -373,9 +378,7 @@ describe('TaskStore migrations', () => {
     const raw = new DatabaseSync(file)
     const upgrade = MIGRATIONS.findIndex((sql) => sql.includes('INSERT OR IGNORE INTO conversation_outside_content'))
     applyLegacyMigrations(raw, MIGRATIONS.slice(0, upgrade))
-    const conversations = new ConversationStore(file)
-    const id = conversations.create('claude', '/code/app', ['/code/app']).id
-    conversations.close()
+    const id = openLegacyConversation(raw)
     raw.prepare("INSERT INTO browser_history (url, opened_by, title, visited_at, visits) VALUES ('https://a.example/', ?, 'Page', 90, 1)").run(id)
     raw.prepare('INSERT INTO conversation_outside_content (conversation_id, at) VALUES (?, 70)').run(id)
     raw.close()

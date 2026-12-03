@@ -160,6 +160,46 @@
   outline-offset: 2px;
 }
 
+.danmaku-queue-more {
+  font-size: 0.76em;
+  font-weight: 700;
+  padding: 0.1em 0.55em;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--dm-hue) 22%, transparent);
+  color: var(--dm-ink);
+  flex-shrink: 0;
+}
+
+.danmaku-dismiss {
+  pointer-events: auto;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.45em;
+  height: 1.45em;
+  margin-left: 2px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, currentColor 36%, transparent);
+  background: transparent;
+  color: inherit;
+  font-family: var(--font);
+  font-size: 0.85em;
+  line-height: 1;
+  flex-shrink: 0;
+  transition: background 0.12s ease;
+}
+
+.danmaku-dismiss:hover {
+  background: color-mix(in oklab, currentColor 16%, transparent);
+}
+
+.danmaku-dismiss:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
 /* ================= SKIN 1: GLASS, a quiet translucent chip ================= */
 .danmaku-item[data-skin='glass'] {
   border-radius: 999px;
@@ -370,6 +410,34 @@
   animation: danmaku-breathe 2.4s ease-in-out infinite alternate;
 }
 
+/* Floating popup stack (centered inside the configured display zone, shifted below any top banner). */
+.danmaku-popup-stack {
+  position: absolute;
+  top: calc(14px + var(--dm-popup-top-offset, 0px));
+  left: 16px;
+  right: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-height: max(60px, calc(var(--dm-area, 55%) - 24px - var(--dm-popup-top-offset, 0px)));
+  z-index: 3;
+  pointer-events: none;
+  transition: top 0.16s ease;
+}
+
+.danmaku-popup-stack .danmaku-item {
+  position: relative;
+  left: auto;
+  top: auto;
+  max-width: min(860px, 100%);
+}
+
+.danmaku-popup-stack .danmaku-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Pinned top/bottom centered reminders */
 .danmaku-pinned-top,
 .danmaku-pinned-bottom {
@@ -405,7 +473,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .danmaku-stage,
-  .danmaku-jump {
+  .danmaku-popup-stack,
+  .danmaku-jump,
+  .danmaku-dismiss {
     transition: none;
   }
   .danmaku-item::after,

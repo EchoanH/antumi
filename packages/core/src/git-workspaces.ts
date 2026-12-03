@@ -37,8 +37,8 @@ function gitMissing(error: unknown): boolean {
 }
 
 // The repository's main checkout, which git lists first: the one place every worktree of it leads
-// back to, so what is kept per project is found from any of them. null outside a repository, for a
-// folder that is gone, and on a machine without git, where no folder is a worktree of anything.
+// back to. null when there is no main checkout: outside Git, in a bare repo's worktrees, when the
+// folder is gone, or on a machine without Git.
 // Anything else that stops git (a repository owned by someone else, one it cannot read, a lock) is
 // thrown: the folder may well be in a repository then, and answering null would name it a project
 // of its own.
@@ -50,11 +50,8 @@ export async function mainCheckout(directory: string): Promise<string | null> {
     if (gitMissing(error) || (error instanceof Error && 'stderr' in error && NO_REPOSITORY.test(String(error.stderr)))) return null
     throw error
   }
-  for (const field of await gitWorktreeFields(directory)) {
-    const worktree = worktreeFieldPath(field)
-    if (worktree !== null) return worktree
-  }
-  return null
+  const [first, detail] = await gitWorktreeFields(directory)
+  return first && detail !== 'bare' ? worktreeFieldPath(first) : null
 }
 
 export async function removeGitWorktree(checkout: string): Promise<void> {

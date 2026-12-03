@@ -18,11 +18,12 @@ const taskChat = query.has('task')
 const upload = query.get('upload')
 const leading = query.get('leading')
 const resume = query.get('resume')
+const interrupt = query.get('interrupt')
 const compact = { name: 'compact', description: 'Compact with instructions', argumentHint: '[instructions]' }
 const conversation: Conversation = {
   id, agent: resume ? 'codearts' : leading === 'agent-command' ? 'zcode' : 'codex', ...(taskChat ? { taskId } : {}), title: 'Example', titleLocked: true,
   sessionId: resume ? null : 'session', workspacePath: '/project', projectPaths: ['/project'], managedWorkspace: false,
-  createdAt: 0, updatedAt: 0, chat: resume ? null : { turn: upload || leading ? 'idle' : 'running' }
+  createdAt: 0, updatedAt: 0, chat: resume ? null : { turn: upload || leading ? 'idle' : 'running', ...(interrupt ? { interruptTurnKey: 'turn-a' } : {}) }
 }
 const task = Task.parse({
   id: taskId, title: 'Example task', details: '', status: 'running',
@@ -72,6 +73,7 @@ const trace: { method: string; params: unknown }[] = []
 let finishResume: (() => void) | undefined
 let finishWithdrawal: (() => void) | undefined
 let finishUpload: (() => void) | undefined
+let finishStop: (() => void) | undefined
 if (upload === 'remote-file') {
   window.antumi = {
     platform: 'win32',
@@ -118,6 +120,16 @@ const client = createRpcClient((raw) => {
       return
     case 'conversations.stages':
       return reply([])
+    case 'conversations.stopInterruptedTurn':
+      if (trace.filter((call) => call.method === frame.method).length === 1) {
+        return client.receive(JSON.stringify({ jsonrpc: '2.0', id: frame.id, error: { code: -32000, message: 'fixture stop failed' } }))
+      }
+      finishStop = () => {
+        const stopped = { ...conversation, sessionId: null, chat: null }
+        useCore.setState({ conversations: { [id]: stopped } })
+        reply(stopped)
+      }
+      return
     case 'projects.recent':
     case 'projects.searchFiles':
       return reply([])
@@ -145,7 +157,7 @@ const client = createRpcClient((raw) => {
 })
 const rpc = {
   ...client,
-  features: [...(query.has('legacy') ? [] : ['deferred-conversation-start']), 'chat-options', 'chat-images', 'chat-references', 'chat-queue-edit-receipt', 'conversation-fork', 'conversation-rewind', 'chat-send-attempt', ...(upload ? ['pasted-text', 'file-mentions'] : [])],
+  features: [...(query.has('legacy') ? [] : ['deferred-conversation-start']), 'chat-options', 'chat-images', 'chat-references', 'chat-queue-edit-receipt', 'conversation-fork', 'conversation-rewind', 'chat-send-attempt', ...(upload ? ['pasted-text', 'file-mentions'] : []), ...(interrupt && interrupt !== 'legacy' ? ['chat-interrupt-recovery'] : [])],
   close() {}, closed: new Promise<void>(() => {})
 }
 useCore.setState({ rpc, conversations: { [id]: conversation }, tasks: { [taskId]: task }, chatCommands: leading ? [{
@@ -169,10 +181,16 @@ if (!leading && !resume && !query.has('reopen')) saveComposerDraft(id, {
 })
 Object.assign(window, {
   trace, finishResume: () => finishResume?.(), finishWithdrawal: () => finishWithdrawal?.(), coreError: () => useCore.getState().error,
+  completeTurn: () => useCore.setState({ conversations: { [id]: { ...conversation, chat: interrupt === 'next-turn' ? { turn: 'running', interruptTurnKey: 'turn-b' } : { turn: 'idle' } } } }),
+  finishStop: () => finishStop?.(),
   finishUpload: () => {
     if (!finishUpload) throw new Error('No upload is pending')
     finishUpload()
     finishUpload = undefined
   }
 })
-createRoot(document.getElementById('root')!).render(taskChat ? <TaskChat taskId={taskId} /> : <ConversationChat conversation={conversation} />)
+function CurrentChat() {
+  const current = useCore((state) => state.conversations[id])
+  return <ConversationChat conversation={current} />
+}
+createRoot(document.getElementById('root')!).render(taskChat ? <TaskChat taskId={taskId} /> : <CurrentChat />)

@@ -1326,6 +1326,7 @@ autoArchive.start()
 worktreeAutoClean.start()
 environment.start()
 refreshAwake()
+void sessionImports.backfillProjectGroups().catch((error: unknown) => console.error('[antumi-core] grouping earlier imports failed:', error))
 // Stages that ended before turns were kept, counted once in the background.
 void turns.catchUp().catch((error: unknown) => console.error('[antumi-core] counting earlier chat turns failed:', error))
 void analytics.catchUp((stage) => conversations.stageChatItems(stage.conversationId, stage.id), smallModels.endedSince(0))

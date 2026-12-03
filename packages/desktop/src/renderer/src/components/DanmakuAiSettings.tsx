@@ -15,7 +15,6 @@ import { detectedAgents } from '../installed-agents'
 import { agentLabel } from '../labels'
 import { dollars } from '../model-cost-format'
 import { usePreferences } from '../preferences'
-import { useReducedMotion } from '../reduced-motion'
 import { tokens } from '../stat-format'
 import { ChatPicker, type PickerOption } from './ChatPicker'
 import type { DanmakuPatch } from './DanmakuSettings'
@@ -39,7 +38,6 @@ function usageText(usage: DanmakuStatus['usage'] | null): string {
 // Whether a model writes lines, which one, how often it may, and what it has cost.
 export function DanmakuAiSettings({ prefs, patch }: { prefs: DanmakuPreferences; patch: DanmakuPatch }) {
   const locale = useLocale((s) => s.locale)
-  const reduced = useReducedMotion()
   const aiSupported = useDanmakuSupported()
   const modelProviders = useCore((s) => s.modelProviders)
   const environment = useCore((s) => s.environment)
@@ -156,13 +154,7 @@ export function DanmakuAiSettings({ prefs, patch }: { prefs: DanmakuPreferences;
     <SettingsGroup title={t('Danmaku.aiGroup')}>
       <SettingsRow
         label={t('Danmaku.source')}
-        description={
-          !aiSupported
-            ? t('Danmaku.aiUnavailable')
-            : reduced && prefs.source !== 'local'
-              ? t('Danmaku.sourceReducedMotion')
-              : t('Danmaku.sourceDescription')
-        }
+        description={!aiSupported ? t('Danmaku.aiUnavailable') : t('Danmaku.sourceDescription')}
         control={(labelId) => (
           <Segmented<DanmakuSource>
             labelId={labelId}

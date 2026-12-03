@@ -68,7 +68,7 @@ function moveAction(from: TaskStatus, to: TaskStatus): MoveAction | null {
   return from === 'review' ? { label: t('TaskActions.accept'), Icon: CheckIcon, primary: true } : { label: t('TaskActions.markDone'), Icon: CheckIcon, primary: false }
 }
 
-async function moveTask(taskId: string, status: TaskStatus): Promise<void> {
+export async function moveTask(taskId: string, status: TaskStatus): Promise<void> {
   await perform((rpc) => rpc.call('tasks.move', { id: taskId, status }))
 }
 

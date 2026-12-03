@@ -23,7 +23,6 @@ jobs:
       - uses: actions/github-script@v9
         with:
           script: |
-            const OPEN_LABELS = ['good first issue', 'help wanted'];
             const days = Number(process.env.CLAIM_DAYS);
             const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
 
@@ -31,8 +30,7 @@ jobs:
               ...context.repo,
               state: 'open',
               per_page: 100,
-            })).filter((i) => !i.pull_request && i.assignees.length
-              && i.labels.some((l) => OPEN_LABELS.includes(l.name)));
+            })).filter((i) => !i.pull_request && i.assignees.length);
 
             const maintainers = new Map();
             const isMaintainer = async (login) => {

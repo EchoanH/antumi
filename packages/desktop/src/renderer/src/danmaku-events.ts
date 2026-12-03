@@ -24,6 +24,10 @@ export type DanmakuActivity = {
   elapsedSec: number
   extra?: string
   conversationId?: string
+  // Distinct identifier for the current confirmation prompt (detects back-to-back or multi-member waits).
+  awaitingId?: string
+  // Last settled turn id (detects fast turns that start and finish within one observe throttle window).
+  turnId?: string
   target: DanmakuJumpTarget
   isCurrent: boolean
 }
@@ -97,6 +101,12 @@ export function latestSquadRuns(runs: Readonly<Record<string, SquadRun>>): Map<s
   return latest
 }
 
+function requestAwaitingId(conv: Conversation | undefined, fallback: string): string {
+  const req = conv?.chat?.request
+  if (req && !req.async) return `${conv.id}:${req.requestId}`
+  return conv ? `${conv.id}:${fallback}` : fallback
+}
+
 function conversationState(conv: Conversation): DanmakuActivity['state'] | null {
   const turn = conv.chat?.turn
   if (conv.sessionId && turn === 'awaiting') return 'awaiting'
@@ -125,12 +135,15 @@ export function collectActivities(slice: DanmakuCoreSlice, scope: DanmakuScope, 
     let action: string | null = null
     let actor: string | undefined
     let agent: AgentKind | undefined
+    let awaitingId: string | undefined
 
     if (awaiting) {
       state = 'awaiting'
       actor = awaiting.name
       agent = awaiting.agent
-      action = slice.conversations[awaiting.conversationId]?.chat?.request?.title ?? `${awaiting.name}`
+      const waitingConv = slice.conversations[awaiting.conversationId]
+      action = waitingConv?.chat?.request?.title ?? `${awaiting.name}`
+      awaitingId = requestAwaitingId(waitingConv, `${awaiting.id}:${action}`)
     } else if (discussion.state === 'running' || working.length > 0) {
       state = 'running'
       const first = working[0] ?? discussion.members[0]
@@ -161,7 +174,8 @@ export function collectActivities(slice: DanmakuCoreSlice, scope: DanmakuScope, 
       state,
       elapsedSec: elapsedSince(discussion.updatedAt, now),
       extra: roundLabel,
-      conversationId: working[0]?.conversationId ?? awaiting?.conversationId,
+      conversationId: awaiting?.conversationId ?? working[0]?.conversationId,
+      ...(awaitingId ? { awaitingId } : {}),
       target: { kind: 'discussion', id: discussion.id },
       isCurrent
     })
@@ -193,6 +207,7 @@ export function collectActivities(slice: DanmakuCoreSlice, scope: DanmakuScope, 
       let agent: AgentKind | undefined
       let action: string | null = null
       let convId: string | undefined
+      let awaitingId: string | undefined
 
       if (asking) {
         state = 'awaiting'
@@ -200,6 +215,8 @@ export function collectActivities(slice: DanmakuCoreSlice, scope: DanmakuScope, 
         agent = asking.member.agent
         action = asking.detail
         convId = asking.conversationId ?? undefined
+        const askingConv = convId ? slice.conversations[convId] : undefined
+        awaitingId = requestAwaitingId(askingConv, `${asking.member.id}:${action ?? ''}`)
       } else if (run.state === 'running' && (busy.length > 0 || run.works.some(squadWorkActive))) {
         state = 'running'
         const lead = busy.find((m) => !m.leader && m.detail) ?? busy[0] ?? progress[0]
@@ -235,6 +252,7 @@ export function collectActivities(slice: DanmakuCoreSlice, scope: DanmakuScope, 
         elapsedSec: elapsedSince(run.createdAt, now),
         extra: totalWorks > 0 ? `${doneWorks}/${totalWorks}` : run.squad.name,
         conversationId: convId,
+        ...(awaitingId ? { awaitingId } : {}),
         target: { kind: 'task', id: task.id },
         isCurrent
       })
@@ -248,6 +266,8 @@ export function collectActivities(slice: DanmakuCoreSlice, scope: DanmakuScope, 
     const action = state === 'awaiting'
       ? conv.chat?.request?.title ?? null
       : doingText(conv.chat?.doing)
+    const awaitingId = state === 'awaiting' ? requestAwaitingId(conv, action ?? '') : undefined
+    const turnId = conv.lastTurn?.id
     map.set(`task:${task.id}`, {
       key: `task:${task.id}`,
       mode: 'task',
@@ -259,6 +279,8 @@ export function collectActivities(slice: DanmakuCoreSlice, scope: DanmakuScope, 
       elapsedSec: elapsedSince(conv.chat?.turnStartedAt ?? conv.updatedAt, now),
       extra: task.status,
       conversationId: conv.id,
+      ...(awaitingId ? { awaitingId } : {}),
+      ...(turnId ? { turnId } : {}),
       target: { kind: 'task', id: task.id },
       isCurrent
     })
@@ -276,6 +298,8 @@ export function collectActivities(slice: DanmakuCoreSlice, scope: DanmakuScope, 
     const action = state === 'awaiting'
       ? conv.chat?.request?.title ?? null
       : doingText(conv.chat?.doing)
+    const awaitingId = state === 'awaiting' ? requestAwaitingId(conv, action ?? '') : undefined
+    const turnId = conv.lastTurn?.id
     const parent = conv.parentConversationId ? slice.conversations[conv.parentConversationId] : undefined
     const title = isDelegated && parent ? parent.title || conv.title : conv.title
     const openDelegations = conv.delegation?.open ?? 0
@@ -290,6 +314,8 @@ export function collectActivities(slice: DanmakuCoreSlice, scope: DanmakuScope, 
       elapsedSec: elapsedSince(conv.chat?.turnStartedAt ?? conv.updatedAt, now),
       extra: openDelegations > 0 ? `${openDelegations} sub-agents` : undefined,
       conversationId: conv.id,
+      ...(awaitingId ? { awaitingId } : {}),
+      ...(turnId ? { turnId } : {}),
       target: { kind: 'conversation', id: conv.parentConversationId ?? conv.id },
       isCurrent
     })
@@ -302,31 +328,43 @@ type Tracked = {
   state: DanmakuActivity['state']
   action: string | null
   extra?: string
+  awaitingId?: string
+  turnId?: string
   recentDone: string[]
 }
 
 // stateful diff tracker: remembers prior steps so commentary can say what just finished.
 export class DanmakuActivityTracker {
   private readonly prev = new Map<string, Tracked>()
+  private latest = new Map<string, DanmakuActivity>()
   private primed = false
   private seq = 0
 
   reset(): void {
     this.prev.clear()
+    this.latest.clear()
     this.primed = false
   }
 
-  observe(slice: DanmakuCoreSlice, scope: DanmakuScope, now = Date.now()): { events: DanmakuEvent[]; running: DanmakuActivity[] } {
+  observe(slice: DanmakuCoreSlice, scope: DanmakuScope, now = Date.now()): { events: DanmakuEvent[]; running: DanmakuActivity[]; activities: ReadonlyMap<string, DanmakuActivity> } {
     const current = collectActivities(slice, scope, now)
+    this.latest = current
     const running = [...current.values()].filter((item) => item.state === 'running' || item.state === 'awaiting')
 
     // First snapshot primes baseline so opening Antumi never blasts historical finished tasks.
     if (!this.primed) {
       this.primed = true
       for (const [key, item] of current) {
-        this.prev.set(key, { state: item.state, action: item.action, extra: item.extra, recentDone: [] })
+        this.prev.set(key, {
+          state: item.state,
+          action: item.action,
+          extra: item.extra,
+          awaitingId: item.awaitingId,
+          turnId: item.turnId,
+          recentDone: []
+        })
       }
-      return { events: [], running }
+      return { events: [], running, activities: current }
     }
 
     const events: DanmakuEvent[] = []
@@ -341,23 +379,39 @@ export class DanmakuActivityTracker {
       } else {
         if (before.state !== 'running' && item.state === 'running') {
           kind = 'started'
-        } else if (before.state !== 'awaiting' && item.state === 'awaiting') {
+        } else if (item.state === 'awaiting' && (before.state !== 'awaiting' || (item.awaitingId && item.awaitingId !== before.awaitingId))) {
           kind = 'awaiting'
-        } else if ((before.state === 'running' || before.state === 'awaiting') && item.state === 'completed') {
+        } else if (
+          item.state === 'completed'
+          && (before.state === 'running' || before.state === 'awaiting' || (item.turnId && before.turnId && item.turnId !== before.turnId))
+        ) {
           if (before.action) pushDone(recentDone, before.action)
           kind = 'completed'
-        } else if ((before.state === 'running' || before.state === 'awaiting') && item.state === 'failed') {
+        } else if (
+          item.state === 'failed'
+          && (before.state === 'running' || before.state === 'awaiting' || (item.turnId && before.turnId && item.turnId !== before.turnId))
+        ) {
           kind = 'failed'
         } else if (item.state === 'running' && item.mode === 'discussion' && item.extra && item.extra !== before.extra) {
           if (before.extra) pushDone(recentDone, before.extra)
           kind = 'round'
+        } else if (item.state === 'running' && item.mode === 'squad' && item.extra && item.extra !== before.extra) {
+          if (before.action) pushDone(recentDone, before.action)
+          kind = 'progress'
         } else if (item.state === 'running' && item.action && item.action !== before.action) {
           if (before.action) pushDone(recentDone, before.action)
           kind = 'progress'
         }
       }
 
-      this.prev.set(key, { state: item.state, action: item.action, extra: item.extra, recentDone })
+      this.prev.set(key, {
+        state: item.state,
+        action: item.action,
+        extra: item.extra,
+        awaitingId: item.awaitingId,
+        turnId: item.turnId,
+        recentDone
+      })
       if (kind) {
         events.push({
           id: `dm-ev-${++this.seq}`,
@@ -375,11 +429,15 @@ export class DanmakuActivityTracker {
       if (!current.has(key)) this.prev.delete(key)
     }
 
-    return { events, running }
+    return { events, running, activities: current }
   }
 
   stateOf(key: string): DanmakuActivity['state'] | null {
     return this.prev.get(key)?.state ?? null
+  }
+
+  activityOf(key: string): DanmakuActivity | null {
+    return this.latest.get(key) ?? null
   }
 
   recentDoneFor(key: string): string[] {

@@ -34,7 +34,7 @@ function fakeDaemon(): SessionHost & { features: string[]; spawns: DaemonParams<
     },
     attach: ({ sessionId }) => ({ sessionId, buffer: buffers.get(sessionId) ?? '', bufferStart: 0, endOffset: 0, exited: exited.has(sessionId), exitCode: exited.get(sessionId) ?? null }),
     list: () => ({ sessions: [] }),
-    spawnPipe: () => { throw new Error('unused') },
+    spawnPipe: () => ({ sessionId: 'pipe-login' }),
     spawnPipeClean: () => { throw new Error('unused') },
     release: ({ sessionId }) => {
       released.push(sessionId)
@@ -71,6 +71,14 @@ describe('TerminalService', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
+  it('keeps a noninteractive login in the terminal panel without allocating a PTY', async () => {
+    const tab = await service.signIn({ command: 'test-helper', args: [], io: 'pipe' }, {}, 'Sign in')
+    expect(tab.sessionId).toBe('pipe-login')
+    const done = service.waitForExit(tab.id)
+    service.handleExit(tab.sessionId, 1)
+    expect(await done).toBe(1)
+    expect(service.list()).toContainEqual(expect.objectContaining({ id: tab.id, exited: true, exitCode: 1 }))
+  })
   it('requires unset-env support before signing in with environment isolation', async () => {
     const argv = { command: 'agy', args: ['login'] }
     const terminal = await service.signIn(argv, {}, 'Antigravity login', 'antigravity', root, ['GOOGLE_API_KEY'])

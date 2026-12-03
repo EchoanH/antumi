@@ -28,6 +28,9 @@ export type DanmakuSizePreset = (typeof DANMAKU_SIZES)[number]
 export const DANMAKU_SOURCES = ['local', 'hybrid', 'ai'] as const
 export type DanmakuSource = (typeof DANMAKU_SOURCES)[number]
 
+export const DANMAKU_PRESENTATIONS = ['mixed', 'scroll', 'popup'] as const
+export type DanmakuPresentation = (typeof DANMAKU_PRESENTATIONS)[number]
+
 export const DANMAKU_SIZE_SCALE: Record<DanmakuFixedSize, number> = {
   sm: 0.86,
   md: 1,
@@ -42,6 +45,8 @@ const DanmakuPreferencesShape = z.object({
   tone: DanmakuTone.catch('roast'),
   customPrompt: z.string().max(MAX_DANMAKU_CUSTOM_PROMPT).catch(''),
   skin: z.enum(DANMAKU_SKIN_MODES).catch('mixed'),
+  // How lines enter: scrolling tracks, floating popups, or both mixed.
+  presentation: z.enum(DANMAKU_PRESENTATIONS).catch('mixed'),
   // Default top 55% of the window; adjustable between 20% and 90%.
   areaPercent: z.number().int().min(20).max(90).catch(55),
   // Hard cap on concurrent on-screen scrolling danmaku items.

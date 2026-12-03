@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { lstat, mkdir, readdir, rm, unlink } from 'node:fs/promises'
 import path from 'node:path'
+import type { AccountAuthCommand } from './agent-command'
 import { z } from 'zod'
 import {
   AGENT_KINDS, AgentAccountId, AgentKind, DEFAULT_ACCOUNT, accountsSupported, activeAccount, agentDescriptor, pickAccount, quotaVerdict, accountUsage,
@@ -40,7 +41,7 @@ const LOGOUT_TIMEOUT_MS = 30_000
 
 export type AccountDeps = {
   // Signs in, in a terminal the user follows.
-  signIn(argv: { command: string; args: readonly string[] }, env: Record<string, string>, title: string, agent?: AgentKind, cwd?: string, unsetEnv?: readonly string[]): Promise<Terminal>
+  signIn(argv: AccountAuthCommand, env: Record<string, string>, title: string, agent?: AgentKind, cwd?: string, unsetEnv?: readonly string[]): Promise<Terminal>
   waitForExit(terminalId: string): Promise<number | null>
   // An account was signed in, or out, or removed: its usage is worth reading now, or no more.
   accountChanged(agent: AgentKind, id: string, removed: boolean): void

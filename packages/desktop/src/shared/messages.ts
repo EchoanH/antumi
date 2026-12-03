@@ -2702,6 +2702,12 @@ export const MESSAGES = {
     "zh": "中断",
     "en": "Interrupt"
   },
+  "ChatComposer.interrupting": {"zh": "正在中断…", "en": "Interrupting…"},
+  "ChatComposer.interruptFailed": {"zh": "中断请求失败：{error}", "en": "Interrupt failed: {error}"},
+  "ChatComposer.interruptUnfinished": {"zh": "中断未完成。可以继续等待，或停止此会话的 Agent。", "en": "The turn hasn’t ended. Keep waiting or stop this conversation’s agent."},
+  "ChatComposer.forceStop": {"zh": "强制停止", "en": "Force stop"},
+  "ChatComposer.forceStopping": {"zh": "正在停止此会话的 Agent…", "en": "Stopping this conversation’s agent…"},
+  "ChatComposer.forceStopFailed": {"zh": "强制停止失败：{error}", "en": "Force stop failed: {error}"},
   "ChatComposer.cancelStartup": {
     "zh": "取消启动",
     "en": "Cancel startup"
@@ -11335,6 +11341,10 @@ export const MESSAGES = {
     "zh": "已找到，版本未知",
     "en": "Found; version unknown"
   },
+  "environmentText.incompatibleVersion": {
+    "zh": "{status}（当前 {version}）",
+    "en": "{status} (current {version})"
+  },
   "environmentText.standaloneCliRequired": {
     "zh": "已找到桌面版，请通过 npm 安装独立 CLI",
     "en": "Desktop app found. Install the standalone CLI with npm."
@@ -14544,6 +14554,12 @@ export const MESSAGES = {
   "Danmaku.skinSticker": {"zh": "多巴胺贴纸", "en": "Dopamine Sticker"},
   "Danmaku.skinStickerDesc": {"zh": "波普撞色圆角贴纸配硬阴影与微倾角", "en": "Pop-art tilted sticker cards with crisp offset shadows"},
   "Danmaku.layoutGroup": {"zh": "显示范围与排版", "en": "Area & layout"},
+  "Danmaku.presentation": {"zh": "出现方式", "en": "Display style"},
+  "Danmaku.presentationDescription": {"zh": "支持经典横向划动、轻量浮卡弹窗，或两者混合（进度划动 + 重点弹窗）。", "en": "Glide across lanes, pop up as floating cards, or mix both (scrolling progress with popup highlights)."},
+  "Danmaku.presentationReducedMotion": {"zh": "系统开启了“减弱动态效果”，混合时都以浮卡出现；选「划动式」仍会划动。", "en": "Reduce motion is on, so Mixed shows every line as a card. Pick Scroll to have them glide anyway."},
+  "Danmaku.presentationMixed": {"zh": "混合", "en": "Mixed"},
+  "Danmaku.presentationScroll": {"zh": "划动式", "en": "Scroll"},
+  "Danmaku.presentationPopup": {"zh": "弹窗式", "en": "Popup"},
   "Danmaku.areaPercent": {"zh": "显示范围", "en": "Display area"},
   "Danmaku.areaDescription": {"zh": "控制横向弹幕占据窗口上方的高度比例，默认上方 55%。", "en": "Vertical portion of the window used by scrolling danmaku. Defaults to the top 55%."},
   "Danmaku.areaValue": {"zh": "上方 {percent}%", "en": "Top {percent}%"},
@@ -14610,6 +14626,8 @@ export const MESSAGES = {
   "Danmaku.previewAlert": {"zh": "审批警报", "en": "Alert"},
   "Danmaku.previewClear": {"zh": "清空", "en": "Clear"},
   "Danmaku.jumpView": {"zh": "查看 ↗", "en": "View ↗"},
+  "Danmaku.awaitingMore": {"zh": "还有 {count} 个待确认", "en": "+{count} waiting"},
+  "Danmaku.dismiss": {"zh": "忽略并看下一个", "en": "Dismiss"},
   "Danmaku.statusTooltip": {"zh": "弹幕控制", "en": "Danmaku controls"},
   "Danmaku.statusPaused": {"zh": "已暂停弹幕", "en": "Danmaku paused"},
   "Danmaku.pause": {"zh": "暂停飘动", "en": "Pause"},
@@ -14617,7 +14635,6 @@ export const MESSAGES = {
   "Danmaku.openSettings": {"zh": "弹幕设置…", "en": "Danmaku settings…"},
   "Danmaku.resetDefaults": {"zh": "恢复默认", "en": "Reset defaults"},
   "Danmaku.corpusTone": {"zh": "{tone}：{count} / {max} 条", "en": "{tone}: {count} / {max}"},
-  "Danmaku.sourceReducedMotion": {"zh": "系统开启了“减弱动态效果”，期间不调用 AI，只播内置与已保存的语录。", "en": "Reduce motion is on, so no model is asked; built-in and saved lines play instead."},
   "Danmaku.badgeSquad": {"zh": "团队", "en": "SQUAD"},
   "Danmaku.badgeDelegation": {"zh": "委派", "en": "DELEGATE"},
   "Danmaku.badgeGroup": {"zh": "群聊", "en": "GROUP"},

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { stat } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { AGENT_KINDS, type AgentKind, type Conversation, type ExternalSession, type ExternalSessionRef } from '@antumi/protocol'
@@ -8,11 +8,13 @@ import type { AttachmentStore } from './attachment-store'
 import { adapterOf } from './agents'
 import type { ConversationService } from './conversation-service'
 import type { ConversationStore, ImportedItem, SessionImport } from './conversation-store'
+import { mainCheckout } from './git-workspaces'
 import { Rejection } from './rejection'
 
 const MAX_LISTED = 500
 const RECENT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000
 const SETTLE_MS = 2_000
+const PROJECT_LOOKUPS = 8
 export type TranscriptOrigin = { agent: AgentKind; transcripts: TranscriptSource }
 type Found = TranscriptSummary & { agent: AgentKind }
 const nativeId = (summary: TranscriptSummary) => summary.nativeSessionId === undefined ? summary.sessionId : summary.nativeSessionId
@@ -38,12 +40,31 @@ async function isDirectory(dir: string): Promise<boolean> {
   return path.isAbsolute(dir) && ((await stat(dir).catch(() => null))?.isDirectory() ?? false)
 }
 
+async function projectGroupPath(cwd: string): Promise<string | undefined> {
+  if (!path.isAbsolute(cwd)) return undefined
+  try {
+    const project = await mainCheckout(cwd)
+    return project ? await realpath(project) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function projectGroups(cwds: Iterable<string>): Promise<Map<string, string | undefined>> {
+  const folders = [...new Set(cwds)]
+  const groups = new Map<string, string | undefined>()
+  for (let offset = 0; offset < folders.length; offset += PROJECT_LOOKUPS) {
+    await Promise.all(folders.slice(offset, offset + PROJECT_LOOKUPS).map(async (cwd) => groups.set(cwd, await projectGroupPath(cwd))))
+  }
+  return groups
+}
+
 export class SessionImports {
   private queue: Promise<unknown> = Promise.resolve()
   private warnings: Array<{ agent: AgentKind; message: string }> = []
   constructor(
     private readonly store: ConversationStore,
-    private readonly conversations: Pick<ConversationService, 'create' | 'get' | 'importStage' | 'stageChatItems'>,
+    private readonly conversations: Pick<ConversationService, 'create' | 'get' | 'importStage' | 'stageChatItems' | 'setImportedProjectGroup'>,
     private readonly antumiHome: string,
     private readonly origins: readonly TranscriptOrigin[] = transcriptOrigins(),
     private readonly scratch: readonly string[] = [os.tmpdir(), '/tmp', '/private/tmp'],
@@ -53,22 +74,40 @@ export class SessionImports {
 
   diagnostics(): Array<{ agent: AgentKind; message: string }> { return [...this.warnings] }
 
+  async backfillProjectGroups(): Promise<void> {
+    const records = this.store.ungroupedSessionImports()
+    const groups = await projectGroups(records.map(({ cwd }) => cwd))
+    for (const { id, cwd } of records) {
+      const project = groups.get(cwd)
+      if (project) this.conversations.setImportedProjectGroup(id, cwd, project)
+    }
+  }
+
   list(): Promise<ExternalSession[]> { return this.serialize(() => this.listNow()) }
 
   private async listNow(): Promise<ExternalSession[]> {
     const scanned = await this.scan()
+    const knownGroups = new Map<string, string>()
     for (const record of this.store.sessionImports()) {
       const current = this.conversations.get(record.conversationId)
+      if (current.projectGroupPath) knownGroups.set(record.conversationId, current.projectGroupPath)
       if (!current.sessionId && !current.starting) {
         try { await this.observeEnded(record, scanned) } catch { this.warnings.push({ agent: record.agent, message: '无法核对已导入会话的更新，请稍后重试。' }) }
       }
     }
     const imports = this.imports()
     const since = this.now() - RECENT_WINDOW_MS
-    return Promise.all(scanned.filter((summary) => summary.modifiedAt >= since).slice(0, MAX_LISTED).map(async (summary): Promise<ExternalSession> => {
+    const listed = scanned.filter((summary) => summary.modifiedAt >= since).slice(0, MAX_LISTED).map((summary) => {
       const record = imports.get(`${summary.agent}:${summary.sessionId}`)
+      const knownProject = record && knownGroups.get(record.conversationId)
+      return { summary, record, knownProject }
+    })
+    const groups = await projectGroups(listed.filter(({ knownProject }) => !knownProject).map(({ summary }) => summary.cwd))
+    return Promise.all(listed.map(async ({ summary, record, knownProject }): Promise<ExternalSession> => {
+      const project = knownProject ?? groups.get(summary.cwd)
       return {
         agent: summary.agent, sessionId: summary.sessionId, cwd: summary.cwd, title: summary.title, firstPrompt: summary.firstPrompt,
+        ...(project ? { projectGroupPath: project } : {}),
         startedAt: summary.startedAt, updatedAt: summary.modifiedAt,
         status: !record ? 'new' : this.updated(summary, record) ? 'updated' : 'imported', conversationId: record?.conversationId ?? null,
         problem: await isDirectory(summary.cwd) ? null : 'missing-cwd',
@@ -122,6 +161,7 @@ export class SessionImports {
   private async importNow(refs: readonly ExternalSessionRef[]): Promise<Conversation[]> {
     const found = await this.scan()
     const done: Conversation[] = []
+    const projects = new Map<string, string | undefined>()
     for (const ref of refs) {
       if (!ref.sessionId || ref.sessionId.length > 200 || /[\x00-\x1f/\\]|\.\./.test(ref.sessionId)) throw new Rejection('invalid-params', 'not a session id')
       const summary = found.find((each) => each.agent === ref.agent && each.sessionId === ref.sessionId)
@@ -137,7 +177,8 @@ export class SessionImports {
       const through = transcript.entries.reduce((max, entry) => Math.max(max, entry.at), record?.importedThrough ?? 0)
       let conversation: Conversation
       if (!record) {
-        const created = await this.conversations.create(summary.agent, [summary.cwd], undefined, { deferStart: true })
+        if (!projects.has(summary.cwd)) projects.set(summary.cwd, await projectGroupPath(summary.cwd))
+        const created = await this.conversations.create(summary.agent, [summary.cwd], undefined, { deferStart: true, projectGroupPath: projects.get(summary.cwd) })
         conversation = this.conversations.importStage(created.id, summary.agent, nativeId(summary), transcript, { text: summary.title, locked: summary.named }, undefined, { account: summary.account ?? null, backend: summary.backend ?? null })
         const saved = { agent: summary.agent, sessionId: summary.sessionId, conversationId: conversation.id, importedThrough: through, sourceModifiedAt: summary.modifiedAt }
         this.store.recordSessionImport(saved)

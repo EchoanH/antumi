@@ -5,7 +5,7 @@ import type { DanmakuActivity } from '../danmaku-events'
 import { pickDanmakuSkin } from '../danmaku-lanes'
 import { CUSTOM_PERSONA_PRESETS, fillDanmakuLine, LocalDanmakuBank } from '../danmaku-local'
 import { DEFAULT_DANMAKU_PREFERENCES, type DanmakuItemSkin, type DanmakuPreferences, type DanmakuScope } from '../danmaku-preferences'
-import { danmakuVoice, type DanmakuRenderItem } from '../danmaku-scheduler'
+import { danmakuVoice, pickDanmakuPresentation, type DanmakuRenderItem } from '../danmaku-scheduler'
 import { t, useLocale } from '../i18n'
 import { setPreference, usePreferences } from '../preferences'
 import { useReducedMotion } from '../reduced-motion'
@@ -51,6 +51,8 @@ export function DanmakuSettings() {
   const prefs = usePreferences((s) => s.danmaku)
   const locale = useLocale((s) => s.locale)
   const reduced = useReducedMotion()
+  const reducedRef = useRef(reduced)
+  reducedRef.current = reduced
   const aiSupported = useDanmakuSupported()
   const previewRef = useRef<DanmakuStageHandle>(null)
   const bankRef = useRef(new LocalDanmakuBank())
@@ -90,7 +92,8 @@ export function DanmakuSettings() {
     if (!stage) return
     const current = usePreferences.getState().danmaku
     const activity = sampleActivity()
-    const draft = bankRef.current.pick(danmakuVoice(current), SAMPLE_KIND[variant], activity, locale)
+    const recentDone = [t('Danmaku.previewSampleDone')]
+    const draft = bankRef.current.pick(danmakuVoice(current), SAMPLE_KIND[variant], activity, locale, recentDone)
     const skin = pickDanmakuSkin(current.skin, lastSkinRef.current)
     lastSkinRef.current = skin
     const seq = ++seqRef.current
@@ -98,16 +101,18 @@ export function DanmakuSettings() {
     const banner = variant === 'milestone' || variant === 'alert'
     const item: DanmakuRenderItem = {
       id: `preview-${seq}-${Date.now()}`,
-      text: fillDanmakuLine(draft.template, activity, [t('Danmaku.previewSampleDone')], locale),
+      text: fillDanmakuLine(draft.template, activity, recentDone, locale),
       variant,
       tone: current.tone,
       skin,
+      presentation: banner ? 'popup' : pickDanmakuPresentation(current.presentation, variant, seq, false, reducedRef.current),
       popAccent,
       spark: variant === 'spotlight' || banner || (variant === 'chatter' && popAccent === 2),
       badge: variant === 'milestone' ? t('Danmaku.badgeBackgroundDone') : draft.badge,
       agent: variant === 'progress' || banner ? activity.agent : undefined,
       sourceLabel: banner ? activity.title : undefined,
       jumpTarget: banner ? activity.target : undefined,
+      ...(variant === 'alert' ? { awaitingKey: 'preview:task', queueMore: 1 } : {}),
       pinned: variant === 'milestone' ? 'top' : variant === 'alert' ? 'bottom' : null,
       createdAt: Date.now()
     }
@@ -137,6 +142,19 @@ export function DanmakuSettings() {
   useEffect(() => {
     previewRef.current?.reskin(prefs.skin)
   }, [prefs.skin])
+
+  const presentationRef = useRef(prefs.presentation)
+  useEffect(() => {
+    if (presentationRef.current === prefs.presentation) return
+    presentationRef.current = prefs.presentation
+    previewRef.current?.clear()
+    const t1 = setTimeout(() => fireSample('progress'), 40)
+    const t2 = setTimeout(() => fireSample('spotlight'), 320)
+    return () => {
+      clearTimeout(t1)
+      clearTimeout(t2)
+    }
+  }, [fireSample, prefs.presentation])
 
   const areaLabel = prefs.areaPercent === 33
     ? t('Danmaku.areaThird')
@@ -183,6 +201,7 @@ export function DanmakuSettings() {
             speed={prefs.speed}
             reduced={reduced}
             contained
+            onDismiss={() => {}}
           />
         </div>
       </section>

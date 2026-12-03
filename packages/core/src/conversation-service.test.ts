@@ -23,6 +23,7 @@ import { GitService } from './git-service'
 import { GitFavoriteStore } from './git-favorite-store'
 import { TaskStore } from './task-store'
 import { TaskService } from './task-service'
+import { TerminalService } from './terminal-service'
 import { SourceService } from './source-service'
 import { WorktreeService } from './worktree-service'
 import { createRpcHandlers } from './rpc-handlers'
@@ -69,7 +70,7 @@ describe('ConversationService', () => {
     notify() {}, onClose: () => () => {}
   }
 
-  function chatRpc(limits: UsageLimitResumes, profiles?: AgentProfileService) {
+  function chatRpc(limits: UsageLimitResumes, profiles?: AgentProfileService, terminals?: TerminalService) {
     const worktreesRoot = path.join(root, 'worktrees')
     const attachments = attachmentsAt(root)
     const taskService = new TaskService(tasks, projects, worktreesRoot, () => {}, attachments, service)
@@ -77,7 +78,7 @@ describe('ConversationService', () => {
     const worktrees = new WorktreeService(worktreesRoot, taskService, () => {})
     const sources = new SourceService([], undefined!, undefined!, undefined!, taskService, tasks, attachments, undefined!)
     return createRpcHandlers(taskService, service, projects, favorites,
-      daemon, undefined!, sources, { store: attachments, uploads: undefined! }, undefined!, worktrees,
+      daemon, undefined!, sources, { store: attachments, uploads: undefined! }, terminals!, worktrees,
       undefined!, undefined!, undefined!, limits, undefined!, undefined!, undefined!, undefined!, undefined!,
       undefined!, undefined!, undefined!, undefined!,
       undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
@@ -163,6 +164,33 @@ describe('ConversationService', () => {
       expect(service.allowsBypass(id)).toBe(allowBypass)
       expect(service.isUnattended(id)).toBe(false)
     })
+  })
+
+  it('attaches a login terminal pipe and legacy PTYs but never subscribes to an agent pipe', async () => {
+    const terminals = new TerminalService(path.join(root, 'antumi.db'), daemon, () => {})
+    try {
+      await withLimits(async limits => {
+        const attach = chatRpc(limits, undefined, terminals)['sessions.attach']
+        const client = { ...connection, attached: new Set<string>() }
+        const command = { command: 'helper', args: [], env: {}, cwd: root }
+        const tab = await terminals.signIn({ ...command, io: 'pipe' }, {}, 'Login')
+        daemon.print(tab.sessionId, 'Complete sign-in')
+        expect(await attach({ sessionId: tab.sessionId, fromOffset: 9 }, client)).toMatchObject({ buffer: 'sign-in', bufferStart: 9 })
+        expect(client.attached.has(tab.sessionId)).toBe(true)
+
+        const agent = await daemon.request('spawnPipe', command)
+        const attaching = attach(agent, client)
+        const subscribedBeforeReply = client.attached.has(agent.sessionId)
+        await expect(attaching).rejects.toMatchObject({ reason: 'chat-session' })
+        expect(subscribedBeforeReply || client.attached.has(agent.sessionId)).toBe(false)
+
+        const legacy = await daemon.request('spawn', { ...command, cols: 80, rows: 24 })
+        const opening = attach(legacy, client)
+        daemon.print(legacy.sessionId, 'output during attach')
+        expect(await opening).toMatchObject({ buffer: 'output during attach' })
+        expect(client.attached.has(legacy.sessionId)).toBe(true)
+      })
+    } finally { terminals.close() }
   })
 
   it('discovers commands without a project, conversation, stage or daemon process', async () => {
@@ -1097,6 +1125,95 @@ describe('ConversationService', () => {
     daemon.emit(first.sessionId!, { type: 'result', subtype: 'success', terminal_reason: 'completed' })
     await waiting
     expect(service.get(first.id).chat?.turn).toBe('idle')
+  })
+
+  it('addresses interrupt recovery to the same turn, never the next turn or session', async () => {
+    const first = await codexOpens(service.create('codex', []))
+    const sessionId = first.sessionId!
+    const id = first.id
+    await service.send(id, 'first')
+    daemon.emit(sessionId, { id: 'antumi-turn-1', result: { turn: { id: 'turn-1' } } })
+    const interrupted = { id, sessionId, interruptTurnKey: '1' }
+    expect(service.get(id).chat).toMatchObject({ turn: 'running', interruptTurnKey: '1' })
+    await withLimits(async (limits) => {
+      const handlers = chatRpc(limits)
+      await handlers['conversations.interrupt'](interrupted, connection)
+      expect(daemon.written(sessionId)).toContainEqual(expect.objectContaining({ method: 'turn/interrupt' }))
+      expect(daemon.killed).toHaveLength(0)
+      daemon.emit(sessionId, { method: 'turn/completed', params: { turn: { id: 'turn-1', status: 'interrupted' } } })
+      await handlers['conversations.stopInterruptedTurn'](interrupted, connection)
+      expect(service.get(id).chat?.interruptTurnKey).toBeUndefined()
+      expect(daemon.killed).toHaveLength(0)
+      await service.send(id, 'second')
+      daemon.emit(sessionId, { method: 'turn/started', params: { turn: { id: 'turn-2', status: 'inProgress' } } })
+      const next = { id, sessionId, interruptTurnKey: '2' }
+      const writes = daemon.written(sessionId).length
+      await handlers['conversations.interrupt'](interrupted, connection)
+      expect(daemon.written(sessionId)).toHaveLength(writes)
+      await handlers['conversations.stopInterruptedTurn'](interrupted, connection)
+      await handlers['conversations.stopInterruptedTurn']({ ...next, sessionId: 'another-session' }, connection)
+      expect(daemon.killed).toHaveLength(0)
+      await service.send(id, 'queued', [], true, false, 'queued')
+      await expect(handlers['conversations.stopInterruptedTurn'](next, connection)).resolves.toMatchObject({ sessionId: null })
+      expect(daemon.killed).toEqual([{ sessionId, force: false }])
+      expect(service.chatPage(id).items.findLast((item) => item.kind === 'state')).toMatchObject({ queue: [{ text: 'queued' }] })
+    })
+  })
+
+  it('cancels the calls a turn handed out before force stopping it', async () => {
+    const first = await codexOpens(service.create('codex', []))
+    const sessionId = first.sessionId!
+    await service.send(first.id, 'work')
+    daemon.emit(sessionId, { id: 'antumi-turn-1', result: { turn: { id: 'turn-1' } } })
+    const profiles = new AgentProfileService(new AgentProfileStore(path.join(root, 'antumi.db')), service, { profile() {}, call() {} })
+    const cancel = vi.spyOn(profiles, 'cancelForParent')
+    await withLimits(async (limits) => {
+      const handlers = chatRpc(limits, profiles)
+      await handlers['conversations.stopInterruptedTurn']({ id: first.id, sessionId, interruptTurnKey: '2' }, connection)
+      expect(cancel).not.toHaveBeenCalled()
+      await handlers['conversations.stopInterruptedTurn']({ id: first.id, sessionId, interruptTurnKey: '1' }, connection)
+      expect(cancel).toHaveBeenCalledWith(first.id, expect.any(Function))
+      expect(daemon.killed).toEqual([{ sessionId, force: false }])
+    }).finally(() => profiles.close())
+  })
+
+  it('publishes a guard while Codex is starting its turn and retires it on completion', async () => {
+    const events: ConversationEvent[] = []
+    service = serve((e) => events.push(e))
+    const chat = await codexOpens(service.create('codex', []))
+    const id = chat.id, sessionId = chat.sessionId!
+    const lastPush = () => events.findLast((e) => e.type === 'changed' && e.conversation.id === id)
+    await service.send(id, 'not acknowledged')
+    const target = { id, sessionId, interruptTurnKey: '1' }
+    expect(lastPush()).toMatchObject({ conversation: { chat: { turn: 'running', interruptTurnKey: target.interruptTurnKey } } })
+    await expect(service.interrupt(id, target)).rejects.toMatchObject({ reason: 'chat-turn-not-started' })
+    expect(daemon.killed).toHaveLength(0)
+    daemon.emit(sessionId, { method: 'turn/started', params: { turn: { id: 'native-id', status: 'inProgress' } } })
+    expect(service.get(id).chat?.interruptTurnKey).toBe(target.interruptTurnKey)
+    daemon.emit(sessionId, { method: 'turn/completed', params: { turn: { id: 'native-id', status: 'completed' } } })
+    expect(lastPush()).toMatchObject({ conversation: { chat: { turn: 'idle' } } })
+    expect(service.get(id).chat?.interruptTurnKey).toBeUndefined()
+  })
+
+  it('reports guarded interrupt and stop errors without pretending the live Codex exited', async () => {
+    const first = await codexOpens(service.create('codex', []))
+    const sessionId = first.sessionId!
+    await service.send(first.id, 'work')
+    daemon.emit(sessionId, { id: 'antumi-turn-1', result: { turn: { id: 'turn-1' } } })
+    const target = { id: first.id, sessionId, interruptTurnKey: '1' }
+    const request = daemon.request
+    vi.spyOn(daemon, 'request').mockImplementation(async (method, params) => {
+      if ((method === 'write' && 'data' in params && params.data.includes('turn/interrupt')) || method === 'kill') throw new Rejection('daemon-unavailable')
+      return request(method, params)
+    })
+    await withLimits(async (limits) => {
+      const handlers = chatRpc(limits)
+      await expect(handlers['conversations.interrupt'](target, connection)).rejects.toThrow()
+      expect(vi.mocked(daemon.request).mock.calls.some(([method]) => method === 'kill')).toBe(false)
+      expect(daemon.killed).toHaveLength(0)
+      await expect(handlers['conversations.stopInterruptedTurn'](target, connection)).rejects.toThrow()
+      expect(service.get(first.id)).toMatchObject({ sessionId, chat: { turn: 'running', interruptTurnKey: '1' } })
+    })
   })
 
   it('does not stop a replacement session when an earlier cancel fails late', async () => {

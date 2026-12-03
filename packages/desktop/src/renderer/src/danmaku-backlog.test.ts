@@ -41,11 +41,12 @@ describe('danmaku backlog', () => {
 
   it('drops a wait that was answered meanwhile', () => {
     const released = releaseDanmakuBacklog([event('awaiting', 'a', 1), event('awaiting', 'b', 2)], stillAwaiting(['b']))
-    expect(released.shown.map((each) => each.activity.key)).toEqual(['b'])
+    expect(released.awaiting.map((each) => each.activity.key)).toEqual(['b'])
+    expect(released.shown).toEqual([])
     expect(released.folded).toBeNull()
   })
 
-  it('shows two on their own, most pressing and newest first, and folds the rest into counts', () => {
+  it('separates background confirmations for serialized replay while folding excess completions and failures', () => {
     const backlog = [
       event('completed', 'c1', 1),
       event('failed', 'f1', 2),
@@ -55,8 +56,9 @@ describe('danmaku backlog', () => {
       event('failed', 'f2', 6)
     ]
     const released = releaseDanmakuBacklog(backlog, stillAwaiting(['a1', 'a2']))
-    expect(released.shown.map((each) => each.activity.key)).toEqual(['a2', 'a1'])
-    expect(released.folded).toEqual({ awaiting: 0, failed: 2, completed: 2 })
+    expect(released.awaiting.map((each) => each.activity.key)).toEqual(['a1', 'a2'])
+    expect(released.shown.map((each) => each.activity.key)).toEqual(['f2', 'f1'])
+    expect(released.folded).toEqual({ awaiting: 0, failed: 0, completed: 2 })
   })
 
   it('tells the rest in one line, an alert when anything failed or waits', () => {

@@ -117,7 +117,8 @@ function ConversationMeta({ conversation, heading = 'none' }: { conversation: Co
   const agent = agentLabel(conversation.agent)
   const activity = conversationActivity(conversation, conversation.agent)
   const state = activity?.detail ?? conversationState(conversation).label
-  const projects = metaProjects(conversation.projectPaths, heading === 'project')
+  const paths = conversation.projectGroupPath ? [conversation.projectGroupPath, ...conversation.projectPaths.slice(1)] : conversation.projectPaths
+  const projects = metaProjects(paths, heading === 'project')
   return (
     <>
       {conversation.source && <><span className="conversation-source-info" title={sourceLabel(conversation.source)}>{sourceLabel(conversation.source)}</span><span aria-hidden="true">·</span></>}
@@ -321,10 +322,23 @@ export function ConversationList() {
   // A search opens every group, so nothing it found is folded away.
   const folded = usePreferences((p) => p.foldedConversationGroups)
   const foldKey = (key: string) => `${groupBy}:${key}`
-  const isFolded = (key: string) => !searching && folded.includes(foldKey(key))
-  const toggleFold = (key: string) => {
-    const id = foldKey(key)
-    setPreference('foldedConversationGroups', folded.includes(id) ? folded.filter((each) => each !== id) : [...folded, id])
+  const legacyFoldKey = (group: ItemGroup) => group.project && group.label !== null ? foldKey(`group:${group.label}`) : undefined
+  const wasFolded = (group: ItemGroup) => {
+    const legacy = legacyFoldKey(group)
+    return folded.includes(foldKey(group.key)) || (legacy !== undefined && folded.includes(legacy))
+  }
+  const toggleFold = (group: ItemGroup) => {
+    const id = foldKey(group.key)
+    const legacy = legacyFoldKey(group)
+    const next = new Set(folded)
+    // Carry over a saved fold by name for groups that now have their own path keys.
+    if (legacy && next.delete(legacy)) {
+      for (const other of groups) {
+        if (legacyFoldKey(other) === legacy) next.add(foldKey(other.key))
+      }
+    }
+    if (!next.delete(id)) next.add(id)
+    setPreference('foldedConversationGroups', [...next])
   }
   // How many rows each group shows beyond the first few; a search shows every row anyway.
   const [limits, setLimits] = useState<Record<string, number>>({})
@@ -523,6 +537,7 @@ export function ConversationList() {
         groups.map((group) => {
           if (group.label === null) return <ul key={group.key}>{group.items.map((item) => row(item))}</ul>
           const mark = groupMark(group, groupBy)
+          const isFolded = !searching && wasFolded(group)
           return <section key={group.key} className="conversation-group" data-tree={mark ? '' : undefined} aria-label={group.label}>
             <h3 className="conversation-group-title">
               {group.project && renamingProject === group.project
@@ -530,17 +545,17 @@ export function ConversationList() {
                 : <button
                   type="button"
                   className="conversation-group-fold"
-                  aria-expanded={!isFolded(group.key)}
-                  onClick={() => toggleFold(group.key)}
+                  aria-expanded={!isFolded}
+                  onClick={() => toggleFold(group)}
                   onContextMenu={group.project ? (event) => {
                     event.preventDefault()
                     if (group.project) setProjectMenu({ path: group.project, at: menuPoint(event) })
                   } : undefined}
                 >
                   {mark ? <span className="conversation-group-mark">{mark}</span> : <ChevronDownIcon />}
-                  <span className="conversation-group-label">{group.label}</span>
+                  <span className="conversation-group-label" title={group.project}>{group.label}</span>
                   <span className="count">{group.items.length}</span>
-                  {isFolded(group.key) && <ConversationGroupActivity items={group.items} />}
+                  {isFolded && <ConversationGroupActivity items={group.items} />}
                   {mark && <ChevronDownIcon />}
                 </button>}
               {group.project && renamingProject !== group.project && (
@@ -555,7 +570,7 @@ export function ConversationList() {
                 </button>
               )}
             </h3>
-            {!isFolded(group.key) && <ul>
+            {!isFolded && <ul>
               {shownRows(group.items, current, limitOf(group.key)).map((item) => row(item, group.key === 'pinned' ? 'none' : groupBy))}
               {!searching && group.items.length > GROUP_LIMIT && (() => {
                 const hidden = group.items.length - shownRows(group.items, current, limitOf(group.key)).length

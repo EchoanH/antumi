@@ -1,7 +1,7 @@
 name: Issue claim
 
-# A contributor comments /take on an issue open for claiming and is assigned to
-# it, or /release to give it back. issue-claim-expiry.yml frees stale claims.
+# A contributor comments /take on an open issue and is assigned to it, or
+# /release to give it back. issue-claim-expiry.yml frees stale claims.
 
 on:
   issue_comment:
@@ -26,7 +26,6 @@ jobs:
       - uses: actions/github-script@v9
         with:
           script: |
-            const OPEN_LABELS = ['good first issue', 'help wanted'];
             const MAX_CLAIMS = 2;
             const DAYS = 7;
 
@@ -56,9 +55,6 @@ jobs:
               await github.rest.issues.removeAssignees({ ...ref, assignees: [user] });
               await github.rest.issues.addAssignees({ ...ref, assignees: [user] });
               return reply(`@${user} 已续期，从现在起再算 ${DAYS} 天。\nRenewed for another ${DAYS} days.`);
-            }
-            if (!issue.labels.some((l) => OPEN_LABELS.includes(l.name))) {
-              return reply(`@${user} 这个 issue 还没开放认领，想做的话请先在下面说说打算怎么做。\nThis issue isn't open for claiming yet. If you'd like to work on it, describe your approach here first.`);
             }
             if (assignees.length) {
               return reply(`@${user} 这个 issue 已由 @${assignees[0]} 认领。\nThis issue is already claimed by @${assignees[0]}.`);

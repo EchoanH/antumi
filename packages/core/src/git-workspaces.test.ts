@@ -67,6 +67,19 @@ describe('a repository\'s main checkout', () => {
     expect(await mainCheckout(path.join(root, 'gone'))).toBeNull()
   })
 
+  it('does not offer a bare repository as a main checkout', async () => {
+    const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'antumi-bare-checkout-')))
+    dirs.push(root)
+    const source = path.join(root, 'source')
+    const repo = path.join(root, 'bare.git')
+    const worktree = path.join(root, 'checkout')
+    git(root, 'init', '-q', source)
+    git(source, 'commit', '-q', '--allow-empty', '-m', 'Initial')
+    git(root, 'clone', '-q', '--bare', source, repo)
+    git(repo, 'worktree', 'add', '-qb', 'feature', worktree)
+    expect(await mainCheckout(worktree)).toBeNull()
+  })
+
   it('does not pass a folder git cannot read for one outside git', async () => {
     const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'antumi-main-checkout-')))
     dirs.push(root)

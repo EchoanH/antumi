@@ -2,7 +2,7 @@ import type { ModelProvider, ModelProviderProbe, ProviderEndpoint } from '@antum
 
 type ModelProviderCheck = ModelProviderProbe['checks'][number]
 const REFUSED = new Set([401, 403, 429])
-import { askProvider } from './provider-request'
+import { askProvider, withProviderHeaders } from './provider-request'
 
 // Every endpoint the provider has, asked a one-word question by its default and small model: what
 // the user sees before an agent starts on it. It proves the address, key and model answer; an
@@ -19,9 +19,12 @@ export async function probeModelProvider(provider: Pick<ModelProvider, 'anthropi
   // The small model only where small jobs go to it: each request is one more the provider sees.
   const models = [...new Set([provider.defaultModel, ...((provider.smallJobs ?? 'provider') === 'provider' ? [provider.smallModel] : [])])]
   const checks: ModelProviderCheck[] = []
+  const sessionHeaders: Record<string, string> = {}
+  const onSessionHeader = (name: string, value: string) => { sessionHeaders[name.toLowerCase()] = value }
   asking: for (const endpoint of endpoints) {
     for (const model of models) {
-      const reply = await askProvider({ endpoint, apiKey, model, headers: provider.headers ?? {} }, 'Reply with: ok', { fetchImpl, timeoutMs })
+      const headers = withProviderHeaders(sessionHeaders, provider.headers ?? {})
+      const reply = await askProvider({ endpoint, apiKey, model, headers }, 'Reply with: ok', { fetchImpl, timeoutMs, onSessionHeader })
       checks.push({ wire: endpoint.wire, model, ok: reply.ok, status: reply.status, message: reply.ok ? null : reply.message, latencyMs: reply.latencyMs })
       if (!reply.ok && reply.status !== null && REFUSED.has(reply.status)) break asking
       if (!reply.ok && reply.status === null) break

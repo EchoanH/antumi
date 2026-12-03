@@ -19,7 +19,15 @@ const CONSUME_OUTCOMES: Record<string, ResetCreditOutcome> = {
   already_redeemed: 'already-used'
 }
 const SESSION_MINUTES = 300
+const DAY_MINUTES = 1_440
 const WEEK_MINUTES = 10_080
+const MONTH_MINUTES = 43_200
+const WINDOW_MINUTES: Record<UsageWindow['kind'], number> = {
+  session: SESSION_MINUTES,
+  daily: DAY_MINUTES,
+  weekly: WEEK_MINUTES,
+  monthly: MONTH_MINUTES
+}
 // Older Codex builds report window lengths a minute off.
 const WINDOW_TOLERANCE_MINUTES = 1
 
@@ -94,7 +102,16 @@ export function classify(minutes: number | null): UsageWindow['kind'] | null {
   if (Math.abs(minutes - SESSION_MINUTES) <= WINDOW_TOLERANCE_MINUTES) {
     return 'session'
   }
-  return Math.abs(minutes - WEEK_MINUTES) <= WINDOW_TOLERANCE_MINUTES ? 'weekly' : null
+  if (Math.abs(minutes - DAY_MINUTES) <= WINDOW_TOLERANCE_MINUTES) {
+    return 'daily'
+  }
+  if (Math.abs(minutes - WEEK_MINUTES) <= WINDOW_TOLERANCE_MINUTES) {
+    return 'weekly'
+  }
+  if (Math.abs(minutes - MONTH_MINUTES) <= WINDOW_TOLERANCE_MINUTES) {
+    return 'monthly'
+  }
+  return null
 }
 
 // One Codex window, as the usage endpoint and the app-server's rate-limit updates both describe it.
@@ -112,7 +129,7 @@ export function windowOf(
     kind,
     model: null,
     usedPercent: Math.min(100, Math.max(0, usedPercent)),
-    windowMinutes: kind === 'session' ? SESSION_MINUTES : WEEK_MINUTES,
+    windowMinutes: WINDOW_MINUTES[kind],
     // Codex reports Unix seconds.
     resetsAt: resetsAtSeconds ? resetsAtSeconds * 1000 : null
   }

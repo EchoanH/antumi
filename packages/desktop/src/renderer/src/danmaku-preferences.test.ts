@@ -10,6 +10,7 @@ describe('DanmakuPreferences', () => {
     expect(DEFAULT_DANMAKU_PREFERENCES.fontSize).toBe(16)
     expect(DEFAULT_DANMAKU_PREFERENCES.sizePreset).toBe('mixed')
     expect(DEFAULT_DANMAKU_PREFERENCES.skin).toBe('mixed')
+    expect(DEFAULT_DANMAKU_PREFERENCES.presentation).toBe('mixed')
     expect(DEFAULT_DANMAKU_PREFERENCES.tone).toBe('roast')
     expect(DEFAULT_DANMAKU_PREFERENCES.scope).toBe('global')
     expect(DEFAULT_DANMAKU_PREFERENCES.source).toBe('local')

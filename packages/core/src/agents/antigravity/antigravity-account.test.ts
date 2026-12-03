@@ -66,6 +66,22 @@ it('isolates credentials, shares history, and uses the selected account for laun
   expect(await antigravityAccountSignedIn()).toBe(true)
 })
 
+it('runs managed account helpers as Node in the desktop package, but not the native agy CLI', async () => {
+  vi.stubGlobal('process', Object.create(process, { versions: { value: { ...process.versions, electron: 'packaged' } } }))
+  vi.spyOn(runtime, 'requireAntigravity').mockResolvedValue('/managed/agy_acp_server')
+  vi.spyOn(backendRuntime, 'requireAgyCli').mockResolvedValue('/native/agy')
+  const home = path.join(root, 'isolated')
+  for (const action of ['login', 'logout'] as const) {
+    const helper = await antigravityAccounts.authCommand?.(action, home)
+    if (action === 'login') expect(helper?.io).toBe(process.platform === 'win32' ? 'pipe' : undefined)
+    expect(helper).toMatchObject({ command: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1', GEMINI_HOME: home } })
+  }
+  setAntigravityRuntimeMode('agy-cli')
+  const native = await antigravityAccounts.authCommand?.('login', home)
+  expect(native?.env).not.toHaveProperty('ELECTRON_RUN_AS_NODE')
+  expect(native?.io).toBeUndefined()
+})
+
 it.skipIf(process.platform === 'win32')('authenticates over ACP without creating a session, and reports protocol errors', async () => {
   const server = path.join(root, 'server.cjs')
   await writeFile(server, `#!${process.execPath}\nconst { createInterface } = require('node:readline');

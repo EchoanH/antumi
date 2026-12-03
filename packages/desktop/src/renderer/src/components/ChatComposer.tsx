@@ -20,6 +20,7 @@ import { agentLabel } from '../labels'
 import { currentShortcutLabel, isShortcut, recordingShortcut, useShortcutLabel } from '../keyboard-shortcuts'
 import { usePreferences } from '../preferences'
 import { workingPlaceholder } from '../composer-placeholder'
+import { forceInterruptedTurn, interruptFromComposer, useInterruptFeedback } from '../composer-interrupt'
 import { focusChatInput } from '../helper-conversations'
 import { useChatSurface } from './chat-surface'
 import { ChatAddMenu, ChatImageStrip, useComposerImages } from './ChatImages'
@@ -644,10 +645,11 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
     if (editing || !queueEditRpc) return
     if (await beginQueuedEdit(id, entry)) mentionMenu.inputProps.input.current?.focus()
   }
-  const interrupt = () => void perform((rpc) => rpc.call('conversations.interrupt', { id }))
+  const recovery = useInterruptFeedback(conversation)
+  const interrupt = () => void interruptFromComposer(conversation)
   const sendRow: Record<SendWay, Omit<SendRow, 'way'>> = {
     send: { label: t('ChatComposer.send'), disabled: !canSend, run: () => void send() },
-    interrupt: { label: t(opening ? 'ChatComposer.cancelStartup' : 'ChatComposer.interrupt'), disabled: false, run: interrupt },
+    interrupt: { label: t(opening ? 'ChatComposer.cancelStartup' : 'ChatComposer.interrupt'), disabled: Boolean(recovery), run: interrupt },
     queue: { label: t('ChatComposer.sendAfterTheTurn'), disabled: !canSend, run: () => void send() },
     steer: { label: t('ChatComposer.insertNow'), disabled: !canSteer, run: () => void send(true) },
     interruptSend: { label: t('ChatComposer.interruptAndSend'), disabled: !canInterruptSend, run: () => void send(false, written, true) },
@@ -740,6 +742,12 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
           }
         }}
       />
+      {!hidden && !editing && recovery && <div className="chat-interrupt-status">
+        <span role="status">{recovery.error ?? t(recovery.phase === 'waiting' ? 'ChatComposer.interrupting' : recovery.phase === 'stopping'
+            ? 'ChatComposer.forceStopping' : 'ChatComposer.interruptUnfinished')}</span>
+        {recovery.phase === 'offered' && <button type="button" className="link-button"
+          onClick={() => void forceInterruptedTurn(conversation)}>{t('ChatComposer.forceStop')}</button>}
+      </div>}
       {/* Under the input, inside its box: what goes with the message, how the agent runs, and send. */}
       {!hidden && <div className="chat-options">
         {(imagesSupported || files.picksFiles) && <ChatAddMenu disabled={inputReadOnly} onAdd={attached.add} onFiles={files.picksFiles ? files.addPicked : undefined} />}
@@ -797,7 +805,7 @@ function ComposerBody({ conversation, state, onSendNow, repairPermission, compac
         ) : (
           <SendCard rows={sendRows} note={initialHint ?? (switchingPermission ? t('ChatComposer.switchingPermission') : preparing ? t(preparing.error === null ? 'InvestigationPreparing.waitForTheIssue' : 'InvestigationPreparing.retryFirst') : starting ? t('ChatComposer.starting', { value1: agentLabel(conversation.agent) }) : null)}>
             {interruptible && !editing ? (
-              <button type="button" className="chat-input-button" data-stop aria-label={opening ? t('ChatComposer.cancelStartup') : interruptLabel} onClick={interrupt}>
+              <button type="button" className="chat-input-button" data-stop disabled={Boolean(recovery)} aria-label={opening ? t('ChatComposer.cancelStartup') : interruptLabel} onClick={interrupt}>
                 <StopIcon />
               </button>
             ) : (

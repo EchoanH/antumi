@@ -159,6 +159,8 @@ export interface ChatDriver {
   // message, and a new model or effort, as when idle. Only an agent that runs on between turns.
   betweenTurns?(): boolean
   activeTurnRef?(): string | null
+  // Stable per attempted turn in this process, including while its start request awaits a reply.
+  interruptTurnKey?(): string | null
   providerSessionId(): string | null
   // Frames for the user's actions; each throws a Rejection when the stage cannot take it now.
   send(text: string, images?: readonly ChatImageFile[], references?: readonly ChatReference[], literalSlashPrompt?: boolean): ChatOutgoing

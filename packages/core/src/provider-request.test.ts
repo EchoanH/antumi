@@ -97,6 +97,80 @@ describe('askProvider', () => {
     const reply = await askProvider({ endpoint: { wire: 'openai-chat', baseUrl: `http://127.0.0.1:${portOf(server)}`, anthropic: null }, apiKey: 'k', model: 'm' }, 'q', { timeoutMs: 200 })
     expect(reply).toMatchObject({ ok: false, status: null })
   })
+
+  it('retries once with an ephemeral x-opencode-session header when a gateway asks for it', async () => {
+    const { base, seen } = await serve(({ url, headers }) => {
+      if (!headers['x-opencode-session']) {
+        return { status: 400, body: { error: { code: 'MissingSessionID', message: 'Request is missing x-opencode-session and cannot be routed efficiently.' } } }
+      }
+      return {
+        status: 200,
+        body: url?.endsWith('/v1/messages') ? { content: [{ type: 'text', text: 'ok' }] }
+          : url?.endsWith('/responses') ? { output_text: 'ok' }
+          : { choices: [{ message: { content: 'ok' } }] }
+      }
+    })
+    for (const wire of ['anthropic', 'openai-responses', 'openai-chat'] as const) {
+      const reply = await askProvider({ endpoint: { wire, baseUrl: base, anthropic: null }, apiKey: 'k', model: 'm' }, 'q')
+      expect(reply).toMatchObject({ ok: true, text: 'ok', status: 200 })
+    }
+    expect(seen).toHaveLength(6)
+    for (let index = 0; index < seen.length; index += 2) {
+      expect(seen[index]?.headers['x-opencode-session']).toBeUndefined()
+      expect(seen[index + 1]?.headers['x-opencode-session']).toMatch(/^ses_antumi_[0-9a-f-]+$/i)
+    }
+  })
+
+  it('never adds x-opencode-session on ordinary errors or overrides one the user already configured', async () => {
+    const { base, seen } = await serve(({ url }) => (url?.includes('missing-session')
+      ? { status: 400, body: { error: { code: 'MissingSessionID', message: 'Request is missing x-opencode-session and cannot be routed efficiently.' } } }
+      : { status: 400, body: { error: { message: 'invalid parameter: max_tokens' } } }))
+    expect(await askProvider({ endpoint: { wire: 'openai-chat', baseUrl: base, anthropic: null }, apiKey: 'k', model: 'm' }, 'q')).toMatchObject({ ok: false, status: 400 })
+    expect(await askProvider({ endpoint: { wire: 'openai-chat', baseUrl: `${base}/missing-session`, anthropic: null }, apiKey: 'k', model: 'm', headers: { 'X-OpenCode-Session': 'user-session' } }, 'q')).toMatchObject({ ok: false, status: 400 })
+    expect(seen).toHaveLength(2)
+    expect(seen[0]?.headers['x-opencode-session']).toBeUndefined()
+    expect(seen[1]?.headers['x-opencode-session']).toBe('user-session')
+  })
+
+  it('shares one abort signal across the session-header retry and stops if already timed out', async () => {
+    const signals: Array<AbortSignal | null | undefined> = []
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      signals.push(init?.signal)
+      if (signals.length === 1) {
+        return new Response(JSON.stringify({ error: { code: 'MissingSessionID' } }), { status: 400 })
+      }
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200 })
+    }
+    const okReply = await askProvider({ endpoint: { wire: 'openai-chat', baseUrl: 'https://gateway.test/v1', anthropic: null }, apiKey: 'k', model: 'm' }, 'q', { timeoutMs: 5_000, fetchImpl })
+    expect(okReply).toMatchObject({ ok: true, text: 'ok', status: 200 })
+    expect(signals).toHaveLength(2)
+    expect(signals[0]).toBeDefined()
+    expect(signals[1]).toBe(signals[0])
+
+    let calls = 0
+    const slowFetch: typeof fetch = async (_url, init) => {
+      calls++
+      if (init?.signal?.aborted) throw init.signal.reason
+      await new Promise<void>((resolve) => init?.signal?.addEventListener('abort', () => resolve(), { once: true }))
+      return new Response(JSON.stringify({ error: { code: 'MissingSessionID' } }), { status: 400 })
+    }
+    const timedOut = await askProvider({ endpoint: { wire: 'openai-chat', baseUrl: 'https://gateway.test/v1', anthropic: null }, apiKey: 'k', model: 'm' }, 'q', { timeoutMs: 30, fetchImpl: slowFetch })
+    expect(timedOut).toMatchObject({ ok: false, status: null })
+    expect(calls).toBe(1)
+  })
+
+  it('retries at most once and does not emit onSessionHeader when the retry still reports MissingSessionID', async () => {
+    const { base, seen } = await serve(() => ({ status: 400, body: { error: { code: 'MissingSessionID', message: 'Request is missing x-opencode-session' } } }))
+    const emitted: Array<[string, string]> = []
+    const reply = await askProvider(
+      { endpoint: { wire: 'openai-chat', baseUrl: base, anthropic: null }, apiKey: 'k', model: 'm' },
+      'q',
+      { onSessionHeader: (name, value) => { emitted.push([name, value]) } }
+    )
+    expect(reply).toMatchObject({ ok: false, status: 400 })
+    expect(seen).toHaveLength(2)
+    expect(emitted).toEqual([])
+  })
 })
 
 describe('anthropicMessagesUrl and failureText', () => {
@@ -158,5 +232,31 @@ describe('probeModelProvider', () => {
     const probe = await probeModelProvider({ anthropic: null, openai: { chatUrl: base, responsesUrl: null }, defaultModel: 'big', smallModel: 'small', headers: { 'User-Agent': 'proxy-client/1', 'Content-Type': 'text/plain' }, smallJobs: 'account' }, 'k')
     expect(probe.checks.map((check) => check.model)).toEqual(['big'])
     expect(seen[0]?.headers).toMatchObject({ 'user-agent': 'proxy-client/1', 'content-type': 'application/json', authorization: 'Bearer k' })
+    expect(seen[0]?.headers['x-opencode-session']).toBeUndefined()
+  })
+
+  it('reuses a discovered x-opencode-session header across the remaining endpoints of a probe', async () => {
+    const { base, seen } = await serve(({ headers }) => (headers['x-opencode-session']
+      ? { status: 200, body: {} }
+      : { status: 400, body: { error: { code: 'MissingSessionID', message: 'Request is missing x-opencode-session and cannot be routed efficiently.' } } }))
+    const probe = await probeModelProvider({
+      anthropic: { baseUrl: base, auth: 'auth_token', env: {} },
+      openai: { responsesUrl: base, chatUrl: base },
+      defaultModel: 'deepseek-v4.1-flash',
+      smallModel: 'deepseek-v4.1-flash'
+    }, 'k')
+    expect(probe.ok).toBe(true)
+    expect(probe.checks.map((check) => [check.wire, check.ok, check.status])).toEqual([
+      ['anthropic', true, 200],
+      ['openai-responses', true, 200],
+      ['openai-chat', true, 200]
+    ])
+    // Only the very first endpoint triggers a 400; the rest send the same ephemeral header up front.
+    expect(seen).toHaveLength(4)
+    expect(seen[0]?.headers['x-opencode-session']).toBeUndefined()
+    const reused = seen[1]?.headers['x-opencode-session']
+    expect(reused).toMatch(/^ses_antumi_[0-9a-f-]+$/i)
+    expect(seen[2]?.headers['x-opencode-session']).toBe(reused)
+    expect(seen[3]?.headers['x-opencode-session']).toBe(reused)
   })
 })

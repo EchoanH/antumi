@@ -1,6 +1,6 @@
 // From the repository root: node packages/desktop/scripts/smoke-chat-edit.mjs
 // Use ANTUMI_CHROMIUM for a locally installed Chromium or Chrome executable.
-// Use --uploads, --drafts, --commands or --resume-commands to run one group.
+// Use --uploads, --drafts, --commands, --resume-commands or --interrupt to run one group.
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
@@ -96,8 +96,9 @@ try {
     { resume: 'added' }, { resume: 'added', legacy: true }, { resume: 'added', task: true },
     { resume: 'removed' }, { resume: 'path' }, { resume: 'reference' }
   ].map((entry) => ({ ...entry, name: `resume ${entry.resume}${entry.legacy ? ' with legacy delivery' : ''}${entry.task ? ' in task chat' : ''}` }))
-  const cases = process.argv.includes('--resume-commands') ? resumeCases : process.argv.includes('--uploads') ? uploadCases : process.argv.includes('--drafts') ? draftCases
-    : process.argv.includes('--commands') ? commandCases : [...draftCases, ...uploadCases, ...commandCases, ...resumeCases]
+  const interruptCases = ['ignored', 'completed', 'next-turn', 'legacy'].map((interrupt) => ({ name: 'interrupt: ' + interrupt, interrupt }))
+  const cases = process.argv.includes('--interrupt') ? interruptCases : process.argv.includes('--resume-commands') ? resumeCases : process.argv.includes('--uploads') ? uploadCases : process.argv.includes('--drafts') ? draftCases
+    : process.argv.includes('--commands') ? commandCases : [...draftCases, ...uploadCases, ...commandCases, ...resumeCases, ...interruptCases]
 
   const atMiddle = async (editor) => {
     await editor.press('Home')
@@ -180,7 +181,7 @@ try {
     assert.deepEqual(await content(page), { references: [], images: 0, quotes: history ? [] : ['original quote'] })
     assert.equal(await editor.locator('.cm-placeholder').count(), 1, 'the editor starts with no body')
     if (history) {
-      await page.getByRole('button', { name: copy ? '编辑后发送' : '编辑这条消息，从这里重新开始', exact: true }).press('Enter')
+      await page.getByRole('button', { name: copy ? /^编辑后发送(?:：|$)/ : '编辑这条消息，从这里重新开始', exact: true }).press('Enter')
       const path = body.split(' ')[0]
       refs.push({ path, relative: null })
       if (copy) refs.push({ path: '/project/history.ts', relative: 'history.ts' })
@@ -346,14 +347,67 @@ try {
     console.log({ upload, finish, resolution, fromHistory: Boolean(fromHistory), rewinds: rewinds.length, firstSend: sent.length, extraSends: 0, references: sent[0].references.map(({ start, end, target }) => [start, end, target.path]), textLength: sent[0].text.length })
   }
 
+  async function runInterrupt(page, mode) {
+    const card = composer(page)
+    const interrupt = card.locator('button[data-stop]')
+    const force = page.getByRole('button', { name: '强制停止', exact: true })
+    const guard = { id: 'a0000000-0000-4000-8000-000000000021', sessionId: 'session', interruptTurnKey: 'turn-a' }
+    const stops = () => calls(page, 'conversations.stopInterruptedTurn')
+    await interrupt.waitFor()
+    await page.clock.install()
+    await interrupt.click()
+    if (mode === 'legacy') {
+      await page.clock.fastForward(6000)
+      assert.deepEqual(await calls(page, 'conversations.interrupt'), [{ id: guard.id }])
+      assert.equal(await force.count(), 0, 'an older core cannot safely stop a specific turn')
+      assert.deepEqual(await stops(), [])
+      assert.deepEqual(await calls(page, 'conversations.stop'), [])
+      return
+    }
+    await page.getByText(/正在中断/).first().waitFor()
+    await input(page).press('Escape')
+    assert.deepEqual(await calls(page, 'conversations.interrupt'), [guard])
+    assert.equal(await force.count(), 0)
+    if (mode !== 'ignored') await page.evaluate(() => window.completeTurn())
+    await page.clock.fastForward(6000)
+    if (mode !== 'ignored') {
+      await page.getByText(/正在中断/).first().waitFor({ state: 'hidden' })
+      assert.equal(await card.getAttribute('data-working'), mode === 'completed' ? null : 'true')
+      assert.equal(await force.count(), 0, 'no stale recovery action for another or a finished turn')
+    } else {
+      await page.getByText(/中断未完成/).first().waitFor()
+      await force.waitFor()
+      await input(page).press('Escape')
+      await input(page).press('Escape')
+      assert.deepEqual(await stops(), [], 'neither timeout nor shortcuts force-stop the process')
+      assert.deepEqual(await calls(page, 'conversations.interrupt'), [guard])
+      await force.click()
+      await page.getByText(/fixture stop failed/).first().waitFor()
+      assert.equal(await card.getAttribute('data-working'), 'true', 'stop failed; still running')
+      await force.click()
+      assert.deepEqual(await stops(), [guard, guard])
+      assert.equal(await card.getAttribute('data-working'), 'true', 'stop pending; still running')
+      await page.evaluate(() => window.finishStop())
+      await page.waitForFunction(() => !document.querySelector('.chat-input-card[data-working]'))
+      assert.equal(await force.count(), 0)
+    }
+    assert.deepEqual(await calls(page, 'conversations.stop'), [], 'unguarded menu stop is never sent by the composer')
+  }
+
   const failures = []
   for (const entry of cases) {
-    const { name, resolution, rich, task, copy, upload, leading, resume, legacy } = entry
+    const { name, resolution, rich, task, copy, upload, leading, resume, legacy, interrupt } = entry
     const context = await browser.newContext({ locale: 'zh-CN' })
     try {
       const flags = new URLSearchParams({ ...(resolution ? { resolution } : {}), ...(rich || upload ? { rich: '' } : {}), ...(task ? { task: '' } : {}), ...(copy ? { copy: '' } : {}), ...(upload ? { upload } : {}), ...(leading ? { leading } : {}), ...(resume ? { resume } : {}), ...(legacy ? { legacy: '' } : {}) })
+      if (interrupt) flags.set('interrupt', interrupt)
       const page = await open(context, flags)
       page.setDefaultTimeout(9000)
+      if (interrupt) {
+        await runInterrupt(page, interrupt)
+        console.log('PASS', name)
+        continue
+      }
       if (resume) {
         await runResumedCommand(page, entry)
         console.log('PASS', name)
@@ -378,7 +432,7 @@ try {
       await checkInput(page, { ...original, images: 1 })
       const originalStored = await ordinaryDraft(page)
       if (copy) {
-        await page.getByRole('button', { name: '编辑后发送', exact: true }).press('Enter')
+        await page.getByRole('button', { name: /^编辑后发送(?:：|$)/ }).press('Enter')
         const copied = {
           text: original.text + '\n\n' + historical.text, references: [...original.references, ...historical.references],
           quotes: [...original.quotes, ...historical.quotes], notes: [...original.notes, ...historical.notes],

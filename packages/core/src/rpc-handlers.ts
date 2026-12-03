@@ -406,11 +406,16 @@ export function createRpcHandlers(
       return result
     })
   }
-  const interruptUserTurn = async (id: string, check?: () => void, settle = false) => {
+  const interruptUserTurn = async (id: string, check?: () => void, settle = false, target?: { sessionId: string; interruptTurnKey: string }) => {
+    if (target && !conversations.matchesInterruptTurn(id, target.sessionId, target.interruptTurnKey)) return OK
     check?.()
     sources.automatic?.cancelRepairReply(id)
     const { agentCallId, parentConversationId } = conversations.get(id)
-    await stopTurn({ conversations, profiles, squads }, id, check)
+    if (target) {
+      // Only ordinary chats expose a target. Do not redirect a stale click to a new managed run.
+      await profiles?.cancelForParent(id, () => conversations.matchesInterruptTurn(id, target.sessionId, target.interruptTurnKey))
+      await conversations.interrupt(id, target)
+    } else await stopTurn({ conversations, profiles, squads }, id, check)
     if (settle && !(agentCallId && parentConversationId)) await conversations.settled(id)
     return OK
   }
@@ -956,7 +961,18 @@ export function createRpcHandlers(
       return OK
     },
     'conversations.resolveDelegationDelivery': async ({ id, batchId, action }) => { notChannel(id); await conversations.resolveDelegationDelivery(id, batchId, action); return OK },
-    'conversations.interrupt': ({ id, settle }) => interruptUserTurn(id, undefined, settle),
+    'conversations.interrupt': ({ id, settle, sessionId, interruptTurnKey }) => interruptUserTurn(id, undefined, settle, sessionId && interruptTurnKey ? { sessionId, interruptTurnKey } : undefined),
+    'conversations.stopInterruptedTurn': async ({ id, sessionId, interruptTurnKey }) => {
+      const current = () => conversations.matchesInterruptTurn(id, sessionId, interruptTurnKey)
+      if (!current()) return conversations.get(id)
+      // A call the turn handed out after the interrupt would come back and wake the stopped agent.
+      await profiles?.cancelForParent(id, current)
+      if (!current()) return conversations.get(id)
+      // No await between matching the turn and stop() reserving its owned session.
+      const stopped = await userActed(id, () => conversations.stop(id))
+      sources.automatic?.takeover(id, 'user-stopped')
+      return stopped
+    },
     'conversations.stopBackground': async ({ id, itemId }) => { notChannel(id); await conversations.stopBackground(id, itemId); return OK },
     'conversations.respond': ({ id, requestId, ...answer }) => respondAsUser(id, requestId, answer),
     // Read after subscribing, so an item that changes in between reaches the client either way.
@@ -1137,11 +1153,14 @@ export function createRpcHandlers(
     },
     'chatCommands.pin': ({ id, pinned }) => chatCommands.pin(id, pinned),
     'sessions.attach': async ({ sessionId, fromOffset }, connection) => {
+      // A panel-owned pipe prints a login helper's messages; an agent pipe carries private protocol
+      // frames. Check before subscribing, while preserving older clients' direct PTY attachments.
+      if (!terminals.owns(sessionId) && (await sessions.request('attach', { sessionId })).io === 'pipe') {
+        throw new Rejection('chat-session', 'this session runs in chat mode')
+      }
       connection.attached.add(sessionId)
       try {
-        const { buffer, bufferStart, endOffset, exited, io } = await sessions.request('attach', { sessionId })
-        // An agent's output is JSON for core, not a terminal to draw; keystrokes would reach its stdin.
-        if (io === 'pipe') throw new Rejection('chat-session', 'this session runs in chat mode')
+        const { buffer, bufferStart, endOffset, exited } = await sessions.request('attach', { sessionId })
         const start = Math.max(bufferStart, Math.min(fromOffset ?? bufferStart, endOffset))
         return { buffer: buffer.slice(start - bufferStart), bufferStart: start, endOffset, exited }
       } catch (error) {

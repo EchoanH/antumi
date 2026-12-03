@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_DANMAKU_HOURLY_REQUESTS } from '@antumi/protocol'
 import type { DanmakuActivity, DanmakuEvent } from './danmaku-events'
 import { DEFAULT_DANMAKU_PREFERENCES, type DanmakuPreferences } from './danmaku-preferences'
-import { DanmakuScheduler, nextClockHour, type DanmakuContext } from './danmaku-scheduler'
+import { DanmakuScheduler, nextClockHour, pickDanmakuPresentation, type DanmakuContext } from './danmaku-scheduler'
 
 const ACTIVITY: DanmakuActivity = {
   key: 'task:bg-1',
@@ -169,16 +169,23 @@ describe('DanmakuScheduler', () => {
     expect(requestAi).toHaveBeenCalledTimes(2)
   })
 
-  it('asks no model while reduced motion is on, and plays local lines instead', () => {
+  it('still honors explicit AI mode when OS animations are disabled, while default local mode stays 0-token', async () => {
     const now = 400_000
-    const requestAi = vi.fn()
+    const requestAi = vi.fn().mockResolvedValue({
+      lines: [{ text: '「{title}」推进到 {step}', variant: 'progress', sourceIndex: 0 }],
+      model: 'small',
+      hourRequests: 1
+    })
     const scheduler = new DanmakuScheduler({ requestAi, aiSupported: () => true, now: () => now })
-    const c = ctx({ source: 'ai' }, true)
 
-    scheduler.handleEvents([makeEvent('progress', now)], [ACTIVITY], c)
-    expect(scheduler.tick([ACTIVITY], noDone, c, 0)).not.toBeNull()
-    for (let i = 0; i < 5; i++) scheduler.tick([ACTIVITY], noDone, c, 0)
+    // Default local mode spends nothing regardless of OS reduced-motion.
+    scheduler.handleEvents([makeEvent('progress', now)], [ACTIVITY], ctx({ source: 'local' }, true))
     expect(requestAi).not.toHaveBeenCalled()
+
+    // Explicitly opting into AI works across PC platforms even when OS animations are turned off.
+    scheduler.handleEvents([makeEvent('progress', now + 1)], [ACTIVITY], ctx({ source: 'ai' }, true))
+    await flush()
+    expect(requestAi).toHaveBeenCalledTimes(1)
   })
 
   it('fills a custom line a model wrote from the activity it was written for', async () => {
@@ -193,5 +200,119 @@ describe('DanmakuScheduler', () => {
     await flush()
     expect(requestAi.mock.calls[0]?.[0]).toMatchObject({ tone: 'custom', customPrompt: '武侠说书人' })
     expect(scheduler.tick([ACTIVITY], noDone, c, 0)?.text).toBe('Claude 又把「登录重构」盘活了')
+  })
+
+  it('lifts the hourly limit lock right away when the user raises hourlyAiLimit mid-hour', async () => {
+    const start = new Date(2026, 11, 3, 10, 20).getTime()
+    let now = start
+    const requestAi = vi.fn()
+      .mockResolvedValueOnce({ lines: [], model: null, skipped: 'limit', hourRequests: 5 })
+      .mockResolvedValueOnce({ lines: [{ text: '「{title}」继续冲刺 {step}', variant: 'progress', sourceIndex: 0 }], model: 'small', hourRequests: 6 })
+    const scheduler = new DanmakuScheduler({ requestAi, aiSupported: () => true, now: () => now })
+
+    scheduler.handleEvents([makeEvent('progress', now)], [ACTIVITY], ctx({ source: 'ai', hourlyAiLimit: 5 }))
+    await flush()
+    expect(requestAi).toHaveBeenCalledTimes(1)
+
+    // Still locked at 5/h within the same clock hour.
+    now += 60_000
+    scheduler.handleEvents([makeEvent('progress', now)], [ACTIVITY], ctx({ source: 'ai', hourlyAiLimit: 5 }))
+    await flush()
+    expect(requestAi).toHaveBeenCalledTimes(1)
+
+    // Raising the limit to 20/h unlocks immediately without waiting for 11:00.
+    now += 60_000
+    scheduler.handleEvents([makeEvent('progress', now)], [ACTIVITY], ctx({ source: 'ai', hourlyAiLimit: 20 }))
+    await flush()
+    expect(requestAi).toHaveBeenCalledTimes(2)
+  })
+
+  it('serializes two concurrent background confirmations so the second appears only after the first is resolved', () => {
+    let now = 600_000
+    const scheduler = new DanmakuScheduler({ now: () => now })
+    const actA: DanmakuActivity = { ...ACTIVITY, key: 'task:a', title: '任务A', state: 'awaiting', awaitingId: 'a:1', target: { kind: 'task', id: 'a' } }
+    const actB: DanmakuActivity = { ...ACTIVITY, key: 'task:b', title: '任务B', state: 'awaiting', awaitingId: 'b:1', target: { kind: 'task', id: 'b' } }
+
+    const effect = scheduler.handleEvents([
+      makeEvent('awaiting', now, { activity: actA }),
+      makeEvent('awaiting', now + 1, { activity: actB })
+    ], [actA, actB], ctx())
+
+    // Only A is emitted, already carrying queueMore = 1.
+    const first = scheduler.tick([actA, actB], noDone, ctx(), 0)
+    expect(first?.awaitingKey).toBe('task:a')
+    expect(first?.queueMore).toBe(1)
+    expect(effect.updateCount).toEqual({ key: 'task:a', queueMore: 1 })
+    // No second awaiting banner conflicts while A is still unresolved.
+    now += 5_000
+    expect(scheduler.tick([actA, actB], noDone, ctx(), 0)).toBeNull()
+
+    // Once A is approved (transitions to running), A is dismissed and B immediately pops up.
+    const synced = scheduler.syncActivities(new Map([
+      ['task:a', { ...actA, state: 'running', awaitingId: undefined }],
+      ['task:b', actB]
+    ]), ctx())
+    expect(synced.dismissKeys).toEqual(['task:a'])
+    const second = scheduler.tick([{ ...actA, state: 'running' }, actB], noDone, ctx(), 0)
+    expect(second?.awaitingKey).toBe('task:b')
+    expect(second?.queueMore).toBe(0)
+  })
+
+  it('lets later confirmations through once the one in turn has faded unanswered', () => {
+    const now = 650_000
+    const scheduler = new DanmakuScheduler({ now: () => now })
+    const actA: DanmakuActivity = { ...ACTIVITY, key: 'task:a', title: '任务A', state: 'awaiting', awaitingId: 'a:1', target: { kind: 'task', id: 'a' } }
+    const actB: DanmakuActivity = { ...ACTIVITY, key: 'task:b', title: '任务B', state: 'awaiting', awaitingId: 'b:1', target: { kind: 'task', id: 'b' } }
+    const actC: DanmakuActivity = { ...ACTIVITY, key: 'task:c', title: '任务C', state: 'awaiting', awaitingId: 'c:1', target: { kind: 'task', id: 'c' } }
+
+    scheduler.handleEvents([makeEvent('awaiting', now, { activity: actA }), makeEvent('awaiting', now + 1, { activity: actB })], [actA, actB], ctx())
+    expect(scheduler.tick([actA, actB], noDone, ctx(), 0)?.awaitingKey).toBe('task:a')
+
+    // The stage reports a banner that faded by itself the way it reports one the user closed.
+    scheduler.dismissAwaiting('task:a', ctx())
+    expect(scheduler.tick([actA, actB], noDone, ctx(), 0)?.awaitingKey).toBe('task:b')
+    scheduler.dismissAwaiting('task:b', ctx())
+
+    // A is still waiting, and a new one is told all the same.
+    scheduler.handleEvents([makeEvent('awaiting', now + 2, { activity: actC })], [actA, actB, actC], ctx())
+    expect(scheduler.tick([actA, actB, actC], noDone, ctx(), 0)?.awaitingKey).toBe('task:c')
+  })
+
+  it('ignores stale in-flight AI lines after voice switch and skips stale progress for finished tasks', async () => {
+    let now = 700_000
+    let resolveAi!: (value: { lines: { text: string; variant: 'progress'; sourceIndex: number }[]; model: string }) => void
+    const requestAi = vi.fn(() => new Promise<{ lines: { text: string; variant: 'progress'; sourceIndex: number }[]; model: string }>((resolve) => {
+      resolveAi = resolve
+    }))
+    const scheduler = new DanmakuScheduler({ requestAi, aiSupported: () => true, now: () => now })
+
+    scheduler.handleEvents([makeEvent('progress', now)], [ACTIVITY], ctx({ source: 'ai', tone: 'roast' }))
+    // User switches tone while the AI call is still in flight.
+    scheduler.clear(true)
+    resolveAi({ lines: [{ text: '旧人设弹幕 {title}', variant: 'progress', sourceIndex: 0 }], model: 'small' })
+    await flush()
+    expect(scheduler.pendingCount()).toBe(0)
+    const next = scheduler.tick([ACTIVITY], noDone, ctx({ source: 'ai', tone: 'encourage' }), 0)
+    expect(next?.text).not.toContain('旧人设弹幕')
+    expect(next?.tone).toBe('encourage')
+
+    // Enqueue a progress event for ACTIVITY, then ACTIVITY finishes before tick() drains it.
+    now += 10_000
+    scheduler.handleEvents([makeEvent('progress', now)], [ACTIVITY], ctx({ source: 'local' }))
+    expect(scheduler.pendingCount()).toBe(1)
+    expect(scheduler.tick([], noDone, ctx({ source: 'local' }), 0)).toBeNull()
+  })
+
+  it('supports scroll, popup and mixed presentation modes while keeping current-view settled lines scrolling in mixed', () => {
+    expect(pickDanmakuPresentation('scroll', 'spotlight', 1)).toBe('scroll')
+    expect(pickDanmakuPresentation('popup', 'chatter', 1)).toBe('popup')
+    expect(pickDanmakuPresentation('mixed', 'spotlight', 1)).toBe('popup')
+    expect(pickDanmakuPresentation('mixed', 'highlight', 2, true)).toBe('scroll')
+    expect(pickDanmakuPresentation('mixed', 'progress', 3)).toBe('popup')
+    expect(pickDanmakuPresentation('mixed', 'progress', 4)).toBe('scroll')
+    // Less motion asked of the system: only a user who picked scrolling gets it.
+    expect(pickDanmakuPresentation('mixed', 'progress', 4, false, true)).toBe('popup')
+    expect(pickDanmakuPresentation('mixed', 'highlight', 2, true, true)).toBe('popup')
+    expect(pickDanmakuPresentation('scroll', 'progress', 4, false, true)).toBe('scroll')
   })
 })
