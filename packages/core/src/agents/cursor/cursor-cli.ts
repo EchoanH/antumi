@@ -75,6 +75,12 @@ async function cursorCandidateIdentity(file: string, namedCursorAgent: boolean, 
 // Both `cursor-agent` and `agent` can belong to unrelated launchers (such as Grok), so verify
 // identity before accepting a candidate and keep searching PATH for a real Cursor CLI.
 export async function findCursorCli(pathEnv = process.env.PATH ?? '', platform = process.platform): Promise<string | null> {
+  const command = await searchCursorCli(pathEnv, platform)
+  if (command) located.set(`${platform}:${pathEnv}`, { command, at: Date.now() })
+  return command
+}
+
+async function searchCursorCli(pathEnv: string, platform: NodeJS.Platform): Promise<string | null> {
   // Bare .ps1 scripts cannot be started via launchFile; Windows installers pair them with a .cmd.
   const extensions = platform === 'win32' ? ['.exe', '.cmd', '.bat'] : ['']
   const sep = platform === 'win32' ? ';' : ':'
@@ -139,18 +145,21 @@ export function cursorCliInfo(command: string): Promise<{ version: string; compa
 }
 
 // The environment check asks every five minutes (see EnvironmentService), so a launch takes its
-// last answer instead of waiting on `about` again: a second, up to the whole timeout when the CLI
-// starts cold. Only a missing, stale or signed-out answer is asked again, as the user may just
-// have signed in.
-const SIGN_IN_FRESH_MS = 10 * 60_000
+// last answers instead of running each candidate and `about` again: a second each, up to the whole
+// timeout when the CLI starts cold. Only a missing, stale or signed-out answer is asked again, as
+// the user may just have signed in.
+const FRESH_MS = 10 * 60_000
 const signIns = new Map<string, { signedIn: boolean; at: number }>()
+const located = new Map<string, { command: string; at: number }>()
 
 export async function requireCursorCli(): Promise<string> {
-  const command = await findCursorCli()
+  const pathEnv = process.env.PATH ?? ''
+  const last = located.get(`${process.platform}:${pathEnv}`)
+  const command = last && Date.now() - last.at < FRESH_MS && await stat(last.command).then(() => true, () => false) ? last.command : await findCursorCli(pathEnv)
   if (!command) throw new Rejection('cursor-cli-missing', '未找到 Cursor CLI，请安装后重新检测')
   if (!(await cursorCliInfo(command)).compatible) throw new Rejection('cursor-upgrade-required', '请升级 Cursor CLI，Antumi 需要支持 ACP 的版本')
   const seen = signIns.get(command)
-  const known = seen && Date.now() - seen.at < SIGN_IN_FRESH_MS ? seen.signedIn : null
+  const known = seen && Date.now() - seen.at < FRESH_MS ? seen.signedIn : null
   if (known !== true && await cursorSignedIn(command) === false) throw new Rejection('cursor-signed-out', '请在终端运行 agent login，登录 Cursor 后重试')
   return command
 }

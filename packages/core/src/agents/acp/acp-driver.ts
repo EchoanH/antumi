@@ -316,7 +316,7 @@ export class AcpDriver implements ChatDriver {
     if (this.auth && !this.authenticated) return this.authSent ? frames : [...frames, rpc(this.id('auth'), 'authenticate', { methodId: this.dialect.authMethod })]
     const listing = this.dialect.models
     const models = this.modelsSent || !listing ? [] : [rpc(this.id('models'), listing.method, {})]
-    if (this.catalogOnly && listing && !listing.afterSession) return this.modelsRead ? frames : [...frames, ...models]
+    if (this.catalogOnly && listing) return this.modelsRead ? frames : [...frames, ...models]
     if (!this.sessionSent) {
       // A fork takes the session over whole: core asks for one only where that is the fork point.
       const forking = Boolean(this.options.resume && this.options.fork)
@@ -842,9 +842,9 @@ export class AcpDriver implements ChatDriver {
       this.modelsRead = true
       const listed = this.dialect.models.parse(frame.result)
       if (listed) this.readModels(listed)
-      if (this.catalogOnly && !this.setup) this.state.set({ models: this.models })
+      if (this.catalogOnly) this.state.set({ models: this.models })
       else if (this.setup) {
-        if (!this.catalogOnly) this.nextInitial(at)
+        this.nextInitial(at)
         this.publishConfig()
       }
       return
@@ -918,11 +918,11 @@ export class AcpDriver implements ChatDriver {
       if (!this.session) { this.startError = `${this.name} 没有返回会话 ID`; return }
       if (this.catalogOnly) {
         const modelConfig = opened.data.configOptions?.find((entry) => entry.category === 'model')
-        this.probeModels = !this.dialect.models && modelConfig ? [...new Set(this.offered(valuesOf(modelConfig)).map((entry) => entry.value))].filter((value) => value !== modelConfig.currentValue) : []
+        this.probeModels = modelConfig ? [...new Set(this.offered(valuesOf(modelConfig)).map((entry) => entry.value))].filter((value) => value !== modelConfig.currentValue) : []
         this.catalog(opened.data)
         this.setup = true
         this.nextProbe()
-        if (!this.probeModels.length && !this.initial.size && this.modelsRead) this.publishConfig()
+        if (!this.probeModels.length && !this.initial.size) this.publishConfig()
         return
       }
       // The extension holding the modes was started in its mode (commandStartMode): none to set.
@@ -1067,7 +1067,7 @@ export class AcpDriver implements ChatDriver {
   }
 
   private publishConfig(): void {
-    if (this.catalogOnly && (this.probeModels.length > 0 || this.initial.size > 0 || !this.modelsRead)) return
+    if (this.catalogOnly && (this.probeModels.length > 0 || this.initial.size > 0)) return
     const mode = this.config.find((entry) => entry.category === 'mode')
     const model = this.config.find((entry) => entry.category === 'model')
     const effort = this.config.find((entry) => entry.category === 'thought_level')
@@ -1075,19 +1075,11 @@ export class AcpDriver implements ChatDriver {
     const mappedModes = mode ? valuesOf(mode).flatMap((entry) => { const mapped = this.antumiMode(entry.value); return mapped && (!this.options.planOnly || mapped === 'plan') && (this.options.planOnly || !this.options.readOnly || mapped === readOnlyMode) ? [mapped] : [] }) : []
     const permissionModes = this.allowProcessBypass() && !mappedModes.includes('bypass') ? [...mappedModes, 'bypass'] : mappedModes
     const commanded = Boolean(this.dialect.modeCommand)
-    const listed = this.options.providerModels
-      ? this.models.flatMap((entry) => {
-        const provided = this.options.providerModels?.find((one) => one.id === entry.id)
-        return provided ? [{ ...entry, label: provided.label }] : []
-      })
-      : this.models
-    const models: ChatModel[] = model ? this.offered(valuesOf(model)).map((entry) => ({ id: entry.value, label: entry.name, description: entry.description ?? null, ...(entry.contextWindow != null ? { contextWindow: entry.contextWindow } : {}), ...(entry.costRate != null ? { costRate: entry.costRate } : {}), efforts: this.models.find((one) => one.id === entry.value)?.efforts ?? (entry.value === model.currentValue ? (effort ? valuesOf(effort).map((one) => one.value) : []) : this.thoughts.get(entry.value)?.values.map((one) => one.value) ?? []), isDefault: entry.value === (this.catalogOnly ? (this.defaultModel ?? model.currentValue) : model.currentValue) })) : listed
-    if (this.catalogOnly && model) models.push(...listed.filter((entry) => !models.some((one) => one.id === entry.id)))
     this.state.set({
       permissionMode: commanded ? this.held : this.inProcessBypass() ? 'bypass' : (mode ? this.antumiMode(mode.currentValue) : null),
       permissionModes: commanded ? this.commandModes() : permissionModes,
       model: model?.currentValue ?? null,
-      models,
+      models: model ? this.offered(valuesOf(model)).map((entry) => ({ id: entry.value, label: entry.name, description: entry.description ?? null, ...(entry.contextWindow != null ? { contextWindow: entry.contextWindow } : {}), ...(entry.costRate != null ? { costRate: entry.costRate } : {}), efforts: this.models.find((one) => one.id === entry.value)?.efforts ?? (entry.value === model.currentValue ? (effort ? valuesOf(effort).map((one) => one.value) : []) : this.thoughts.get(entry.value)?.values.map((one) => one.value) ?? []), isDefault: entry.value === (this.catalogOnly ? (this.defaultModel ?? model.currentValue) : model.currentValue) })) : [],
       effort: effort?.currentValue ?? null
     })
     this.enforceLockedMode()

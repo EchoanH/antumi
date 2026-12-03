@@ -70,6 +70,18 @@ describe('Cursor CLI identity and compatibility', () => {
     expect(times()).toBe(2)
   })
 
+  it('launches the CLI the environment check last found without running each candidate again', async () => {
+    const asked = path.join(root, 'asked')
+    executable('cursor-agent', `const fs=require('fs');fs.appendFileSync(${JSON.stringify(asked)},process.argv[2]+'\\n');console.log(process.argv[2]==='--version'?'2026.10.01-release':process.argv[2]==='acp'?'Usage: cursor-agent acp':JSON.stringify({userEmail:'test@example.invalid'}))`)
+    vi.stubEnv('PATH', root)
+    const versions = () => readFileSync(asked, 'utf8').split('\n').filter((arg) => arg === '--version').length
+    expect(await detectCursorCli(root, process.platform)).toMatchObject({ status: 'ok', signedIn: true })
+    const seen = versions()
+    await requireCursorCli()
+    await requireCursorCli()
+    expect(versions()).toBe(seen)
+  })
+
   it('skips Grok launchers shadowing cursor-agent and agent to find the real Cursor CLI later on PATH', async () => {
     const grokDir = path.join(root, 'grok')
     const cursorDir = path.join(root, 'cursor')
