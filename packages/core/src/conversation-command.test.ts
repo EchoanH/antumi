@@ -18,8 +18,8 @@ describe('chatCommand', () => {
     expect(chatCommand('claude', 's', false, null, [], { preferred: { permissionMode: 'bypass' } }).args).not.toContain('--permission-mode')
     const allowed = chatCommand('claude', 's', false, null, [], { preferred: { permissionMode: 'bypass' }, allowBypass: true }).args
     expect(allowed).toEqual(expect.arrayContaining(['--allow-dangerously-skip-permissions', '--permission-mode', 'bypassPermissions']))
-    // Asking is passed as manual, so a default mode in Claude Code's settings cannot override it.
-    expect(chatCommand('claude', 's', false, null, [], { preferred: { permissionMode: 'ask' } }).args).toEqual(expect.arrayContaining(['--permission-mode', 'manual']))
+    // Asking is passed as default, so a default mode in Claude Code's settings cannot override it.
+    expect(chatCommand('claude', 's', false, null, [], { preferred: { permissionMode: 'ask' } }).args).toEqual(expect.arrayContaining(['--permission-mode', 'default']))
     expect(chatCommand('claude', 's', false, null, []).args).not.toContain('--permission-mode')
   })
 

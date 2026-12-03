@@ -59,7 +59,7 @@ function lockedCommand(launch: AgentLaunch, lockdown: NonNullable<AgentLaunch['l
   return { command: 'claude', ...(env ? { env } : {}), args: [
     '-p', '--verbose', '--output-format', 'stream-json', '--input-format', 'stream-json',
     '--include-partial-messages', '--permission-prompt-tool', 'stdio',
-    '--permission-mode', 'manual',
+    '--permission-mode', 'default',
     '--restricted', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-chrome',
     ...(launch.nativeMemory === 'off' ? NO_AUTO_MEMORY : []),
     ...(model ? ['--model', model] : []),
@@ -78,11 +78,12 @@ export function claudeCommand(launch: AgentLaunch): AgentCommand {
   // Folders it may read but never edit: a plan-only stage's, or a read-only worker's.
   const fenced = planOnly ?? readOnly
   const allowBypass = (launch.allowBypass ?? false) && !fenced
-  // A remembered bypass needs the user's say-so for this start too. Asking goes by manual on
-  // the command line, and is passed too, so Claude Code's own default mode cannot override it.
+  // A remembered bypass needs the user's say-so for this start too. Asking is passed too, so a
+  // default mode in Claude Code's own settings cannot override it, as default: older versions
+  // reject manual, newer ones take both.
   const chosen = preferred.permissionMode && (preferred.permissionMode !== 'bypass' || allowBypass) ? preferred.permissionMode : undefined
   const allowed = planOnly ? 'plan' : chosen
-  const wanted = allowed === 'ask' ? 'manual' : allowed ? CLAUDE_MODE_NAMES[allowed] : undefined
+  const wanted = allowed ? CLAUDE_MODE_NAMES[allowed] : undefined
   const reads = [
     ...(handoffPath ? claudeReadRules([handoffPath]) : []),
     ...claudeReadRules(readable),

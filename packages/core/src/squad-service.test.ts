@@ -653,7 +653,7 @@ describe('squad execution', () => {
     expect(daemon.spawns[0]?.args).toContain('--disallowedTools')
     // Read-only, yet not in plan mode, where Claude would propose a plan instead of handing work out.
     const args = daemon.spawns[0]?.args ?? []
-    expect(args[args.indexOf('--permission-mode') + 1]).toBe('manual')
+    expect(args[args.indexOf('--permission-mode') + 1]).toBe('default')
     expect(daemon.spawns[0]?.args).not.toContain('--allow-dangerously-skip-permissions')
     await expect(chats.setOption(leaderId(), 'permissionMode', 'acceptEdits')).rejects.toMatchObject({ reason: 'squad-managed' })
     await expect(chats.setOption(leaderId(), 'model', 'haiku')).rejects.toMatchObject({ reason: 'squad-managed' })

@@ -31,7 +31,7 @@ describe('a locked-down Claude', () => {
     expect(args).toEqual([
       '-p', '--verbose', '--output-format', 'stream-json', '--input-format', 'stream-json',
       '--include-partial-messages', '--permission-prompt-tool', 'stdio',
-      '--permission-mode', 'manual',
+      '--permission-mode', 'default',
       '--restricted', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-chrome',
       '--session-id', 's1',
       '--system-prompt', 'Answer briefly.',
