@@ -61,9 +61,13 @@ describe('Antumi extension for omp', () => {
     const other = path.join(os.tmpdir(), 'antumi-other-project')
     const { blocked } = await load({ mode: 'acceptEdits', workDirs: [other] })
     expect(await blocked('write', { path: 'src/a.ts', content: '' })).toBeNull()
+    expect(await blocked('write', { path: '..notes.ts', content: '' })).toBeNull()
     expect(await blocked('write', { path: path.join(other, 'b.ts'), content: '' })).toBeNull()
+    expect(await blocked('write', { path: path.join(other, '..draft.ts'), content: '' })).toBeNull()
     expect(await blocked('bash', { command: 'rm -rf build' })).toBeNull()
     expect(await blocked('write', { path: '/etc/hosts', content: '' })).toContain('/etc/hosts 在项目外')
+    expect(await blocked('write', { path: '..', content: '' })).toContain('在项目外')
+    expect(await blocked('write', { path: '../outside.ts', content: '' })).toContain('在项目外')
     // omp's hashline and patch edits name their files in their input.
     expect(await blocked('edit', { input: '[src/a.ts#5BF9]\nPUT 1.=1:\n+x' })).toBeNull()
     expect(await blocked('edit', { input: '[/etc/passwd#5BF9]\nREM' })).toContain('/etc/passwd 在项目外')
@@ -78,7 +82,10 @@ describe('Antumi extension for omp', () => {
     for (const mode of ['ask', 'acceptEdits', 'bypass'] as const) {
       const { blocked, asked } = await load({ mode, noEdit: [reference] }, () => 'Approve')
       expect(await blocked('write', { path: 'reference/a.ts', content: '' })).toContain('在只读文件夹里')
+      expect(await blocked('write', { path: 'reference', content: '' })).toContain('在只读文件夹里')
+      expect(await blocked('write', { path: 'reference/..secret.ts', content: '' })).toContain('在只读文件夹里')
       expect(await blocked('edit', { input: `[${path.join(reference, 'b.ts')}#ABCD]\nREM` })).toContain('在只读文件夹里')
+      expect(await blocked('edit', { input: `[${path.join(reference, '..dir', 'c.ts')}#ABCD]\nREM` })).toContain('在只读文件夹里')
       expect(asked).toEqual([])
     }
   })

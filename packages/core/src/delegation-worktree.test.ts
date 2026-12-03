@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { committedHead, countStatusEntries, describeWorktreeOutcome, layOutDelegationWorktree, readWorktreeOutcome } from './delegation-worktree'
+import { committedHead, countStatusEntries, describeWorktreeOutcome, inWorktreesRoot, layOutDelegationWorktree, readWorktreeOutcome } from './delegation-worktree'
 
 describe('a delegated member\'s worktree', () => {
   const dirs: string[] = []
@@ -63,5 +63,16 @@ describe('a delegated member\'s worktree', () => {
       .toBe('（worktree 委派：分支 `antumi/x`，没有新的提交，也没有未提交的文件。没有要合并的。）')
     expect(describeWorktreeOutcome('antumi/x', { branch: 'main', head: null, commits: null, changes: null, error: 'boom' }))
       .toContain('成员当前在分支 `main`，不是 `antumi/x`；读取 worktree 状态时出错：boom')
+  })
+
+  it('checks worktrees root containment by full path segment', () => {
+    const base = path.resolve(path.sep, 'antumi')
+    const root = path.join(base, 'worktrees')
+    expect(inWorktreesRoot(path.join(root, 'wt-1'), root)).toBe(true)
+    expect(inWorktreesRoot(path.join(root, '..wt'), root)).toBe(true)
+    expect(inWorktreesRoot(path.join(root, '..group', 'wt'), root)).toBe(true)
+    expect(inWorktreesRoot(root, root)).toBe(false)
+    expect(inWorktreesRoot(base, root)).toBe(false)
+    expect(inWorktreesRoot(path.join(base, 'worktrees-other'), root)).toBe(false)
   })
 })

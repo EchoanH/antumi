@@ -78,9 +78,9 @@ export function claudeCommand(launch: AgentLaunch): AgentCommand {
   // Folders it may read but never edit: a plan-only stage's, or a read-only worker's.
   const fenced = planOnly ?? readOnly
   const allowBypass = (launch.allowBypass ?? false) && !fenced
-  // A remembered bypass needs the user's say-so for this start too. Asking goes by default on
-  // the command line (older Claude Code versions reject manual), and is passed too, so Claude
-  // Code's own default mode cannot override it.
+  // A remembered bypass needs the user's say-so for this start too. Asking is passed too, so a
+  // default mode in Claude Code's own settings cannot override it, as default: older versions
+  // reject manual, newer ones take both.
   const chosen = preferred.permissionMode && (preferred.permissionMode !== 'bypass' || allowBypass) ? preferred.permissionMode : undefined
   const allowed = planOnly ? 'plan' : chosen
   const wanted = allowed ? CLAUDE_MODE_NAMES[allowed] : undefined

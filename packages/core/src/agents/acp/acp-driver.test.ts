@@ -86,8 +86,12 @@ describe('ACP without a dialect of its own', () => {
     // Reading there, editing elsewhere, or a folder that only shares the name, is the user's to answer.
     ask(8, { toolCallId: 'read', title: 'Read', kind: 'read', locations: [{ path: '/refs/docs/README.md' }] })
     ask(9, { toolCallId: 'other', title: 'Edit', kind: 'edit', rawInput: { filePath: '/refs/docs-v2/README.md' } })
+    ask(12, { toolCallId: 'rel-local', title: 'Edit', kind: 'edit', rawInput: { path: 'src/a.ts' } })
     expect(due(driver)).toEqual([])
-    expect(items(driver, 'approval').filter((item) => item.resolution === null)).toHaveLength(2)
+    expect(items(driver, 'approval').filter((item) => item.resolution === null)).toHaveLength(3)
+    // A relative path from cwd that reaches the reference folder is still refused.
+    ask(13, { toolCallId: 'rel-ref', title: 'Edit', kind: 'edit', rawInput: { path: '../refs/docs/README.md' } })
+    expect(due(driver)).toEqual([{ jsonrpc: '2.0', id: 13, result: { outcome: { outcome: 'selected', optionId: 'no' } } }])
   })
 
   it('answers a bare decision with the option of its kind, and refuses one it offers none of', () => {

@@ -322,11 +322,14 @@ describe('ZCode over its app-server', () => {
     receive(driver, permission('p6', 'Read', { file_path: '/work/ref/README.md' }))
     receive(driver, permission('p7', 'Grep', { path: '/work/vault', pattern: 'TODO' }))
     receive(driver, permission('p8', 'Write', { file_path: '/work/repo/b.ts', path: '   ', content: 'ok' }))
+    receive(driver, permission('p9', 'Write', { file_path: 'src/local.ts', content: 'ok' }))
+    receive(driver, permission('p10', 'Write', { file_path: '../ref/b.ts', content: 'x' }))
     expect(driver.due()).toEqual([
       { id: 'server-p1', result: { decision: 'allow', reason: 'Approved once' } },
       { id: 'server-p2', result: { decision: 'deny', reason: '参考项目只读，Antumi 已拒绝修改 /work/ref/a.ts' } },
       { id: 'server-p4', result: { decision: 'deny', reason: '参考项目只读，Antumi 已拒绝修改 /work/ref/demo.ipynb' } },
-      { id: 'server-p5', result: { decision: 'deny', reason: '参考项目只读，Antumi 已拒绝修改 /work/vault/note.ipynb' } }
+      { id: 'server-p5', result: { decision: 'deny', reason: '参考项目只读，Antumi 已拒绝修改 /work/vault/note.ipynb' } },
+      { id: 'server-p10', result: { decision: 'deny', reason: '参考项目只读，Antumi 已拒绝修改 ../ref/b.ts' } }
     ])
     expect(driver.items.get('a:p2')).toMatchObject({ resolution: 'denied' })
     expect(driver.items.get('a:p4')).toMatchObject({ resolution: 'denied', title: '/work/ref/demo.ipynb' })
@@ -336,6 +339,8 @@ describe('ZCode over its app-server', () => {
     expect(driver.items.get('a:p6')).toMatchObject({ resolution: null })
     expect(driver.items.get('a:p7')).toMatchObject({ resolution: null })
     expect(driver.items.get('a:p8')).toMatchObject({ resolution: null })
+    expect(driver.items.get('a:p9')).toMatchObject({ resolution: null })
+    expect(driver.items.get('a:p10')).toMatchObject({ resolution: 'denied' })
 
     // A writable vault lets edits ask the user as normal.
     const writable = opened({ ...OPTIONS, knowledgeBase: { path: '/work/vault', write: true } })

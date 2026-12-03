@@ -173,9 +173,20 @@ describe('SessionImports', () => {
     const own = await service.create('claude', [project])
     const ownSession = service.stages(own.id)[0]!.providerSessionId!
     const home = path.join(root, 'home', 'worktrees', 'x')
+    const dottedInside = path.join(root, 'home', '..cache')
+    const dottedOutside = path.join(root, '..outside')
     mkdirSync(home, { recursive: true })
-    summaries = [summary(SESSION), summary(ownSession), summary('1e0c0b45-2a0b-4c8e-8a39-6c2a0d4f9d10', { cwd: home })]
-    expect((await imports.list()).map((session) => session.sessionId)).toEqual([SESSION])
+    mkdirSync(dottedInside, { recursive: true })
+    mkdirSync(dottedOutside, { recursive: true })
+    const outsideId = '2f1d1c56-3b1c-4d9f-9b4a-7d3b1e5a0e21'
+    summaries = [
+      summary(SESSION),
+      summary(ownSession),
+      summary('1e0c0b45-2a0b-4c8e-8a39-6c2a0d4f9d10', { cwd: home }),
+      summary('3a2e2d67-4c2d-4eaf-ac5b-8e4c2f6b1f32', { cwd: dottedInside }),
+      summary(outsideId, { cwd: dottedOutside })
+    ]
+    expect((await imports.list()).map((session) => session.sessionId)).toEqual([SESSION, outsideId])
   })
 
   it('refuses a session whose folder is gone, or one it does not list', async () => {

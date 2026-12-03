@@ -684,7 +684,8 @@ export class ZCodeAppServer implements ChatDriver {
     const fenced = isEdit
       ? referencePathIn(
           [...(this.options.references ?? []), ...(this.options.knowledgeBase && !this.options.knowledgeBase.write ? [this.options.knowledgeBase.path] : [])],
-          [str(input.file_path), str(input.notebook_path), str(input.path)].filter((each): each is string => Boolean(each?.trim()))
+          [str(input.file_path), str(input.notebook_path), str(input.path)].filter((each): each is string => Boolean(each?.trim())),
+          this.options.cwd
         )
       : null
     const readOnly = (this.options.planOnly || this.readOnlyChosen) && isEdit

@@ -32,7 +32,7 @@ export function transcriptOrigins(): TranscriptOrigin[] {
 }
 function inside(dir: string, file: string): boolean {
   const relative = path.relative(dir, file)
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
 }
 async function isDirectory(dir: string): Promise<boolean> {
   return path.isAbsolute(dir) && ((await stat(dir).catch(() => null))?.isDirectory() ?? false)
