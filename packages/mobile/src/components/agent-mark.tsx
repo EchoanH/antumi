@@ -23,6 +23,7 @@ const MARKS: Record<AgentKind, Mark> = {
   trae: { viewBox: '0 0 24 24', paths: [{ d: 'M24 20.5H3.5V17H0V3.5h24ZM3.5 17h17V7h-17Zm8.5-5-2.5 2.5L7 12l2.5-2.5Zm7 0-2.5 2.5L14 12l2.5-2.5z' }] },
   cursor: { xml: AGENT_BRAND_ARTWORK.cursor },
   omp: { viewBox: '10 -5 100 100', paths: [{ d: 'M10 8h100v12H10zM25 20h12v62H25zM75 20h12v35h4v16H71V55h4zM76 59v8h3v-8zm6 0v8h3v-8z', evenOdd: true }] },
+  hermes: { viewBox: '0 0 24 24', paths: [{ d: 'M4 3h4v6h8V3h4v18h-4v-6H8v6H4z' }] },
 }
 
 export function AgentMark({ agent, size, color }: { agent: AgentKind; size: number; color: string }) {

@@ -36,10 +36,11 @@ const AGENTS: Record<string, AgentStart> = {
   codebuddy: { startModes: ['ask', 'acceptEdits', 'plan', 'auto'], defaultStartMode: 'ask', bypass: true, autoMode: true, setup: 'account' },
   codearts: { startModes: ['ask', 'acceptEdits', 'plan', 'readOnly'], defaultStartMode: 'ask', bypass: true, autoMode: false, setup: 'account' },
   trae: { startModes: ['acceptEdits', 'plan', 'auto'], defaultStartMode: 'acceptEdits', bypass: true, autoMode: true, setup: 'account' },
-  omp: { startModes: ['ask', 'acceptEdits', 'plan', 'readOnly'], defaultStartMode: 'ask', bypass: true, autoMode: false, setup: 'provider' }
+  omp: { startModes: ['ask', 'acceptEdits', 'plan', 'readOnly'], defaultStartMode: 'ask', bypass: true, autoMode: false, setup: 'provider' },
+  hermes: { startModes: ['ask', 'acceptEdits', 'auto'], defaultStartMode: 'ask', bypass: false, autoMode: true, setup: 'account' }
 }
 
-export const AGENT_ORDER = ['claude', 'codex', 'cursor', 'opencode', 'pi', 'dsh', 'antigravity', 'zcode', 'kimi', 'gemini', 'codebuddy', 'codearts', 'trae', 'omp']
+export const AGENT_ORDER = ['claude', 'codex', 'cursor', 'opencode', 'pi', 'dsh', 'antigravity', 'zcode', 'kimi', 'gemini', 'codebuddy', 'codearts', 'trae', 'omp', 'hermes']
 
 // The modes an agent starts in with this model: its own, auto where the model takes it, then
 // bypass where the agent has one (protocol's startModes).

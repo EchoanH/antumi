@@ -1,7 +1,7 @@
 import { base64Decode, base64Encode, base64UrlDecode, base64UrlEncode, concatBytes } from '../link/bytes'
 import { ConnectCancel, MobileConnectError, computerUrls, connectMobile } from '../link/connector'
 import type { MobileConnection } from '../link/connector'
-import { isRecord, recordOrNull, textOrNull } from '../link/json'
+import { isRecord, parseJson, recordOrNull, textOrNull } from '../link/json'
 import type { JsonRecord, JsonValue } from '../link/json'
 import { generateKeyPair, keyPairFromPrivate } from '../link/noise'
 import type { NoiseKeyPair, RandomBytes } from '../link/noise'
@@ -9,9 +9,9 @@ import { decodeChatLink, decodePairingCode } from '../link/pairing'
 import type { MobileHello, Welcome } from '../link/pairing'
 import { RpcClient, RpcError } from '../link/rpc'
 import type { SocketFactory } from '../link/socket'
-import { appendChatText, chatItemKey, mergeChatItems, parseChatItems, prependChatItems, replaceChatStage } from '../model/chat'
+import { appendChatText, chatItemKey, mergeChatItems, parseCachedChatItem, parseChatItems, prependChatItems, replaceChatStage } from '../model/chat'
 import type { ChatImage, ChatItem } from '../model/chat'
-import { parseConversation } from '../model/conversation'
+import { parseCachedConversation, parseConversation } from '../model/conversation'
 import { USAGE_WINDOW_KINDS, parseProvider, parseUsage } from '../model/usage'
 import { isGit, parseCatalog, readyAgents } from '../model/start'
 import { parseTask } from '../model/task'
@@ -652,7 +652,7 @@ export class Session {
     for (const conversation of cache.conversations) this.conversations.set(conversation.id, conversation)
     for (const chat of cache.chats) {
       this.chats.set(chat.id, { items: chat.items, before: null, truncated: true })
-      this.opened.push(chat.id)
+      if (this.opened.indexOf(chat.id) < 0) this.opened.push(chat.id)
     }
   }
 
@@ -1429,12 +1429,12 @@ export interface HandoffOptions {
 const CACHED_CHATS = 5
 const CACHED_ITEMS = 100
 
-interface CachedChat {
+export interface CachedChat {
   id: string
   items: ChatItem[]
 }
 
-interface Cache {
+export interface Cache {
   conversations: Conversation[]
   chats: CachedChat[]
 }
@@ -1444,15 +1444,38 @@ function cacheName(computerKey: string): string {
   return `cache-${computerKey.slice(0, 43)}.json`
 }
 
-// What was written by this version; anything else is dropped rather than half read.
-function readCache(saved: string): Cache | null {
-  try {
-    const parsed: Cache & { v: number } = JSON.parse(saved)
-    if (parsed.v !== 1 || !Array.isArray(parsed.conversations) || !Array.isArray(parsed.chats)) return null
-    return { conversations: parsed.conversations, chats: parsed.chats }
-  } catch {
-    return null
+// Re-parsed through the current model readers: an older build may have written fewer fields, and
+// anything unreadable is skipped rather than crashing the offline view.
+export function readCache(saved: string): Cache | null {
+  const parsed = recordOrNull(parseJson(saved))
+  if (parsed === null || parsed['v'] !== 1) return null
+  const rawConversations = parsed['conversations']
+  const rawChats = parsed['chats']
+  if (!Array.isArray(rawConversations) || !Array.isArray(rawChats)) return null
+  const byConversation = new Map<string, Conversation>()
+  for (const raw of rawConversations) {
+    const conversation = parseCachedConversation(raw)
+    if (conversation !== null) byConversation.set(conversation.id, conversation)
   }
+  const conversations: Conversation[] = []
+  byConversation.forEach((conversation: Conversation) => conversations.push(conversation))
+  const byChat = new Map<string, CachedChat>()
+  for (const raw of rawChats) {
+    const entry = recordOrNull(raw)
+    if (entry === null) continue
+    const id = textOrNull(entry['id'])
+    const rawItems = entry['items']
+    if (id === null || id.length === 0 || !Array.isArray(rawItems)) continue
+    const items: ChatItem[] = []
+    for (const rawItem of rawItems) {
+      const item = parseCachedChatItem(rawItem)
+      if (item !== null) items.push(item)
+    }
+    byChat.set(id, { id: id, items: items })
+  }
+  const chats: CachedChat[] = []
+  byChat.forEach((chat: CachedChat) => chats.push(chat))
+  return { conversations: conversations, chats: chats }
 }
 
 // An image from core's attachment store: its bytes and what they are. Kept while the app runs.

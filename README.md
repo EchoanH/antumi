@@ -32,7 +32,8 @@ Antumi 是一个桌面工作台：任务和 Bug 进来它先接手，同事在�
   <a href="#支持的-agent" title="CodeBuddy"><img src="docs/assets/agents/codebuddy.svg" alt="CodeBuddy" width="32" height="32" /></a>&nbsp;&nbsp;
   <a href="#支持的-agent" title="CodeArts"><img src="docs/assets/agents/codearts.svg" alt="CodeArts" width="32" height="32" /></a>&nbsp;&nbsp;
   <a href="#支持的-agent" title="TRAE CLI"><img src="docs/assets/agents/trae.svg" alt="TRAE CLI" width="32" height="32" /></a>&nbsp;&nbsp;
-  <a href="#支持的-agent" title="omp"><img src="docs/assets/agents/omp.svg" alt="omp" width="32" height="32" /></a>
+  <a href="#支持的-agent" title="omp"><img src="docs/assets/agents/omp.svg" alt="omp" width="32" height="32" /></a>&nbsp;&nbsp;
+  <a href="#支持的-agent" title="Hermes Agent"><img src="docs/assets/agents/hermes.svg" alt="Hermes Agent" width="32" height="32" /></a>
 </p>
 
 <img src="docs/assets/showcase.png" alt="Antumi 桌面端，同一个会话在手机上接着做，同事在 Slack、飞书、钉钉群里 @ 智能体" />
@@ -182,7 +183,7 @@ xattr -dr com.apple.quarantine /Applications/Antumi.app
 
 ## 支持的 Agent
 
-十四种：Claude Code、Codex、Cursor、OpenCode、Pi、DeepSeek Harness、Antigravity、ZCode、Kimi Code、Gemini CLI、CodeBuddy、CodeArts、TRAE CLI、omp。装了哪个用哪个，它们之间都能相互移交，也都能被 `@` 委派。
+十五种：Claude Code、Codex、Cursor、OpenCode、Pi、DeepSeek Harness、Antigravity、ZCode、Kimi Code、Gemini CLI、CodeBuddy、CodeArts、TRAE CLI、omp、Hermes Agent。装了哪个用哪个，它们之间都能相互移交，也都能被 `@` 委派。
 
 <details>
 <summary><b>各 Agent 的权限模式和支持的功能</b></summary>
@@ -203,6 +204,7 @@ xattr -dr com.apple.quarantine /Applications/Antumi.app
 | [**CodeArts**](docs/CODEARTS.md) | Build · 自动 · 规划 · 只读 | — | ✓ | ✓ | — |
 | [**TRAE CLI**](docs/TRAE.md)（2.0，0.217.0+） | 工作区编辑 · 规划 · 自动审查 | ✓ | — | ✓ | ✓ |
 | [**omp**](docs/OMP.md)（18.12.6+） | 默认 · 自动 · 规划 · 只读 | ✓ | ✓ | ✓ | — |
+| [**Hermes Agent**](docs/HERMES.md)（0.23+） | 默认 · 自动接受编辑 · 不询问 | — | — | ✓ | — |
 
 - 「只读委派」为 — 的，只能以可改代码的方式被委派。
 - 你自己聊的会话里，「全部放行」不会默认选中。定时和预约这类无人值守运行，新安装默认「全部放行」，可在设置 → 权限改成更谨慎的「稳妥」。

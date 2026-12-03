@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { AgentUsage, ChatItem, Conversation, Environment, ModelProvider, RpcParams, Task, TodoGroup } from '@antumi/protocol'
 import type { RpcHandlers } from '../../core/src/rpc-server'
 import { Rejection } from '../../core/src/rejection'
-import { Session, type SessionStore } from '../entry/src/main/ets/session/session'
+import { Session, readCache, type SessionStore } from '../entry/src/main/ets/session/session'
 import { conversationWaiting, listed } from '../entry/src/main/ets/model/conversation'
 import { latestState, openRequest } from '../entry/src/main/ets/model/chat'
 import { percentText, providerServes, resetText, tightestWindow, usedText } from '../entry/src/main/ets/model/usage'
@@ -578,6 +578,73 @@ describe('the HarmonyOS app\'s session against the real gateway', () => {
     offline.forget(key)
     expect(store.files.has(`file:cache-${key.slice(0, 43)}.json`)).toBe(false)
     // The suite's own computer is closed above; start another for afterEach to close.
+    computer = await startComputer({})
+  })
+
+  it('re-validates cached conversations and chats on offline boot, filling missing fields and skipping corrupt entries', async () => {
+    expect(readCache('not json')).toBeNull()
+    expect(readCache(JSON.stringify({ v: 2, conversations: [], chats: [] }))).toBeNull()
+    expect(readCache(JSON.stringify({ v: 1, conversations: {}, chats: [] }))).toBeNull()
+    expect(readCache(JSON.stringify({ v: 1, conversations: [], chats: {} }))).toBeNull()
+
+    const deduped = readCache(JSON.stringify({
+      v: 1,
+      conversations: [
+        { id: ID, title: 'Older', agent: 'claude' },
+        { id: ID, title: 'Newer', agent: 'claude' }
+      ],
+      chats: [
+        { id: '', items: [] },
+        { id: ID, items: [{ id: 'u1', stageId: STAGE, kind: 'user', text: 'first' }] },
+        { id: ID, items: [{ id: 'u2', stageId: STAGE, kind: 'user', text: 'second' }] }
+      ]
+    }))
+    expect(deduped?.conversations.map((item) => [item.id, item.title])).toEqual([[ID, 'Newer']])
+    expect(deduped?.chats.map((chat) => [chat.id, chat.items.map((item) => item.id)])).toEqual([[ID, ['u2']]])
+
+    const store = new MemoryStore()
+    const phone = session(store)
+    await paired(phone)
+    const key = phone.current!
+    phone.close()
+    await computer.close()
+
+    // Overwrite the cache file with an older build's shape mixed with corrupt entries.
+    store.writeFile(`cache-${key.slice(0, 43)}.json`, JSON.stringify({
+      v: 1,
+      conversations: [
+        { id: ID, title: 'Legacy cached chat', agent: 'claude' },
+        { title: 'missing id and agent' },
+        42
+      ],
+      chats: [
+        'not-a-chat',
+        { id: 'no-items', items: 'bad' },
+        {
+          id: ID,
+          items: [
+            { id: 'u1', stageId: STAGE, kind: 'user', text: 'saved offline' },
+            { id: 'bad-tool', stageId: STAGE, kind: 'tool', tool: null },
+            { id: 'unknown', stageId: STAGE, kind: 'hologram' },
+            { id: 'st1', stageId: STAGE, kind: 'state', state: { permissionMode: 'default' } }
+          ]
+        }
+      ]
+    }))
+
+    const offline = session(store)
+    await until(() => (offline.conversations.size > 0 ? true : undefined))
+    expect([...offline.conversations.keys()]).toEqual([ID])
+    expect(offline.conversations.get(ID)).toMatchObject({
+      id: ID,
+      title: 'Legacy cached chat',
+      agent: 'claude',
+      projectPaths: [],
+      permissionMode: null,
+      providerChangePending: false
+    })
+    expect(offline.chatItems(ID).map((item) => item.id)).toEqual(['u1', 'st1'])
+    expect(offline.chatItems(ID)[1]!.state).toMatchObject({ permissionMode: 'default', todos: [], commands: [], queue: [] })
     computer = await startComputer({})
   })
 

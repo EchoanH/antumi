@@ -676,6 +676,8 @@ TRAE CLI 使用官方 `traecli acp serve` 和通用 ACP driver，dialect 负责�
 
 omp（oh-my-pi）使用官方 `omp acp` 和通用 ACP driver。omp 的批准方式是进程级的（`--approval-mode`），切换会话模式就得重启进程，所以 Antumi 一律以 `yolo` 启动，五种模式都由它加载进 omp 的扩展（`agents/omp/omp-extension.ts`）守，和 Pi 一样：dialect 声明 `modeCommand`，driver 自己记着当前模式，切换时发扩展的 `/antumi-mode <模式>`（不调模型、不算一轮）。默认模式下扩展对只读模式会拒绝的调用用 `ctx.ui.select` 问用户，omp 把它发成和自己批准一样的「Allow tool:」表单，dialect 的 `formApproval` 把这种表单（它自己的也一样）显示成批准卡片。规划同 Pi：dialect 声明 `replyPlan`，规划模式下每条消息带规划说明，回合结束把回复作为计划审批，批准后先切模式、再发「按这个计划开始执行」。MCP 经叠加配置（`--config`，`tools.commands: false`）成为独立工具；omp 的 ACP 不读它自己的 `mcp.json`，dialect 的 `ownMcpServers` 照它终端的规则读出来随 `session/new` 一起交。启动说明走 `--append-system-prompt`（`noteAtLaunch`），技能走 `--plugin-dir`。扩展加载后写就绪文件，`launch.ready` 等不到就拒绝启动：没有扩展的 yolo 什么都不拦。细节见 [omp](OMP.md)。
 
+Hermes Agent 使用官方 `hermes acp` 和通用 ACP driver，几乎只用标准协议：三种模式（default / accept_edits / dont_ask）是它的编辑审批策略，经标准 `session/set_mode` 切换（dialect 声明 `sessionModes`：configOptions 里同类的 `edit_approval_policy` 只是它的另一种写法，driver 不收）；认证在 initialize 后发 `authenticate`（methodId `custom`，沿用 Hermes 已配置的凭证）；模型与推理档位随会话 configOptions 报出（`optionsFromState`）；危险命令与敏感路径的询问是标准 `session/request_permission`，选项 `allow_once` / `allow_session` / `allow_always` / `deny`，任何模式都在。它没有规划模式；它不认为危险的命令任何模式下都不询问，所以不支持只读。细节见 [Hermes](HERMES.md)。
+
 ### 项目 Star
 
 设置 → 支持与反馈集中提供项目地址、GitHub Star 和 GitHub Issues 反馈入口，交流尚未开放时显示文字占位；关于页保留版本、更新、连接状态、Git 与快捷键。支持页可查询并为 `flyhero/antumi` 点 Star。desktop 仅调用 `support.starStatus` / `support.star`，通过 `project-star` 能力判断 core 是否支持；旧 core 只提供 GitHub 网页入口。状态不写入本机偏好，进入支持页或返回窗口时自动检查，以 GitHub 的响应为准，不提供手动检测按钮。

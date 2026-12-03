@@ -40,6 +40,9 @@ export interface AcpDialect {
   usageLimit?(message: string): { resetsAt: number | null } | null
   // The session mode the agent offers for each of Antumi's permission modes it has.
   readonly modes: Partial<Record<ChatPermissionMode, string>>
+  // Its modes are the session's standard ones, switched with session/set_mode; a configOptions entry
+  // of the mode category only mirrors them under values of its own (Hermes' edit-approval policy).
+  readonly sessionModes?: boolean
   // When an agent has no native readOnly mode, lock read-only stages to this mode (typically
   // 'ask') and automatically deny file-write permission requests in Antumi instead.
   readonly readOnlyMode?: ChatPermissionMode

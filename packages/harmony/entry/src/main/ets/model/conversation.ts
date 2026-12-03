@@ -109,6 +109,44 @@ export function parseConversation(value: JsonValue | undefined): Conversation | 
   }
 }
 
+// Re-reads a Conversation saved to the offline cache: missing fields from an older build fall back
+// to defaults instead of leaving undefined holes.
+export function parseCachedConversation(value: JsonValue | undefined): Conversation | null {
+  const record = recordOrNull(value)
+  if (record === null) return null
+  const id = textOrNull(record['id'])
+  const agent = textOrNull(record['agent'])
+  if (id === null || id.length === 0 || agent === null || agent.length === 0) return null
+  const turn = record['turn']
+  return {
+    id: id,
+    title: textOf(record['title'], ''),
+    agent: agent,
+    projectPaths: textsOf(record['projectPaths']),
+    sessionId: textOrNull(record['sessionId']),
+    updatedAt: numberOf(record['updatedAt'], 0),
+    turn: turn === 'idle' || turn === 'running' || turn === 'awaiting' ? turn : null,
+    betweenTurns: flagOf(record['betweenTurns']),
+    doing: textOrNull(record['doing']),
+    request: requestOf(record['request']),
+    lastExitCode: numberOrNull(record['lastExitCode']),
+    archived: flagOf(record['archived']),
+    helper: flagOf(record['helper']),
+    parentId: textOrNull(record['parentId']),
+    delegationOpen: numberOf(record['delegationOpen'], 0),
+    contextUsed: numberOrNull(record['contextUsed']),
+    contextWindow: numberOrNull(record['contextWindow']),
+    modelProvider: textOrNull(record['modelProvider']),
+    managed: flagOf(record['managed']),
+    starting: flagOf(record['starting']),
+    providerChangePending: flagOf(record['providerChangePending']),
+    taskId: textOrNull(record['taskId']),
+    permissionMode: textOrNull(record['permissionMode']),
+    nextModel: textOrNull(record['nextModel']),
+    nextEffort: textOrNull(record['nextEffort'])
+  }
+}
+
 // As protocol's conversation-alerts.ts.
 export function conversationWaiting(conversation: Conversation): boolean {
   return conversation.sessionId !== null && conversation.turn === 'awaiting'
@@ -140,7 +178,8 @@ const AGENT_NAMES: Record<string, string> = {
   codebuddy: 'CodeBuddy',
   codearts: 'CodeArts',
   trae: 'TRAE CLI',
-  omp: 'omp'
+  omp: 'omp',
+  hermes: 'Hermes Agent'
 }
 
 // An agent a newer core added shows by its id.

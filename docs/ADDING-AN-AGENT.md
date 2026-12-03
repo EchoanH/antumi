@@ -12,7 +12,7 @@
 
 | CLI 提供的接口 | 例子 | 能否接入 |
 |---|---|---|
-| ACP（Agent Client Protocol，如 `xxx acp`、`xxx --acp`） | Cursor、OpenCode、Kimi Code、Gemini CLI、CodeBuddy、TRAE CLI、omp | 最容易：只写一份 dialect |
+| ACP（Agent Client Protocol，如 `xxx acp`、`xxx --acp`） | Cursor、OpenCode、Kimi Code、Gemini CLI、CodeBuddy、TRAE CLI、omp、Hermes Agent | 最容易：只写一份 dialect |
 | 自有的 JSON-RPC 或流式协议（如 `app-server`、`--mode rpc`） | Codex、Pi、ZCode | 可以：要写自己的 driver |
 | 只有交互式终端界面 | — | 不能 |
 

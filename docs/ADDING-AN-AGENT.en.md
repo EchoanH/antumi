@@ -12,7 +12,7 @@ Before you start, open an issue on GitHub (Settings → External agents → Open
 
 | What the CLI offers | Examples | Can it be added? |
 |---|---|---|
-| ACP (Agent Client Protocol, e.g. `xxx acp`, `xxx --acp`) | Cursor, OpenCode, Kimi Code, Gemini CLI, CodeBuddy, TRAE CLI, omp | Easiest: write one dialect |
+| ACP (Agent Client Protocol, e.g. `xxx acp`, `xxx --acp`) | Cursor, OpenCode, Kimi Code, Gemini CLI, CodeBuddy, TRAE CLI, omp, Hermes Agent | Easiest: write one dialect |
 | Its own JSON-RPC or streaming protocol (e.g. `app-server`, `--mode rpc`) | Codex, Pi, ZCode | Yes: write a driver of its own |
 | Only an interactive terminal UI | — | No |
 

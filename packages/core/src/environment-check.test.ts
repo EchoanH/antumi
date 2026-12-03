@@ -84,7 +84,8 @@ describe('environment check', () => {
         { tool: 'codebuddy', status: 'missing', version: null, path: null, signedIn: null },
         { tool: 'codearts', status: 'missing', version: null, path: null, signedIn: null },
         { tool: 'trae', status: 'missing', version: null, path: null, signedIn: null },
-        { tool: 'omp', status: 'missing', version: null, path: null, signedIn: null }
+        { tool: 'omp', status: 'missing', version: null, path: null, signedIn: null },
+        { tool: 'hermes', status: 'missing', version: null, path: null, signedIn: null }
       ],
       detectedAgents: [{ id: 'claude', name: 'Claude Code', locations: [{ source: 'cli', path: path.join(bin, 'claude') }] }],
       // Antumi downloads Antigravity's server itself, so offers it with no application found.

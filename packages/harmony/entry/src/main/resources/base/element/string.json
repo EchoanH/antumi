@@ -869,6 +869,18 @@
       "value": "全部放行"
     },
     {
+      "name": "mode_hermes_ask",
+      "value": "默认"
+    },
+    {
+      "name": "mode_hermes_acceptedits",
+      "value": "自动接受编辑"
+    },
+    {
+      "name": "mode_hermes_auto",
+      "value": "不询问"
+    },
+    {
       "name": "chat_image",
       "value": "聊天图片"
     },

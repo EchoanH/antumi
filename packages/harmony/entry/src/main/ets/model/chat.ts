@@ -207,15 +207,20 @@ function todosOf(value: JsonValue | undefined): Todo[] {
 }
 
 const TOOL_STATUSES = ['running', 'done', 'failed', 'denied', 'interrupted']
+const CHAT_KINDS = ['user', 'assistant', 'reasoning', 'tool', 'approval', 'question', 'turn', 'notice', 'usageLimit', 'todos', 'state']
+
+function diffsOf(value: JsonValue | undefined): ChatDiff[] {
+  const out: ChatDiff[] = []
+  for (const diff of recordsOf(value)) {
+    out.push({ path: textOf(diff['path'], ''), change: textOf(diff['change'], 'update'), patch: textOf(diff['patch'], '') })
+  }
+  return out
+}
 
 function toolOf(record: JsonRecord): ToolCall {
   const execution = recordOrNull(record['execution'])
   const display = recordOrNull(record['display'])
   const status = textOf(record['status'], 'done')
-  const diffs: ChatDiff[] = []
-  for (const diff of recordsOf(record['diffs'])) {
-    diffs.push({ path: textOf(diff['path'], ''), change: textOf(diff['change'], 'update'), patch: textOf(diff['patch'], '') })
-  }
   return {
     name: textOf(record['name'], ''),
     title: textOf(record['title'], ''),
@@ -229,10 +234,33 @@ function toolOf(record: JsonRecord): ToolCall {
     backgroundLimitMs: numberOrNull(record['backgroundLimitMs']),
     stoppable: flagOf(record['stoppable']),
     stopReason: textOrNull(record['stopReason']),
-    diffs: diffs,
+    diffs: diffsOf(record['diffs']),
     images: imagesOf(record['images']),
     displayName: display === null ? null : textOrNull(display['name']),
     displayServer: display === null ? null : textOrNull(display['server'])
+  }
+}
+
+function cachedToolOf(record: JsonRecord): ToolCall {
+  const status = textOf(record['status'], 'done')
+  const execution = record['execution']
+  return {
+    name: textOf(record['name'], ''),
+    title: textOf(record['title'], ''),
+    description: textOrNull(record['description']),
+    input: textOrNull(record['input']),
+    output: textOrNull(record['output']),
+    status: TOOL_STATUSES.indexOf(status) >= 0 ? status : 'done',
+    execution: execution === 'completed' || execution === 'failed' ? execution : null,
+    exitCode: numberOrNull(record['exitCode']),
+    background: flagOf(record['background']),
+    backgroundLimitMs: numberOrNull(record['backgroundLimitMs']),
+    stoppable: flagOf(record['stoppable']),
+    stopReason: textOrNull(record['stopReason']),
+    diffs: diffsOf(record['diffs']),
+    images: imagesOf(record['images']),
+    displayName: textOrNull(record['displayName']),
+    displayServer: textOrNull(record['displayServer'])
   }
 }
 
@@ -305,6 +333,29 @@ function turnOf(record: JsonRecord): TurnEnd {
   }
 }
 
+function cachedTurnOf(record: JsonRecord): TurnEnd {
+  const state = textOf(record['state'], 'completed')
+  return {
+    state: state === 'interrupted' || state === 'failed' ? state : 'completed',
+    error: textOrNull(record['error']),
+    durationMs: numberOrNull(record['durationMs']),
+    input: numberOrNull(record['input']),
+    output: numberOrNull(record['output']),
+    total: numberOrNull(record['total']),
+    resumed: flagOf(record['resumed']),
+    resumedBy: textOrNull(record['resumedBy'])
+  }
+}
+
+function modelsOf(value: JsonValue | undefined): ChatModel[] {
+  const out: ChatModel[] = []
+  for (const model of recordsOf(value)) {
+    const id = textOrNull(model['id'])
+    if (id !== null) out.push({ id: id, label: textOf(model['label'], id), description: textOrNull(model['description']), efforts: textsOf(model['efforts']) })
+  }
+  return out
+}
+
 function commandsOf(value: JsonValue | undefined): AgentCommand[] {
   const out: AgentCommand[] = []
   for (const command of recordsOf(value)) {
@@ -316,11 +367,6 @@ function commandsOf(value: JsonValue | undefined): AgentCommand[] {
 }
 
 function stateOf(record: JsonRecord): StageState {
-  const models: ChatModel[] = []
-  for (const model of recordsOf(record['models'])) {
-    const id = textOrNull(model['id'])
-    if (id !== null) models.push({ id: id, label: textOf(model['label'], id), description: textOrNull(model['description']), efforts: textsOf(model['efforts']) })
-  }
   const queue: Queued[] = []
   for (const entry of recordsOf(record['queue'])) {
     queue.push({ ref: textOf(entry['ref'], ''), text: textOf(entry['text'], ''), held: flagOf(entry['held']), images: imagesOf(entry['images']).length })
@@ -330,7 +376,7 @@ function stateOf(record: JsonRecord): StageState {
     permissionMode: textOrNull(record['permissionMode']),
     permissionModes: textsOf(record['permissionModes']),
     model: textOrNull(record['model']),
-    models: models,
+    models: modelsOf(record['models']),
     effort: textOrNull(record['effort']),
     contextUsed: context === null ? null : numberOrNull(context['used']),
     contextWindow: context === null ? null : numberOrNull(context['window']),
@@ -339,6 +385,33 @@ function stateOf(record: JsonRecord): StageState {
     steerable: flagOf(record['steerable']),
     todos: todosOf(record['todos']),
     commands: commandsOf(record['commands'])
+  }
+}
+
+function cachedStateOf(record: JsonRecord): StageState {
+  const queue: Queued[] = []
+  for (const entry of recordsOf(record['queue'])) {
+    queue.push({ ref: textOf(entry['ref'], ''), text: textOf(entry['text'], ''), held: flagOf(entry['held']), images: numberOf(entry['images'], 0) })
+  }
+  const commands: AgentCommand[] = []
+  for (const command of recordsOf(record['commands'])) {
+    const name = textOrNull(command['name'])
+    if (name === null) continue
+    commands.push({ name: name, description: textOf(command['description'], ''), argumentHint: textOrNull(command['argumentHint']), skill: flagOf(command['skill']) })
+  }
+  return {
+    permissionMode: textOrNull(record['permissionMode']),
+    permissionModes: textsOf(record['permissionModes']),
+    model: textOrNull(record['model']),
+    models: modelsOf(record['models']),
+    effort: textOrNull(record['effort']),
+    contextUsed: numberOrNull(record['contextUsed']),
+    contextWindow: numberOrNull(record['contextWindow']),
+    activity: textOrNull(record['activity']),
+    queue: queue,
+    steerable: flagOf(record['steerable']),
+    todos: todosOf(record['todos']),
+    commands: commands
   }
 }
 
@@ -393,12 +466,77 @@ export function parseChatItem(value: JsonValue | undefined): ChatItem | null {
     item.state = stateOf(record)
   }
   const unreadable = (kind === 'approval' && item.approval === null) || (kind === 'question' && item.question === null)
-  const known = ['user', 'assistant', 'reasoning', 'tool', 'approval', 'question', 'turn', 'notice', 'usageLimit', 'todos', 'state'].indexOf(kind) >= 0
+  const known = CHAT_KINDS.indexOf(kind) >= 0
   if (!known || unreadable) {
     const placeholder = blank(id, stageId, revision, at, 'notice')
     placeholder.text = say('unsupported_item')
     placeholder.notice = { level: 'info', retry: false, retryStops: false }
     return placeholder
+  }
+  return item
+}
+
+// Re-reads a ChatItem saved to the offline cache: missing fields from an older build fall back to
+// defaults, and an unknown kind or a missing kind-specific record is dropped.
+export function parseCachedChatItem(value: JsonValue | undefined): ChatItem | null {
+  const record = recordOrNull(value)
+  if (record === null) return null
+  const id = textOrNull(record['id'])
+  const stageId = textOrNull(record['stageId'])
+  const kind = textOf(record['kind'], '')
+  if (id === null || id.length === 0 || stageId === null || stageId.length === 0 || CHAT_KINDS.indexOf(kind) < 0) return null
+  const item = blank(id, stageId, numberOf(record['revision'], 0), numberOf(record['at'], 0), kind)
+  if (kind === 'user') {
+    item.text = textOf(record['text'], '')
+    item.images = imagesOf(record['images'])
+    item.delivery = textOrNull(record['delivery'])
+  } else if (kind === 'assistant' || kind === 'reasoning') {
+    item.text = textOf(record['text'], '')
+    item.streaming = flagOf(record['streaming'])
+  } else if (kind === 'tool') {
+    const tool = recordOrNull(record['tool'])
+    if (tool === null) return null
+    item.tool = cachedToolOf(tool)
+  } else if (kind === 'approval') {
+    const approval = recordOrNull(record['approval'])
+    item.approval = approval === null ? null : approvalOf(approval)
+    if (item.approval === null) return null
+  } else if (kind === 'question') {
+    const question = recordOrNull(record['question'])
+    item.question = question === null ? null : questionOf(question)
+    if (item.question === null) return null
+  } else if (kind === 'turn') {
+    const turn = recordOrNull(record['turn'])
+    if (turn === null) return null
+    item.turn = cachedTurnOf(turn)
+  } else if (kind === 'notice') {
+    const notice = recordOrNull(record['notice'])
+    if (notice === null) return null
+    const level = textOf(notice['level'], 'info')
+    item.text = textOf(record['text'], '')
+    item.notice = {
+      level: level === 'warning' || level === 'error' ? level : 'info',
+      retry: flagOf(notice['retry']),
+      retryStops: flagOf(notice['retryStops'])
+    }
+  } else if (kind === 'usageLimit') {
+    const limit = recordOrNull(record['usageLimit'])
+    if (limit === null) return null
+    const status = textOf(limit['status'], 'cancelled')
+    item.text = textOf(record['text'], '')
+    item.usageLimit = {
+      status: status === 'waiting' || status === 'retrying' || status === 'continued' ? status : 'cancelled',
+      resetsAt: numberOrNull(limit['resetsAt']),
+      autoContinue: flagOf(limit['autoContinue']),
+      continueAt: numberOrNull(limit['continueAt']),
+      continuedAt: numberOrNull(limit['continuedAt'])
+    }
+  } else if (kind === 'todos') {
+    item.todos = todosOf(record['todos'])
+  } else if (kind === 'state') {
+    const state = recordOrNull(record['state'])
+    if (state === null) return null
+    item.state = cachedStateOf(state)
   }
   return item
 }

@@ -1021,7 +1021,7 @@ export class AcpDriver implements ChatDriver {
   // A model switch answers with the whole config. A level the new model lacks is left out, and the
   // previous model's level must not stay selected. A one-option update is not that answer.
   private catalog(opened: z.infer<typeof Opened>, dropThought = false): void {
-    const config = opened.configOptions ?? []
+    const config = (opened.configOptions ?? []).filter((entry) => !(this.dialect.sessionModes && entry.category === 'mode'))
     if ((dropThought || (!this.dialect.models && config.some((entry) => entry.category === 'model'))) && !config.some((entry) => entry.category === 'thought_level')) {
       this.config = this.config.filter((entry) => entry.category !== 'thought_level')
     }
