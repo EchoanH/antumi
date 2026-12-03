@@ -3597,6 +3597,14 @@ export const MESSAGES = {
     "zh": "数字键选择 · Enter 提交",
     "en": "Number keys to select · Enter to submit"
   },
+  "ChatRequestCards.viewContent": {
+    "zh": "展开正文",
+    "en": "Show content"
+  },
+  "ChatRequestCards.documentSummary": {
+    "zh": "{lines} 行 · {chars} 字",
+    "en": "{lines} {lines, plural, one {line} other {lines}} · {chars} {chars, plural, one {char} other {chars}}"
+  },
   "ChatRequestCards.question": {
     "zh": "问题",
     "en": "Question"

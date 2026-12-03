@@ -75,6 +75,39 @@ describe('approval card', () => {
     const tool: ToolItem = { id: 'tool:inner', stageId: 'stage', revision: 1, at: 0, kind: 'tool', name: 'commandExecution', title: 'rg', input: 'rg -n session', status: 'running', output: null, diffs: [] }
     expect(render(tool)).toContain('<pre>rg -n session</pre>')
   })
+  it('collapses a long document write by default, hides raw JSON from the title, and keeps approval controls visible', () => {
+    const body = ['# Architecture', 'Line 2', 'Line 3', 'Line 4', 'Line 5', 'Line 6', 'Keep literal \\n here'].join('\n')
+    const raw = JSON.stringify({ file_path: 'docs/guide.md', content: body })
+    const item: ApprovalItem = { ...approval, tool: 'fileChange', title: 'docs/guide.md', detail: raw, toolItemId: 'tool:doc' }
+    const tool: ToolItem = { id: 'tool:doc', stageId: 'stage', revision: 1, at: 0, kind: 'tool', name: 'fileChange', title: 'docs/guide.md', input: raw, status: 'running', output: null, diffs: [] }
+    const html = renderToStaticMarkup(createElement(ChatApprovalCard, { conversationId: 'conversation', item, tool }))
+    expect(html).toContain('data-document="true"')
+    expect(html).toContain('docs/guide.md')
+    expect(html).toContain(`7 行 · ${body.length} 字`)
+    expect(html).toContain('展开正文')
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).not.toContain('# Architecture')
+    expect(html).not.toContain('&quot;file_path&quot;')
+    expect(html).toContain('chat-approve-options')
+    expect(html).toContain('chat-approve-footer')
+  })
+  it('shows decoded newlines and preserves literal \\n for a short document write', () => {
+    const raw = JSON.stringify({ filePath: 'notes/short.md', content: 'Line 1\nUse \\n literally' })
+    const item: ApprovalItem = { ...approval, tool: 'Write', title: 'notes/short.md', detail: raw, toolItemId: 'tool:short' }
+    const tool: ToolItem = { id: 'tool:short', stageId: 'stage', revision: 1, at: 0, kind: 'tool', name: 'Write', title: 'notes/short.md', input: raw, status: 'running', output: null, diffs: [] }
+    const html = renderToStaticMarkup(createElement(ChatApprovalCard, { conversationId: 'conversation', item, tool }))
+    expect(html).toContain('<pre class="chat-approve-document-body">Line 1\nUse \\n literally</pre>')
+    expect(html).not.toContain('展开正文')
+    expect(html).not.toContain('&quot;filePath&quot;')
+  })
+  it('falls back to ChatToolInput when tool arguments are not a recognized document write', () => {
+    const raw = JSON.stringify({ query: 'approval card', limit: 10 })
+    const item: ApprovalItem = { ...approval, tool: 'mcpToolCall', title: 'docs.search', detail: null, toolItemId: 'tool:other' }
+    const tool: ToolItem = { id: 'tool:other', stageId: 'stage', revision: 1, at: 0, kind: 'tool', name: 'docs.search', title: 'docs.search', input: raw, status: 'running', output: null, diffs: [] }
+    const html = renderToStaticMarkup(createElement(ChatApprovalCard, { conversationId: 'conversation', item, tool }))
+    expect(html).toContain('chat-tool-io')
+    expect(html).not.toContain('chat-approve-document')
+  })
 })
 
 it('offers only one-time approval for the helper, without suggesting a permission mode switch', () => {

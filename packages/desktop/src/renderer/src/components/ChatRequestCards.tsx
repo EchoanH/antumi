@@ -3,6 +3,7 @@ import { useContext, useEffect, useRef, useState, type KeyboardEvent } from 'rea
 import { ALLOW_SITE_ALWAYS, isHostApproval, isTerminalRunTool, terminalToolKind, type ChatDecision, type ChatItem, type ChatPermissionMode, type ChatQuestion } from '@antumi/protocol'
 import { antumiToolPresentation, antumiToolTitle } from '../antumi-tool-presentation'
 import { choiceAction, choiceText, chosenText, isPlainDeny } from '../approval-choice-text'
+import { extractApprovalDocument, type ApprovalDocument } from '../approval-document'
 import { questionAnswers } from '../chat-state'
 import { perform } from '../core-store'
 import { commandKeyword, isCommandTool, toolLabel } from '../chat-tools'
@@ -106,6 +107,27 @@ function CommandBlock({ command }: { command: string }) {
   )
 }
 
+// A write or edit body waiting for approval: long documents start collapsed behind a one-line
+// summary so the approval options stay in view, and scroll within a capped box once opened.
+function DocumentBlock({ doc, path }: { doc: ApprovalDocument; path: string | null }) {
+  const [open, setOpen] = useState(!doc.isLong)
+  const hasBody = doc.content.length > 0
+  return (
+    <div className="chat-approve-document" data-open={(open && hasBody) || undefined}>
+      <div className="chat-approve-document-head">
+        {path && <span className="chat-approve-document-path mono" title={path}>{path}</span>}
+        <span className="chat-approve-document-meta">{t('ChatRequestCards.documentSummary', { lines: doc.lineCount, chars: doc.charCount })}</span>
+        {doc.isLong && hasBody && (
+          <button type="button" className="link-button chat-approve-document-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? t('ChatPlan.collapse') : t('ChatRequestCards.viewContent')}
+          </button>
+        )}
+      </div>
+      {open && hasBody && <pre className="chat-approve-document-body">{doc.content}</pre>}
+    </div>
+  )
+}
+
 // A waiting approval, docked above the composer: what the agent wants to do and the answers it
 // takes. The headline is the agent's own words for the call where it gave them, else the tool
 // and what it acts on; a command is named by its program there and shown in full below, since
@@ -157,10 +179,15 @@ export function ChatApprovalCard({ conversationId, item, tool, singleApproval = 
   const host = isHostApproval(item)
   const terminal = terminalCommand(item, tool?.input)
   const antumi = antumiCall(item, tool)
+  const toolDoc = !host && terminal === null && !command ? extractApprovalDocument(tool?.input) : null
+  const detailDoc = !host && terminal === null && !command ? extractApprovalDocument(item.detail) : null
+  const approvalDoc = toolDoc ?? detailDoc
+  const documentPath = approvalDoc?.path ? shorten(approvalDoc.path) : null
   const title = antumi?.title ?? (command ? commandKeyword(item.title) : host ? item.title : shorten(item.title))
   // Claude describes a file call by the file's name, which the title already has. A site's card
-  // says the site in the headline and the whole address below.
-  const detail = host ? null : item.detail && !title.includes(shorten(item.detail)) ? shorten(item.detail) : null
+  // says the site in the headline and the whole address below. When detail is the serialized
+  // write payload itself, DocumentBlock represents it so it cannot flood the title row.
+  const detail = host || detailDoc !== null ? null : item.detail && !title.includes(shorten(item.detail)) ? shorten(item.detail) : null
   const what = host
     ? <>{tr('ChatRequestCards.agentWantsToOpen', { value1: <span className="mono">{title}</span> })}</>
     : terminal !== null
@@ -197,7 +224,7 @@ export function ChatApprovalCard({ conversationId, item, tool, singleApproval = 
     }
   }
   return (
-    <div ref={card} className="chat-request" data-waiting tabIndex={-1} onKeyDown={onKeyDown}>
+    <div ref={card} className="chat-request" data-waiting data-document={approvalDoc ? true : undefined} tabIndex={-1} onKeyDown={onKeyDown}>
       <div className="chat-request-title">{tr('ChatRequestCards.approvalNeeded', { value1: terminal !== null ? what : detail ?? what })}</div>
       {detail && terminal === null && <p className="chat-request-detail muted">{what}</p>}
       {host && item.detail && <p className="chat-request-detail mono muted">{item.detail}</p>}
@@ -212,6 +239,8 @@ export function ChatApprovalCard({ conversationId, item, tool, singleApproval = 
         ? <CommandBlock command={item.title} />
         : command && tool?.input
         ? <CommandBlock command={tool.input} />
+        : approvalDoc
+        ? <DocumentBlock key={item.requestId} doc={approvalDoc} path={documentPath} />
         : tool?.input && <ChatToolInput name={tool.name} input={tool.input} />}
       <div className="chat-approve-options" role="radiogroup" aria-label={t('ChatPlan.howToRespond')}>
         {options.map((option, index) => (

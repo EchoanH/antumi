@@ -9337,6 +9337,8 @@ div.inspector-empty > p { margin: 0 0 8px; }
   .chat-changes-review,
   .chat-approve-hint,
   .chat-approve-command-more,
+  .chat-approve-document-head,
+  .chat-approve-document-more,
   .chat-command-hint,
   .chat-command-keys,
   .chat-command-option-description,
@@ -9428,6 +9430,60 @@ div.inspector-empty > p { margin: 0 0 8px; }
   mask-image: linear-gradient(to bottom, black 55%, transparent);
 }
 .chat-approve-command-more { display: block; margin: 0 0 6px 12px; font-size: 12px; }
+
+/* A file write or edit waiting for approval: summary first, long content collapsed until opened,
+   scrolling within a capped box so the approval options stay in view. */
+.chat-approve-document {
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  overflow: hidden;
+}
+.chat-approve-document-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 12px;
+  font-size: 12px;
+}
+.chat-approve-document-path {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-approve-document-meta {
+  flex-shrink: 0;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.chat-approve-document-more {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: 12px;
+}
+.chat-approve-document-body {
+  margin: 0;
+  max-height: min(220px, 26vh);
+  padding: 8px 12px;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+  font: 12px/1.6 var(--mono);
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-view .chat-request[data-document] .chat-approve-footer {
+  position: sticky;
+  bottom: -12px;
+  margin: 4px -12px -12px;
+  padding: 8px 12px 12px;
+  background: var(--surface);
+}
 
 /* A file the agent asked to show, framed where it asked: a head naming it, then the page itself,
    tall enough to read and draggable taller. */
@@ -11988,7 +12044,7 @@ button.squad-member-main { cursor: pointer; }
 
 :root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) :is(.chat-input-card, .chat-intervention, .button:not(.primary, .ghost), .stepper, .chat-picker:is([data-size='large'], [data-size='field']), .settings .settings-card, .settings .settings-search .input, .task-card, .overview-panel, .dashboard-panel, .dashboard-kpi, .squad-card, .todo-group, .task-row[aria-current='true']) { background: var(--surface-elevated); }
 :root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) .settings .settings-card .settings-card { background: transparent; }
-:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) :is(.conversation-header, .file-diff-header, .session-import-list-actions, .session-import-actions, .git-history-columns, .source-updates-footer, .chat-plan .chat-approve-footer, .chat-picker-efforts, .chat-command-keys, .task-board-column-title) {
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) :is(.conversation-header, .file-diff-header, .session-import-list-actions, .session-import-actions, .git-history-columns, .source-updates-footer, .chat-plan .chat-approve-footer, .chat-view .chat-request[data-document] .chat-approve-footer, .chat-picker-efforts, .chat-command-keys, .task-board-column-title) {
   background: var(--surface-sticky);
   backdrop-filter: blur(max(var(--backdrop-glass-blur, 12px), 12px));
 }
