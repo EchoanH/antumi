@@ -1001,6 +1001,11 @@ export async function setOption(id: string, option: ChatOption, value: string): 
   await call('conversations.setOption', { id, option, value })
 }
 
+export async function projectFolders(path?: string) {
+  if (!connection) throw new Error(t('offline'))
+  return connection.call('mobile.projectFolders', { path })
+}
+
 export async function recentProjects(): Promise<string[]> {
   return (await call('projects.recent', {})) ?? []
 }

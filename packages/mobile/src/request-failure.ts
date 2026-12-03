@@ -6,6 +6,8 @@ export function requestFailure(error: unknown): string {
   if (error instanceof ZodError) return t('incompatibleResponse')
   if (error instanceof RpcError) {
     switch (error.reason) {
+      case 'mobile-folder-not-shared': return t('folderNotShared')
+      case 'mobile-folder-unavailable': return t('folderUnavailable')
       case 'chat-request-gone': return t('requestGone')
       case 'task-conversation':
       case 'task-chat-needs-resume':

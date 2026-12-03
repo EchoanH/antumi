@@ -53,7 +53,8 @@ export const MOBILE_METHODS: Partial<Record<RpcMethod, MobileAccess>> = {
   'agentCalls.targets': 'operate',
   'squadCalls.targets': 'operate',
   'chatCommands.list': 'operate',
-  // Only in projects already among the recent ones (core checks the paths), as is the next.
+  'mobile.projectFolders': 'operate',
+  // Recent projects and directories shared by the computer.
   'conversations.create': 'operate',
   // Whether a project is a git repo, for offering a worktree.
   'projects.branches': 'operate',

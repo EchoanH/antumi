@@ -28,6 +28,7 @@ export function NewConversationScreen() {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [picking, setPicking] = useState(false)
+  const browse = useSession((s) => s.welcome?.access === 'operate' && s.welcome.features.includes('mobile-project-folders'))
   const usage = useSession((s) => s.usage)
   const now = useNow()
   const exhausted = agent && !options?.modelProvider ? exhaustedText(usage?.find((each) => each.agent === agent), modelText(options?.model), now) : null
@@ -58,7 +59,7 @@ export function NewConversationScreen() {
       push({ name: 'chat', id })
     }
   }
-  if (projects?.length === 0) {
+  if (!browse && projects?.length === 0) {
     return <Screen title={t('newConversation')} onBack={() => pop()}><EmptyState icon={Folder} title={t('noRecentProjects')} /></Screen>
   }
   return (
@@ -74,7 +75,7 @@ export function NewConversationScreen() {
           autoFocus
         />
         <View style={styles.bar}>
-          <Chip icon={Folder} label={primary ? `${folderName(primary)}${picked.length > 1 ? ` +${picked.length - 1}` : ''}` : '…'} chevron onPress={() => setPicking(true)} />
+          <Chip icon={Folder} label={primary ? `${folderName(primary)}${picked.length > 1 ? ` +${picked.length - 1}` : ''}` : t('projects')} chevron onPress={() => setPicking(true)} />
           {worktreeOffered ? <Chip icon={GitBranch} label={t('newWorktree')} active={worktree} shrink={false} onPress={() => setWorktree(!worktree)} /> : null}
           <Pressable
             accessibilityRole="button"
@@ -92,7 +93,7 @@ export function NewConversationScreen() {
       <AgentPicker title={t('agent')} agents={agents} agent={agent} onPick={setAgent} failed={agentsFailed} onRetry={retryAgents} />
       {exhausted ? <QuotaWarning text={exhausted} /> : null}
       {agent && options ? <StartOptionsGroup agent={agent} options={options} /> : null}
-      {picking && projects ? <ProjectsSheet projects={projects} picked={picked} onChange={setChosen} onClose={() => setPicking(false)} /> : null}
+      {picking && projects ? <ProjectsSheet browse={browse} projects={projects} picked={picked} onChange={setChosen} onClose={() => setPicking(false)} /> : null}
     </Screen>
   )
 }

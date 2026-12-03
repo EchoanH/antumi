@@ -5,13 +5,14 @@ import { defaultStartMode, startModes, agentDescriptor, providerEndpoint, type A
 import { AgentMark } from './agent-mark'
 import { ChoiceList, Sheet } from './sheet'
 import { Button, ListGroup, ListRow, Muted, SectionLabel, tap } from './ui'
+import { requestFailure } from '../request-failure'
 import { t } from '../i18n'
 import { agentName, effortName, folderName, modeName } from '../labels'
-import { agentCatalog, readyAgents, recentProjects, useSession, rememberProvider } from '../session'
+import { agentCatalog, readyAgents, projectFolders, recentProjects, useSession, rememberProvider } from '../session'
 import { radius, space, type, useTheme } from '../theme'
 
 // What a new conversation or task is made with: an agent the computer has ready, in one of its
-// recent projects (core takes no other path from a phone). Each starts on the first offered.
+// recent projects by default. Each starts on the first offered.
 export function useStartChoices() {
   const [projects, setProjects] = useState<string[] | null>(null)
   const [project, setProject] = useState<string | null>(null)
@@ -70,21 +71,50 @@ export function AgentPicker({ title, agents, agent, onPick, failed = false, onRe
 
 // Recent projects in a sheet, several for one conversation or task: the first picked is the
 // primary, where the agent works; picking it away hands that to the next. The last one stays.
-export function ProjectsSheet({ projects, picked, onChange, onClose }: { projects: readonly string[]; picked: readonly string[]; onChange: (picked: string[]) => void; onClose: () => void }) {
+export function ProjectsSheet({ projects, picked, onChange, onClose, browse = false }: { browse?: boolean; projects: readonly string[]; picked: readonly string[]; onChange: (picked: string[]) => void; onClose: () => void }) {
+  const [trail, setTrail] = useState<string[] | null>(null)
+  if (trail) return <Sheet title={t('otherFolder')} onClose={onClose}>
+    <Button label={t('back')} onPress={() => setTrail(trail.length ? trail.slice(0, -1) : null)} />
+    <FolderBrowser key={trail.at(-1) ?? ''} path={trail.at(-1)} onOpen={(path) => setTrail([...trail, path])}
+      onPick={(path) => {
+        onChange([path, ...picked.slice(1).filter((other) => other !== path)])
+        onClose()
+      }} />
+  </Sheet>
   const toggle = (path: string) => {
     if (!picked.includes(path)) return onChange([...picked, path])
     if (picked.length > 1) onChange(picked.filter((each) => each !== path))
   }
   return (
     <Sheet title={t('projects')} onClose={onClose}>
-      <Muted>{t('projectsHint')}</Muted>
+      {browse && <Button label={t('otherFolder')} onPress={() => setTrail([])} />}
+      {projects.length > 0 && <Muted>{t('projectsHint')}</Muted>}
       <ChoiceList
-        choices={projects.map((path) => ({ value: path, label: path === picked[0] ? `${folderName(path)} · ${t('primaryProject')}` : folderName(path), detail: path }))}
+        choices={[...new Set([...projects, ...picked])].map((path) => ({ value: path, label: path === picked[0] ? `${folderName(path)} · ${t('primaryProject')}` : folderName(path), detail: path }))}
         current={picked}
         onPick={toggle}
       />
     </Sheet>
   )
+}
+
+function FolderBrowser({ path, onOpen, onPick }: {
+  path?: string; onOpen: (path: string) => void; onPick: (path: string) => void
+}) {
+  const [listing, setListing] = useState<Awaited<ReturnType<typeof projectFolders>> | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    void projectFolders(path).then((found) => { if (live) setListing(found) }, (error) => { if (live) setError(requestFailure(error)) })
+    return () => { live = false }
+  }, [path])
+  if (error) return <Muted>{error}</Muted>
+  if (!listing) return <Muted>…</Muted>
+  return <>
+    <Muted>{listing.path}</Muted>
+    <Button label={t('useAsPrimary')} onPress={() => onPick(listing.path)} />
+    <ChoiceList choices={listing.folders.map((value) => ({ value, label: folderName(value) }))} current={null} onPick={onOpen} />
+  </>
 }
 
 const EMPTY_PROVIDER_DEFAULTS: Record<string, string | null> = {}

@@ -7,10 +7,12 @@ import { terminalSelectionPlace, trackTerminalSelection, type TerminalSelectionP
 const ignore = () => {}
 
 // selectionAction: shown by a passage just selected with the mouse, until it is cleared, the view
-// scrolls or the user types; dismiss puts it away.
-export function SessionTerminal({ sessionId, selectionAction }: { sessionId: string; selectionAction?: (dismiss: () => void) => ReactNode }) {
+// scrolls or the user types; dismiss puts it away. hidden keeps the terminal, and what it shows, for
+// when it is shown again.
+export function SessionTerminal({ sessionId, hidden = false, selectionAction }: { sessionId: string; hidden?: boolean; selectionAction?: (dismiss: () => void) => ReactNode }) {
   const container = useRef<HTMLDivElement>(null)
   const frame = useRef<HTMLDivElement>(null)
+  const surfaceRef = useRef<ReturnType<typeof createTerminalSurface> | null>(null)
   const rpc = useCore((s) => s.rpc)
   const [picked, setPicked] = useState<TerminalSelectionPoint | null>(null)
   const dismiss = useCallback(() => setPicked(null), [])
@@ -22,6 +24,7 @@ export function SessionTerminal({ sessionId, selectionAction }: { sessionId: str
       return
     }
     const surface = createTerminalSurface(element, rpc, sessionId)
+    surfaceRef.current = surface
     const { term, sendSize } = surface
     // Opened by the user, so keystrokes should reach the shell at once.
     term.focus()
@@ -41,13 +44,22 @@ export function SessionTerminal({ sessionId, selectionAction }: { sessionId: str
       selection.dispose()
       scroll.dispose()
       surface.dispose()
+      surfaceRef.current = null
     }
   }, [rpc, sessionId])
+
+  useEffect(() => {
+    if (hidden) {
+      setPicked(null)
+      return
+    }
+    surfaceRef.current?.term.focus()
+  }, [hidden])
 
   // FitAddon sizes rows from the host's box and ignores its padding, so the
   // padding and background live on a frame around a padding-free host.
   return (
-    <div className="terminal-frame" ref={frame}>
+    <div className="terminal-frame" ref={frame} hidden={hidden}>
       <div className="terminal" ref={container} />
       {picked && selectionAction && <SelectionAction at={picked} frame={frame.current}>{selectionAction(dismiss)}</SelectionAction>}
     </div>

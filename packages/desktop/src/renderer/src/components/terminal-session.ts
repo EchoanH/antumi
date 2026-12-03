@@ -1,12 +1,13 @@
 import type { RpcConnection } from '@antumi/protocol'
 import type { Terminal } from '@xterm/xterm'
 import { t } from '../i18n'
+import { quietReplay } from './terminal-replay'
 
 const ignore = () => {}
 type Output = { offset: number; data: string }
 
 // The attach snapshot and live events overlap; each character is written only once.
-function bufferedOutput(term: Pick<Terminal, 'write'>) {
+function bufferedOutput(term: Pick<Terminal, 'write'>, replayed: () => void) {
   let attached = false
   let cursor = 0
   const queued: Output[] = []
@@ -20,6 +21,7 @@ function bufferedOutput(term: Pick<Terminal, 'write'>) {
     data: (event: Output) => { if (attached) writeAt(event); else queued.push(event) },
     attach: (buffer: Output) => {
       writeAt(buffer)
+      replayed()
       queued.sort((a, b) => a.offset - b.offset).forEach(writeAt)
       queued.length = 0
       attached = true
@@ -29,12 +31,13 @@ function bufferedOutput(term: Pick<Terminal, 'write'>) {
 
 export function attachTerminalSession({ rpc, term, sessionId, sendSize }: {
   rpc: RpcConnection
-  term: Pick<Terminal, 'write'>
+  term: Pick<Terminal, 'parser' | 'write'>
   sessionId: string
   sendSize: () => void
 }) {
   let disposed = false
-  const output = bufferedOutput(term)
+  const replay = quietReplay(term)
+  const output = bufferedOutput(term, replay.replayed)
   const stopData = rpc.on('sessions.data', (event) => {
     if (event.sessionId === sessionId && !disposed) output.data(event)
   })
@@ -51,6 +54,7 @@ export function attachTerminalSession({ rpc, term, sessionId, sendSize }: {
   })
   return () => {
     disposed = true
+    replay.dispose()
     stopData()
     stopExit()
     void rpc.call('sessions.detach', { sessionId }).catch(ignore)

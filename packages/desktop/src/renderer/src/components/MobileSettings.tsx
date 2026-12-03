@@ -8,6 +8,7 @@ import {
 import { askConfirm } from '../confirm-dialog'
 import { openGuide, perform, useCore } from '../core-store'
 import { t } from '../i18n'
+import { canPickFolder, pickFolder } from '../desktop-bridge'
 import { agoText } from '../labels'
 import { CopyButton } from './CopyButton'
 import { Segmented, SettingsGroup, SettingsRow, Toggle } from './SettingsControls'
@@ -128,6 +129,15 @@ function AntumiMobileSettings({ status, onStatus }: { status: MobileStatus; onSt
             control={() => <span className={status.state === 'failed' ? 'mobile-state-failed' : 'muted'} role="status">{stateText(status)}</span>}
           />
         )}
+        {status.projectRoot !== undefined && <SettingsRow label={t('MobileSettings.projectRoot')}
+          description={<>{t('MobileSettings.projectRootDescription')}{status.projectRoot && <span className="worktree-root-path mono">{status.projectRoot}</span>}</>}
+          control={() => <span className="worktree-root-actions">
+            {canPickFolder() && <button type="button" className="button" onClick={async () => {
+              const path = await pickFolder(status.projectRoot ?? undefined)
+              if (path) onStatus(await perform((rpc) => rpc.call('mobile.setProjectRoot', { path })))
+            }}>{t('WorktreeRootSettings.choose')}</button>}
+            {status.projectRoot && <button type="button" className="button" onClick={() => void perform((rpc) => rpc.call('mobile.setProjectRoot', { path: null })).then(onStatus)}>{t('MobileSettings.stopSharing')}</button>}
+          </span>} />}
         <PortRow status={status} onStatus={onStatus} />
         {status.extraHosts && <ExtraHostsRow saved={status.extraHosts} onStatus={onStatus} />}
         <SettingsRow

@@ -3853,6 +3853,7 @@ div.inspector-empty > p { margin: 0 0 8px; }
 
 /* What a mouse selection offers, floating by where it ended. */
 .terminal-frame { position: relative; }
+.terminal-frame[hidden] { display: none; }
 .terminal-selection-action {
   position: absolute;
   z-index: 2;
