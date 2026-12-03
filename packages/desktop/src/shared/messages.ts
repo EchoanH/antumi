@@ -3605,6 +3605,10 @@ export const MESSAGES = {
     "zh": "{lines} 行 · {chars} 字",
     "en": "{lines} {lines, plural, one {line} other {lines}} · {chars} {chars, plural, one {char} other {chars}}"
   },
+  "ChatRequestCards.documentSummaryTruncated": {
+    "zh": "过长，只显示前 {lines} 行 · {chars} 字",
+    "en": "Too long, showing the first {lines} {lines, plural, one {line} other {lines}} · {chars} {chars, plural, one {char} other {chars}}"
+  },
   "ChatRequestCards.question": {
     "zh": "问题",
     "en": "Question"

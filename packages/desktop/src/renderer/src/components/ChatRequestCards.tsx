@@ -1,5 +1,5 @@
 import { localized, t, tr } from '../i18n'
-import { useContext, useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { ALLOW_SITE_ALWAYS, isHostApproval, isTerminalRunTool, terminalToolKind, type ChatDecision, type ChatItem, type ChatPermissionMode, type ChatQuestion } from '@antumi/protocol'
 import { antumiToolPresentation, antumiToolTitle } from '../antumi-tool-presentation'
 import { choiceAction, choiceText, chosenText, isPlainDeny } from '../approval-choice-text'
@@ -8,6 +8,7 @@ import { questionAnswers } from '../chat-state'
 import { perform } from '../core-store'
 import { commandKeyword, isCommandTool, toolLabel } from '../chat-tools'
 import { ChatPaths } from './ChatToolCard'
+import { DiffLines } from './DiffLines'
 import { CheckIcon } from './icons'
 import { ChatToolInput } from './ChatToolInput'
 
@@ -108,7 +109,8 @@ function CommandBlock({ command }: { command: string }) {
 }
 
 // A write or edit body waiting for approval: long documents start collapsed behind a one-line
-// summary so the approval options stay in view, and scroll within a capped box once opened.
+// summary so the approval options stay in view, and scroll within a capped box once opened. An
+// edit that says what it replaces shows as a diff, so the text going is seen as well.
 function DocumentBlock({ doc, path }: { doc: ApprovalDocument; path: string | null }) {
   const [open, setOpen] = useState(!doc.isLong)
   const hasBody = doc.content.length > 0
@@ -116,14 +118,16 @@ function DocumentBlock({ doc, path }: { doc: ApprovalDocument; path: string | nu
     <div className="chat-approve-document" data-open={(open && hasBody) || undefined}>
       <div className="chat-approve-document-head">
         {path && <span className="chat-approve-document-path mono" title={path}>{path}</span>}
-        <span className="chat-approve-document-meta">{t('ChatRequestCards.documentSummary', { lines: doc.lineCount, chars: doc.charCount })}</span>
+        <span className="chat-approve-document-meta">{t(doc.truncated ? 'ChatRequestCards.documentSummaryTruncated' : 'ChatRequestCards.documentSummary', { lines: doc.lineCount, chars: doc.charCount })}</span>
         {doc.isLong && hasBody && (
           <button type="button" className="link-button chat-approve-document-more" aria-expanded={open} onClick={() => setOpen(!open)}>
             {open ? t('ChatPlan.collapse') : t('ChatRequestCards.viewContent')}
           </button>
         )}
       </div>
-      {open && hasBody && <pre className="chat-approve-document-body">{doc.content}</pre>}
+      {open && hasBody && (doc.patch
+        ? <div className="chat-approve-document-body" data-diff><DiffLines patch={doc.patch} path={doc.path ?? ''} /></div>
+        : <pre className="chat-approve-document-body">{doc.content}</pre>)}
     </div>
   )
 }
@@ -179,8 +183,10 @@ export function ChatApprovalCard({ conversationId, item, tool, singleApproval = 
   const host = isHostApproval(item)
   const terminal = terminalCommand(item, tool?.input)
   const antumi = antumiCall(item, tool)
-  const toolDoc = !host && terminal === null && !command ? extractApprovalDocument(tool?.input) : null
-  const detailDoc = !host && terminal === null && !command ? extractApprovalDocument(item.detail) : null
+  const documentCall = !host && terminal === null && !command
+  // Clipped arguments take a few parses to read, so not again on every key the card handles.
+  const toolDoc = useMemo(() => (documentCall ? extractApprovalDocument(tool?.input) : null), [documentCall, tool?.input])
+  const detailDoc = useMemo(() => (documentCall ? extractApprovalDocument(item.detail) : null), [documentCall, item.detail])
   const approvalDoc = toolDoc ?? detailDoc
   const documentPath = approvalDoc?.path ? shorten(approvalDoc.path) : null
   const title = antumi?.title ?? (command ? commandKeyword(item.title) : host ? item.title : shorten(item.title))

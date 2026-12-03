@@ -100,6 +100,24 @@ describe('approval card', () => {
     expect(html).not.toContain('展开正文')
     expect(html).not.toContain('&quot;filePath&quot;')
   })
+  it('shows a short edit as a diff, so the text it replaces is seen too', () => {
+    const raw = JSON.stringify({ path: 'notes/a.md', oldText: 'old line', newText: 'new line' })
+    const item: ApprovalItem = { ...approval, tool: 'edit', title: 'notes/a.md', detail: raw, toolItemId: 'tool:edit' }
+    const html = renderToStaticMarkup(createElement(ChatApprovalCard, { conversationId: 'conversation', item, tool: undefined }))
+    expect(html).toContain('data-diff')
+    expect(html).toContain('-old line')
+    expect(html).toContain('+new line')
+  })
+  it('keeps clipped write arguments out of the title and says only the start is shown', () => {
+    const content = Array.from({ length: 3000 }, (_, line) => `line ${line}`).join('\n')
+    const json = JSON.stringify({ file_path: 'docs/long.md', content })
+    const raw = `${json.slice(0, 20_000)}\n…（已截断，共 ${json.length} 字）`
+    const item: ApprovalItem = { ...approval, tool: 'write', title: 'docs/long.md', detail: raw, toolItemId: 'tool:long' }
+    const html = renderToStaticMarkup(createElement(ChatApprovalCard, { conversationId: 'conversation', item, tool: undefined }))
+    expect(html).toContain('过长，只显示前')
+    expect(html).not.toContain('&quot;file_path&quot;')
+    expect(html).toContain('aria-expanded="false"')
+  })
   it('falls back to ChatToolInput when tool arguments are not a recognized document write', () => {
     const raw = JSON.stringify({ query: 'approval card', limit: 10 })
     const item: ApprovalItem = { ...approval, tool: 'mcpToolCall', title: 'docs.search', detail: null, toolItemId: 'tool:other' }

@@ -9477,6 +9477,8 @@ div.inspector-empty > p { margin: 0 0 8px; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.chat-approve-document-body[data-diff] { padding: 0; }
+.chat-approve-document-body[data-diff] .diff-view { width: max-content; min-width: 100%; overflow-x: visible; border: 0; border-radius: 0; }
 .chat-view .chat-request[data-document] .chat-approve-footer {
   position: sticky;
   bottom: -12px;

@@ -187,6 +187,44 @@ describe('extractApprovalDocument', () => {
     expect(extractApprovalDocument(raw)).toBeNull()
   })
 
+  it('shows an edit that names what it replaces as a diff of both', () => {
+    expect(extractApprovalDocument(JSON.stringify({ file_path: '/tmp/a.md', old_string: 'one\ntwo', new_string: 'uno' }))).toMatchObject({
+      content: 'uno', patch: '@@\n-one\n-two\n+uno'
+    })
+    expect(extractApprovalDocument(JSON.stringify({ path: '/tmp/a.md', TargetContent: 'a', ReplacementContent: '' }))?.patch).toBe('@@\n-a')
+    expect(extractApprovalDocument(JSON.stringify({ path: '/tmp/a.md', ReplacementContent: 'b' }))?.patch).toBeUndefined()
+  })
+
+  it('diffs each edit of a multi-edit, adding where one names nothing it replaces', () => {
+    const edits = [{ oldText: 'a', newText: 'b' }, { newText: 'c' }]
+    expect(extractApprovalDocument(JSON.stringify({ path: '/tmp/a.md', edits }))?.patch).toBe('@@\n-a\n+b\n@@\n+c')
+  })
+
+  // core/src/chat-items.ts clip: the first 20 000 characters, then this note.
+  const clip = (text: string, max: number) => `${text.slice(0, max)}\n…（已截断，共 ${text.length} 字）`
+
+  it('reads the start of a document whose arguments core clipped', () => {
+    const content = Array.from({ length: 400 }, (_, line) => `第 ${line} 行 "quoted"\tand \\ slash`).join('\n')
+    const raw = JSON.stringify({ file_path: '/tmp/a.md', content, mode: 'overwrite' })
+    // Every cut point inside the document, including ones splitting an escape.
+    for (const max of [60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 2000]) {
+      const doc = extractApprovalDocument(clip(raw, max))
+      expect(doc).toMatchObject({ path: '/tmp/a.md', isLong: true, truncated: true })
+      expect(content.startsWith(doc?.content ?? '-')).toBe(true)
+    }
+  })
+
+  it('reads a clipped edit and a clipped wrapped write', () => {
+    const long = 'x\n'.repeat(500)
+    expect(extractApprovalDocument(clip(JSON.stringify({ path: '/a.md', edits: [{ oldText: 'a', newText: long }] }), 300))).toMatchObject({ path: '/a.md', truncated: true })
+    expect(extractApprovalDocument(clip(JSON.stringify({ tool: 'write', arguments: { path: '/a.md', content: long } }), 300))).toMatchObject({ path: '/a.md', truncated: true })
+  })
+
+  it('leaves clipped arguments it cannot close, and unclipped broken JSON, unread', () => {
+    expect(extractApprovalDocument(clip('{"path":"/a.md","content":"body","mode":"overwrite"}', 24))).toBeNull()
+    expect(extractApprovalDocument('{"path":"/a.md","content":"body')).toBeNull()
+  })
+
   it.each([{ raw: 0 }, { raw: false }, { raw: {} }, { raw: [] }])('rejects runtime non-string input %j', ({ raw }) => {
     expect(Reflect.apply(extractApprovalDocument, undefined, [raw])).toBeNull()
   })
