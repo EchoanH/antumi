@@ -45,6 +45,7 @@ export const ompDialect: AcpDialect = {
   replyPlan: { note: PLAN_NOTE },
   formQuestions: true,
   formFieldTitles: true,
+  formOtherSuffix: '__other',
   noteAtLaunch: true,
   // Orca saw an older omp say so of a session its timed-out cancel closed; a missing one says not found.
   isSessionLostError: (message) => message.includes('Unsupported ACP session'),

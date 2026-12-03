@@ -33,6 +33,11 @@ describe('CodeBuddy Code CLI', () => {
     expect(await detectCodebuddy(root, process.platform)).toEqual({ status: 'ok', version: '2.185.0', path: command, signedIn: true })
   }, 15_000)
 
+  it('reads the version of a CLI that waits for the end of redirected input', async () => {
+    const command = writeTestNodeCommand(root, 'codebuddy', "process.stdin.on('end', () => console.log('2.188.1')); process.stdin.resume()")
+    expect(await detectCodebuddy(root, process.platform)).toMatchObject({ status: 'ok', version: '2.188.1', path: command })
+  }, 15_000)
+
   it('offers the official npm package, starts ACP with the other folders on its command line and finds its user skills', () => {
     expect(codebuddyInstallation('win32')).toMatchObject({ shell: 'powershell', command: 'npm install -g @tencent-ai/codebuddy-code' })
     expect(codebuddyInstallation('darwin').shell).toBe('bash')

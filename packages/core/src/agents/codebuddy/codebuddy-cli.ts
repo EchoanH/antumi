@@ -16,7 +16,10 @@ const execute = promisify(execFile)
 async function codebuddyVersion(command: string): Promise<string | null> {
   await refreshActiveAgentProxy()
   const launch = launchFile(command, ['--version'], buildActiveAgentChildEnv('codebuddy'))
-  const result = await execute(launch.file, launch.args, { env: launch.env, timeout: 10_000, maxBuffer: 1024 * 1024, windowsHide: true }).catch(() => null)
+  const pending = execute(launch.file, launch.args, { env: launch.env, timeout: 10_000, maxBuffer: 1024 * 1024, windowsHide: true })
+  // Read-only probes have no input. Some Windows launchers wait for EOF before exiting.
+  pending.child.stdin?.end()
+  const result = await pending.catch(() => null)
   return parseVersion(result?.stdout ?? '')
 }
 

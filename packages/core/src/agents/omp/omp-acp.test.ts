@@ -89,13 +89,61 @@ describe('omp ACP', () => {
       { name: 'ask', status: 'done' },
       { name: 'fileChange', status: 'failed', output: expect.stringContaining('只读模式下不能运行write') }
     ])
-    // Its question form says nothing itself: the field's title asks, and its free-text field is left out.
-    expect(items(driver, 'question')).toMatchObject([{ questions: [{ id: 'color', question: 'Which color?', options: [{ id: 'Red' }, { id: 'Blue' }] }], answers: { color: ['Blue'] }, resolution: 'answered' }])
+    expect(items(driver, 'question')).toMatchObject([{ questions: [{ id: 'color', question: 'Which color?', options: [{ id: 'Red' }, { id: 'Blue' }], freeTextField: 'color__other' }], answers: { color: ['Blue'] }, resolution: 'answered' }])
     expect(items(driver, 'turn').map((turn) => turn.state)).toEqual(Array(7).fill('completed'))
     expect(items(driver, 'turn')[1]).toMatchObject({ usage: { input: 200, output: 40 }, metering: { reportedCostUsd: 0.0012 } })
     expect(state(driver)?.permissionMode).toBe('readOnly')
     // Its mode command is Antumi's alone, never offered with omp's own.
     expect(state(driver)?.commands.map((command) => command.name)).toEqual(['model', 'compact', 'init'])
+  })
+
+  it('submits and replays a custom answer to the recorded omp question in its own field', () => {
+    const form = z.looseObject({ requestedSchema: z.looseObject({ properties: z.object({ color__other: z.unknown() }) }) })
+    const index = session.findIndex(({ frame }) => frame.method === 'elicitation/create' && form.safeParse(frame.params).success)
+    expect(index).toBeGreaterThan(0)
+    const driver = replayed(session.slice(0, index + 1))
+    const question = items(driver, 'question').at(-1)!
+    expect(() => driver.respond(question.requestId, { decision: 'allow', answers: { color: ['Green'] } })).toThrow()
+    expect(() => driver.respond(question.requestId, { decision: 'allow', answers: { color: ['Red'], color__other: ['Green'] } })).toThrow()
+    const [answer] = driver.respond(question.requestId, { decision: 'allow', answers: { color__other: ['Green'] } })
+    expect(answer).toEqual({ jsonrpc: '2.0', id: session[index]?.frame.id, result: { action: 'accept', content: { color__other: 'Green' } } })
+    send(driver, answer)
+    expect(items(driver, 'question').at(-1)).toMatchObject({ resolution: 'answered', answers: { color__other: ['Green'] } })
+  })
+
+  it('keeps an omp multi-select and custom text distinct, including a question with only a text field', () => {
+    const { driver } = opened()
+    send(driver, driver.send('go').logged)
+    receive(driver, { id: 4, method: 'elicitation/create', params: { mode: 'form', sessionId: SESSION, message: 'Answer two questions', requestedSchema: { properties: {
+      q0: { title: 'Which tools?', type: 'array', items: { anyOf: [{ const: 'Lint' }, { const: 'Test' }] } },
+      q0__other: { type: 'string', title: 'Other (type your own)' },
+      q1__other: { type: 'string', title: 'What else?' }
+    } } } })
+    const question = items(driver, 'question').at(-1)!
+    expect(question.questions).toMatchObject([
+      { id: 'q0', multiSelect: true, freeTextField: 'q0__other' },
+      { id: 'q1__other', options: [], freeTextField: 'q1__other' }
+    ])
+    expect(driver.respond(question.requestId, { decision: 'allow', answers: { q0: ['Lint'], q0__other: ['Build'], q1__other: ['Leave a note'] } })).toEqual([
+      { jsonrpc: '2.0', id: 4, result: { action: 'accept', content: { q0: ['Lint'], q0__other: 'Build', q1__other: 'Leave a note' } } }
+    ])
+  })
+
+  it('does not send a custom choice into an unrelated field that uses the usual suffix', () => {
+    const { driver } = opened()
+    send(driver, driver.send('go').logged)
+    receive(driver, { id: 5, method: 'elicitation/create', params: { mode: 'form', sessionId: SESSION, message: 'Choose a color', requestedSchema: { properties: {
+      color: { type: 'string', title: 'Color', oneOf: [{ const: 'Red' }] },
+      color__other_: { type: 'string', title: 'Color — Other', description: 'Your own answer instead' },
+      color__other: { type: 'string', title: 'An unrelated text field' },
+      size: { type: 'string', title: 'Size', enum: ['S'] },
+      size__other: { type: 'string', title: 'Another unrelated text field' }
+    } } } })
+    const question = items(driver, 'question').at(-1)!
+    expect(question.questions).toMatchObject([{ id: 'color', freeTextField: 'color__other_' }, { id: 'size', freeTextField: false }])
+    expect(driver.respond(question.requestId, { decision: 'allow', answers: { color__other_: ['Green'], size: ['S'] } })).toEqual([
+      { jsonrpc: '2.0', id: 5, result: { action: 'accept', content: { color__other_: 'Green', size: 'S' } } }
+    ])
   })
 
   it('answers an approval with the form’s own words, and cancels it with the turn', () => {

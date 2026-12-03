@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react'
-import { ActivityIndicator, Animated, Image, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
+import { ActivityIndicator, Animated, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native'
 import {
   Brain, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleX, FilePen, FileText, Globe, Hand, Info, ListChecks, RotateCcw, Search, ShieldQuestion, Terminal, Users, Wrench,
   type LucideIcon
@@ -7,7 +7,7 @@ import {
 import {
   CONTEXT_COMPACTED, agentResultCallIds, browserToolKind, commandExitCode, deliveredResults, diffCounts, formatTokens, isCommandTool, isPlanApproval, isPreviewTool, isSubagent,
   isTerminalRunTool, parseHandoffMessage, parseQuotes, subagentBrief, terminalToolKind, toolDisplayStatus, toolRunStatus, withoutBranchSwitchNote, withoutDelegationWritingNote,
-  type AgentKind, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatPermissionMode, type Conversation
+  type AgentKind, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatPermissionMode, type ChatQuestion, type Conversation
 } from '@antumi/protocol'
 import { readableNotice, turnText, usageLimitText, workedFor } from '../chat-text'
 import { strings, t } from '../i18n'
@@ -394,24 +394,53 @@ export function QuestionDock({ item, conversation }: { item: Question; conversat
   const theme = useTheme()
   const [picked, setPicked] = useState<Record<string, string[]>>({})
   const [busy, setBusy] = useState(false)
-  const toggle = (questionId: string, value: string, multi: boolean) => setPicked((current) => {
-    const now = current[questionId] ?? []
-    return { ...current, [questionId]: multi ? (now.includes(value) ? now.filter((each) => each !== value) : [...now, value]) : [value] }
-  })
   const body = useRef<DockScroll>(null)
   const tops = useRef<Record<string, number>>({})
+  const typed = (question: ChatQuestion) => question.freeTextField ? picked[question.freeTextField]?.[0] ?? '' : ''
+  const answered = (question: ChatQuestion) => typed(question).trim() !== ''
+    || (question.freeTextField !== question.id && (picked[question.id]?.length ?? 0) > 0)
   // A single answer picked moves on to the next question not yet answered, which may be off view.
-  const pick = (questionId: string, value: string, multi: boolean) => {
-    toggle(questionId, value, multi)
-    if (multi) return
-    const next = item.questions.find((question) => question.id !== questionId && !(picked[question.id]?.length))
+  const pick = (question: ChatQuestion, value: string) => {
+    setPicked((current) => {
+      const now = current[question.id] ?? []
+      const selected = question.multiSelect ? (now.includes(value) ? now.filter((each) => each !== value) : [...now, value]) : [value]
+      const next = { ...current, [question.id]: selected }
+      if (!question.multiSelect && question.freeTextField) delete next[question.freeTextField]
+      return next
+    })
+    if (question.multiSelect) return
+    const next = item.questions.find((each) => each.id !== question.id && !answered(each))
     const top = next ? tops.current[next.id] : undefined
     if (top !== undefined) body.current?.scrollTo({ y: top, animated: true })
   }
-  const complete = item.questions.every((question) => (picked[question.id]?.length ?? 0) > 0)
+  const writeAnswer = (question: ChatQuestion, text: string) => {
+    const field = question.freeTextField
+    if (!field) return
+    setPicked((current) => {
+      const next = { ...current }
+      if (text) next[field] = [text]
+      else delete next[field]
+      if (text.trim() && !question.multiSelect && field !== question.id) delete next[question.id]
+      return next
+    })
+  }
+  const complete = item.questions.every(answered)
+  const submit = () => {
+    const answers = { ...picked }
+    for (const question of item.questions) {
+      const field = question.freeTextField
+      if (!field) continue
+      const text = typed(question).trim()
+      if (text) answers[field] = [text]
+      else delete answers[field]
+    }
+    confirmTap()
+    setBusy(true)
+    void respond(conversation.id, item.requestId, 'allow', { answers }).finally(() => setBusy(false))
+  }
   // Asked in passing, a question with nothing to pick is answered by a message from the composer,
   // so the dock only shows it in full.
-  const unpickable = item.questions.some((question) => question.options.length === 0)
+  const unpickable = item.questions.some((question) => question.options.length === 0 && !question.freeTextField)
   return (
     <View style={[styles.dock, { backgroundColor: theme.surface, borderColor: theme.border }]}>
       {item.async ? <Text style={[type.caption, { color: theme.textMuted }]}>{t(unpickable ? 'asyncQuestionReplyBelow' : 'asyncQuestion')}</Text> : null}
@@ -423,7 +452,7 @@ export function QuestionDock({ item, conversation }: { item: Question; conversat
             const value = option.id ?? option.label
             const chosen = picked[question.id]?.includes(value) ?? false
             return (
-              <Pressable key={value} disabled={!canOperate()} onPress={() => pick(question.id, value, question.multiSelect)}
+              <Pressable key={value} disabled={!canOperate()} onPress={() => pick(question, value)}
                 style={[styles.option, { backgroundColor: chosen ? theme.accentSoft : theme.raised }]}>
                 <View style={styles.flex}>
                   <Text style={[type.secondary, { color: theme.text, fontWeight: '600' }]}>{option.label}</Text>
@@ -433,15 +462,23 @@ export function QuestionDock({ item, conversation }: { item: Question; conversat
               </Pressable>
             )
           })}
+          {question.freeTextField && (
+            <TextInput
+              value={typed(question)}
+              onChangeText={(text) => writeAnswer(question, text)}
+              editable={canOperate() && !busy}
+              maxLength={2000}
+              placeholder={t('writeOwnAnswer')}
+              accessibilityLabel={`${question.question} · ${t('writeOwnAnswer')}`}
+              placeholderTextColor={theme.textMuted}
+              style={[type.secondary, styles.option, { color: theme.text, backgroundColor: theme.raised }]}
+            />
+          )}
         </View>
       ))}
       </DockBody>
       {canOperate() && !(item.async && unpickable) ? (
-        <Button label={t('submitAnswer')} kind="primary" busy={busy} disabled={!complete} wide onPress={() => {
-          confirmTap()
-          setBusy(true)
-          void respond(conversation.id, item.requestId, 'allow', { answers: picked }).finally(() => setBusy(false))
-        }} />
+        <Button label={t('submitAnswer')} kind="primary" busy={busy} disabled={!complete} wide onPress={submit} />
       ) : viewsOnly() ? <Text style={[type.caption, { color: theme.textMuted }]}>{t('viewOnly')}</Text> : null}
     </View>
   )

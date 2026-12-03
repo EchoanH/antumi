@@ -53,6 +53,14 @@ describe('the HarmonyOS chat model', () => {
     expect(items.map((item) => [item.id, item.kind, item.text])).toEqual([['x', 'notice', '这条内容请在电脑上查看。'], ['p', 'notice', '这条内容请在电脑上查看。']])
   })
 
+  it('keeps the native answer field for an OMP question with no fixed options', () => {
+    const [item] = parseChatItems([{ ...at, id: 'q', kind: 'question', requestId: 'request', questions: [
+      { id: 'q0__other', question: 'What else?', freeTextField: 'q0__other', options: [] },
+      { id: 'q1', question: 'Which?', freeTextField: false, options: [{ label: 'A' }] }
+    ] }])
+    expect(item?.question?.questions.map(({ freeTextField }) => freeTextField)).toEqual(['q0__other', null])
+  })
+
   it('draws runs of calls as one row, a call with changes alone, and docks the open question', () => {
     const items = parseChatItems(raw)
     const docked = openRequest(items)

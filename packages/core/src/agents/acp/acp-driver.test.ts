@@ -300,8 +300,8 @@ describe('ACP agents that run a little off the standard', () => {
     receive(driver, form(9))
     const asked = items(driver, 'question')[0]!
     expect(asked.questions).toEqual([
-      { id: 'db', header: 'Database', question: 'Which database?', options: [{ id: 'pg', label: 'Postgres', description: null }, { id: 'sqlite', label: 'SQLite', description: null }], multiSelect: false },
-      { id: 'tools', header: 'Tools', question: 'Which tools?', options: [{ id: 'lint', label: 'Lint', description: null }, { id: 'test', label: 'Test', description: null }], multiSelect: true }
+      { id: 'db', header: 'Database', question: 'Which database?', options: [{ id: 'pg', label: 'Postgres', description: null }, { id: 'sqlite', label: 'SQLite', description: null }], multiSelect: false, freeTextField: false },
+      { id: 'tools', header: 'Tools', question: 'Which tools?', options: [{ id: 'lint', label: 'Lint', description: null }, { id: 'test', label: 'Test', description: null }], multiSelect: true, freeTextField: false }
     ])
     expect(() => driver.respond(asked.requestId, { decision: 'allow', answers: { db: ['pg', 'sqlite'], tools: [] } })).toThrow()
     const answer = driver.respond(asked.requestId, { decision: 'allow', answers: { db: ['sqlite'], tools: ['lint', 'test'] } })

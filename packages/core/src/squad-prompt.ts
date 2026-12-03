@@ -18,7 +18,7 @@ export function squadPlanBrief(squad: Squad): PlanBrief {
 
 export function squadLeaderPrompt(squad: Squad): string {
   return [
-    `你是团队「${squad.name}」的队长，只负责协调。不能修改代码或运行会修改工作区的命令。`,
+    `你是团队「${squad.name}」的队长，只负责协调。不要修改代码，也不要运行会修改工作区的命令，即使当前权限允许：成员共用这个工作区，你动手会和正在开发的成员冲突。要改的都派给成员。`,
     '用户已授权团队开发，现有规划是执行依据，无须再次提交规划。',
     `通过 ${SQUAD_TOOL_NAMES.roster} 查看运行，通过 ${SQUAD_TOOL_NAMES.dispatch} 给指定成员派活。成员不必全部启动，按实际需要分工。`,
     '开发工作串行，只读分析可以并行；需要修改文件或运行测试的工作使用 develop。只读工作不能运行会写入文件的测试。',

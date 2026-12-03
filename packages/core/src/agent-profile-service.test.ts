@@ -339,7 +339,26 @@ describe('reusable agent roles and delegated work', () => {
     await waitFor(() => store.call(call.id).state === 'running')
     expect(chats.get(call.conversationId).chatOptions?.permissionMode).toBe('bypass')
     expect(chats.allowsBypass(call.conversationId)).toBe(true)
-    expect((await profiles.dispatch(trusted, reviewer.id, 'Only read')).readOnly).toBe(true)
+  })
+  it('holds a read-only member to reading by its instructions, in the caller\'s mode with nothing fenced', async () => {
+    const trusted = (await chats.create('claude', chats.get(parentId).projectPaths, true, { permissionMode: 'bypass' })).id
+    const call = await profiles.dispatch(trusted, reviewer.id, 'Only read')
+    expect(call).toMatchObject({ permissionMode: 'bypass', readOnly: true, readOnlyByInstruction: true })
+    await waitFor(() => store.call(call.id).state === 'running')
+    expect(chats.get(call.conversationId)).toMatchObject({ workspaceReadOnly: true, readOnlyByInstruction: true, chatOptions: { permissionMode: 'bypass' } })
+    const spawn = daemon.spawns.at(-1)!
+    expect(spawn.args).toContain('--allow-dangerously-skip-permissions')
+    expect(spawn.args).not.toContain('--disallowedTools')
+    expect(JSON.stringify(daemon.written(chats.get(call.conversationId).sessionId!))).toContain('这次只读')
+  })
+  it('fences a member of a caller that only reads in its agent\'s read-only mode', async () => {
+    const planning = (await chats.create('claude', chats.get(parentId).projectPaths, false, { permissionMode: 'plan' })).id
+    const call = await profiles.dispatch(planning, reviewer.id, 'Only read')
+    expect(call).toMatchObject({ permissionMode: 'ask', readOnly: true })
+    expect(call.readOnlyByInstruction).toBeUndefined()
+    await waitFor(() => store.call(call.id).state === 'running')
+    expect(chats.get(call.conversationId)).toMatchObject({ workspaceReadOnly: true, readOnlyByInstruction: false })
+    expect(daemon.spawns.at(-1)!.args).toContain('--disallowedTools')
   })
   it('lets a developing member work in the mode its profile names, but never edit for a caller that may only read', async () => {
     const trusted = profiles.save({ name: 'Trusted', agent: 'claude', capability: 'develop', delegationMode: 'bypass' })

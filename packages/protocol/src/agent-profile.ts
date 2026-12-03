@@ -104,6 +104,9 @@ export const AgentCall = z.object({
   profile: AgentProfile, instruction: z.string().trim().min(1).max(20000),
   ref: z.string().nullable().default(null),
   permissionMode: z.string(), readOnly: z.boolean(),
+  // A read-only call held to reading by its instructions, in the caller's mode (see
+  // Conversation.readOnlyByInstruction). Left out, its agent's read-only mode fences it.
+  readOnlyByInstruction: z.boolean().optional(),
   // Older cores leave both out: shared, with no worktree.
   workspace: AgentCallWorkspace.default('shared'),
   worktree: AgentCallWorktree.nullable().default(null),

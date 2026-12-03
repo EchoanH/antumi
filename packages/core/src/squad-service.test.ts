@@ -543,7 +543,7 @@ describe('squad execution', () => {
     expect(antiLead.members[3]).toMatchObject({ agent: 'antigravity', capability: 'readOnly' })
   })
 
-  it('validates the squad leader against readOnlyMode rather than developers permissionMode when starting', async () => {
+  it('validates the leader and read-only members against the run\'s mode when starting', async () => {
     const validated: Array<{ agent: string; permissionMode?: string }> = []
     const original = chats.validateStartOptions.bind(chats)
     chats.validateStartOptions = async (agent, options, providerId) => {
@@ -553,7 +553,7 @@ describe('squad execution', () => {
     try {
       await squads.start(taskId, true, { permissionMode: 'bypass' })
       expect(validated.filter((entry) => entry.agent === 'claude').map((entry) => entry.permissionMode)).toEqual([
-        'ask', 'bypass', 'bypass', 'ask', 'ask'
+        'bypass', 'bypass', 'bypass', 'bypass', 'bypass'
       ])
     } finally { chats.validateStartOptions = original }
   })
@@ -638,7 +638,7 @@ describe('squad execution', () => {
     expect(daemon.spawns.every((spawn) => spawn.args.includes('team-model'))).toBe(true)
   })
 
-  it('launches a read-only coordinator, binds MCP scope before first dispatch and freezes the roster', async () => {
+  it('launches a coordinator its brief keeps from editing, binds MCP scope before first dispatch and freezes the roster', async () => {
     let startupRoster: SquadRun | null | undefined
     chats.setGitGuard(async () => {
       const leader = chatsStore.byTask(taskId)
@@ -648,10 +648,12 @@ describe('squad execution', () => {
     })
     const run = await start()
     expect(startupRoster).toMatchObject({ id: run.id, squad: run.squad, leaderConversationId: leaderId() })
-    expect(chats.get(leaderId())).toMatchObject({ taskId, workspaceReadOnly: true, planOnly: false })
+    expect(chats.get(leaderId())).toMatchObject({ taskId, workspaceReadOnly: true, readOnlyByInstruction: true, planOnly: false })
     expect(squads.roster(leaderId())?.leaderConversationId).toBe(leaderId())
-    expect(daemon.spawns[0]?.args).toContain('--disallowedTools')
-    // Read-only, yet not in plan mode, where Claude would propose a plan instead of handing work out.
+    // In the run's mode with nothing fenced, and not in plan mode, where Claude would propose a
+    // plan instead of handing work out.
+    expect(daemon.spawns[0]?.args).not.toContain('--disallowedTools')
+    await waitFor(() => JSON.stringify(daemon.written(chats.get(leaderId()).sessionId!)).includes('即使当前权限允许'))
     const args = daemon.spawns[0]?.args ?? []
     expect(args[args.indexOf('--permission-mode') + 1]).toBe('default')
     expect(daemon.spawns[0]?.args).not.toContain('--allow-dangerously-skip-permissions')
@@ -886,7 +888,7 @@ describe('squad execution', () => {
     expect(chats.get(leaderId()).workspaceReadOnly).toBe(true)
   })
 
-  it('switches the mode of develop work under way and to come, leaving the leader and readers read-only', async () => {
+  it('switches the mode of work under way and to come, read-only work and the leader too', async () => {
     await start(); const first = await dispatch(id(2)); const review = await dispatch(id(4), 'readOnly'); await dispatch(id(3))
     await releaseLeader()
     await waitFor(() => current().works.filter((work) => work.state === 'running').length === 2)
@@ -901,9 +903,9 @@ describe('squad execution', () => {
     expect(changed.at(-1)?.permissionMode).toBe('acceptEdits')
     expect(modeSwitches(developer.conversationId!)).toEqual([expect.objectContaining({ request: expect.objectContaining({ subtype: 'set_permission_mode', mode: 'acceptEdits' }) })])
     expect(chats.get(developer.conversationId!).chatOptions?.permissionMode).toBe('acceptEdits')
-    expect(modeSwitches(reader.conversationId!)).toEqual([])
-    expect(modeSwitches(leaderId())).toEqual([])
-    expect(chats.get(leaderId()).workspaceReadOnly).toBe(true)
+    expect(modeSwitches(reader.conversationId!)).toEqual([expect.objectContaining({ request: expect.objectContaining({ subtype: 'set_permission_mode', mode: 'acceptEdits' }) })])
+    expect(chats.get(reader.conversationId!)).toMatchObject({ workspaceReadOnly: true, readOnlyByInstruction: true, chatOptions: { permissionMode: 'acceptEdits' } })
+    expect(chats.get(leaderId())).toMatchObject({ workspaceReadOnly: true, chatOptions: { permissionMode: 'acceptEdits' } })
 
     complete(workSession(developer)); complete(workSession(reader), 'reviewed')
     await waitFor(() => current().works.filter((work) => work.delivered).length === 2)
@@ -1032,7 +1034,7 @@ describe('squad execution', () => {
     const started = await squads.start(taskId, false, { permissionMode: 'acceptEdits' }, squad.id, { stageId: item.stageId, requestId: 'leader-plan' })
     expect(started).toMatchObject({ status: 'running', conversationId, plan: { approved: true, markdown: '# Build does it, Review checks it' } })
     expect(current()).toMatchObject({ state: 'running', leaderConversationId: conversationId, permissionMode: 'acceptEdits' })
-    expect(chats.get(conversationId)).toMatchObject({ workspaceReadOnly: true, planOnly: false, chatOptions: { permissionMode: agentDescriptor('claude').readOnlyMode } })
+    expect(chats.get(conversationId)).toMatchObject({ workspaceReadOnly: true, readOnlyByInstruction: true, planOnly: false, chatOptions: { permissionMode: 'acceptEdits' } })
     // The leader goes on from its own planning session rather than a fresh one.
     const leading = daemon.spawns.at(-1)!.args
     expect(leading.slice(leading.indexOf('--resume'), leading.indexOf('--resume') + 2)).toEqual(['--resume', providerSession])

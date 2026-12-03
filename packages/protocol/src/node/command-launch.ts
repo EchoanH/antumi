@@ -117,8 +117,10 @@ const FIND_DP0 = String.raw`GOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:star
 const NODE_PATH_BLOCK = String.raw`(?:@IF NOT DEFINED NODE_PATH \(\n@SET "NODE_PATH=(?<nodePath>[^"\r\n]*)"\n\) ELSE \(\n@SET "NODE_PATH=(?<nodePathElse>[^"\r\n]*)"\n\)\n)?`
 const PATHEXT_STRIP = String.raw`SET PATHEXT=%PATHEXT:;\.JS;=;%`
 
+const RUN_LINE = String.raw`endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & `
 // Current cmd-shim (codex.cmd): the interpreter goes into %_prog%, run from one trailing line.
-const NPM_PROG_NODE_SHIM = new RegExp(String.raw`^${ECHO_OFF}${FIND_DP0}IF EXIST ${DP0_NODE_EXE} \(\nSET "_prog=${DP0}node\.exe"\n\) ELSE \(\nSET "_prog=node"\n${PATHEXT_STRIP}\n\)\nendLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & "%_prog%" +${dp0Path('script')} +%\*$`, 'i')
+// cmd-shim 9 (npm 12) moved the PATHEXT strip from the ELSE branch onto that line; each writes it once.
+const NPM_PROG_NODE_SHIM = new RegExp(String.raw`^${ECHO_OFF}${FIND_DP0}IF EXIST ${DP0_NODE_EXE} \(\nSET "_prog=${DP0}node\.exe"\n\) ELSE \(\nSET "_prog=node"\n(?:${PATHEXT_STRIP}\n\)\n${RUN_LINE}|\)\n${RUN_LINE}${PATHEXT_STRIP} & )"%_prog%" +${dp0Path('script')} +%\*$`, 'i')
 // Older cmd-shim and pnpm's: the script spelled once per interpreter branch.
 const BRANCHED_NODE_SHIM = new RegExp(String.raw`^(?:@SETLOCAL\n)?${NODE_PATH_BLOCK}@?IF EXIST ${DP0_NODE_EXE} \(\n${DP0_NODE_EXE} +${dp0Path('script')} +%\*\n\) ELSE \(\n(?:@?SETLOCAL\n)?@?${PATHEXT_STRIP}\nnode +${dp0Path('scriptElse')} +%\*\n\)$`, 'i')
 // A target that needs no interpreter (a bundled .exe), from npm and from pnpm.

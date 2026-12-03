@@ -19,6 +19,13 @@ const PNPM_SHIM = [
   '  node  "%~dp0\\..\\@anthropic-ai\\claude-code\\cli.js" %*', ')'
 ].join('\r\n')
 
+// What cmd-shim 9 writes (current npm): the PATHEXT strip moved onto the run line.
+const NPM9_SHIM = [
+  '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', '',
+  'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"', ')', '',
+  'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & set PATHEXT=%PATHEXT:;.JS;=;% & "%_prog%"  "%dp0%\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js" %*'
+].join('\r\n')
+
 // A Windows machine in memory: a file is its path, with contents.
 function windows(files: Record<string, string>): LaunchHost {
   const has = (file: string) => Object.keys(files).some((each) => each.toLowerCase() === file.toLowerCase())
@@ -31,6 +38,10 @@ describe('parseWindowsShim', () => {
     expect(parseWindowsShim(PNPM_SHIM)).toEqual({ kind: 'node', script: '..\\@anthropic-ai\\claude-code\\cli.js', nodePath: 'C:\\pnpm\\global\\5\\.pnpm\\node_modules' })
   })
 
+  it('reads cmd-shim 9 with the PATHEXT strip on the run line, as current npm writes it', () => {
+    expect(parseWindowsShim(NPM9_SHIM)).toEqual({ kind: 'node', script: 'node_modules\\@deepseek-ai\\dsh\\lib\\bin.js' })
+  })
+
   it('reads a shim that runs an exe directly', () => {
     expect(parseWindowsShim('@ECHO off\r\n"%~dp0\\bin\\tool.exe"   %*\r\n')).toEqual({ kind: 'direct', target: 'bin\\tool.exe' })
   })
@@ -40,6 +51,12 @@ describe('parseWindowsShim', () => {
     expect(parseWindowsShim('@ECHO off\r\n"%~dp0\\%OTHER%\\tool.exe" %*')).toBeNull()
     expect(parseWindowsShim('@ECHO off\r\n"%~dp0\\D:evil.exe" %*')).toBeNull()
     expect(parseWindowsShim(NPM_SHIM.replace('codex.js" %*', 'codex.js" %* & calc'))).toBeNull()
+    // Shebang arguments would run before the script; dropping them changes what the shim runs.
+    expect(parseWindowsShim(NPM9_SHIM.replace('& "%_prog%"  "%dp0%', '& "%_prog%" --max-old-space-size=4096 "%dp0%'))).toBeNull()
+    expect(parseWindowsShim(NPM9_SHIM.replace('bin.js" %*', 'bin.js" %* & calc'))).toBeNull()
+    // No generator writes the PATHEXT strip twice or not at all.
+    expect(parseWindowsShim(NPM_SHIM.replace('& "%_prog%"', '& set PATHEXT=%PATHEXT:;.JS;=;% & "%_prog%"'))).toBeNull()
+    expect(parseWindowsShim(NPM9_SHIM.replace('set PATHEXT=%PATHEXT:;.JS;=;% & ', ''))).toBeNull()
   })
 })
 
@@ -56,6 +73,20 @@ describe('planLaunch on Windows', () => {
     expect(planLaunch('codex', ['app-server', 'a "quoted"\nprompt'], 'C:\\work', env, host)).toEqual({
       file: 'C:\\Program Files\\nodejs\\node.exe',
       args: ['C:\\npm\\node_modules\\@openai\\codex\\bin\\codex.js', 'app-server', 'a "quoted"\nprompt'],
+      env
+    })
+  })
+
+  it('runs a cmd-shim 9 launcher through node, without cmd', () => {
+    const host = windows({
+      'C:\\npm\\dsh': '#!/bin/sh',
+      'C:\\npm\\dsh.cmd': NPM9_SHIM,
+      'C:\\npm\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js': '',
+      'C:\\Program Files\\nodejs\\node.exe': ''
+    })
+    expect(planLaunch('dsh', ['--version'], 'C:\\work', env, host)).toEqual({
+      file: 'C:\\Program Files\\nodejs\\node.exe',
+      args: ['C:\\npm\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js', '--version'],
       env
     })
   })

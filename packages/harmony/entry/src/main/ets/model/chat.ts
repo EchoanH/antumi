@@ -71,6 +71,7 @@ export interface QuestionEntry {
   header: string
   question: string
   multiSelect: boolean
+  freeTextField: string | null
   options: QuestionOption[]
 }
 
@@ -306,6 +307,7 @@ function questionOf(record: JsonRecord): Question | null {
       header: textOf(entry['header'], ''),
       question: textOf(entry['question'], ''),
       multiSelect: flagOf(entry['multiSelect']),
+      freeTextField: textOrNull(entry['freeTextField']),
       options: options
     })
   }

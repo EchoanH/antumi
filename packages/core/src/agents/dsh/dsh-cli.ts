@@ -27,7 +27,10 @@ const NpmManifest = z.object({
 })
 
 async function launchOutput(launch: Launch, timeout = 10_000): Promise<string> {
-  return (await execute(launch.file, launch.args, { env: launch.env, timeout, windowsHide: true, maxBuffer: 1024 * 1024 })).stdout
+  const pending = execute(launch.file, launch.args, { env: launch.env, timeout, windowsHide: true, maxBuffer: 1024 * 1024 })
+  // Read-only probes have no input. Some Windows launchers wait for EOF before exiting.
+  pending.child.stdin?.end()
+  return (await pending).stdout
 }
 
 type DshProbe = { host: LaunchHost; output(launch: Launch): Promise<string> }

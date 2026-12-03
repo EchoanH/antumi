@@ -152,8 +152,13 @@ export class WorktreeService {
   }
 
   // What git says of each worktree now; sizes are the last counted, and any missing or stale are
-  // counted in the background, which says when it is done.
-  async list(): Promise<ManagedWorktree[]> {
+  // counted in the background, which says when it is done. With `conversationIds`, only theirs,
+  // and no count is started: that is a quick look before archiving or deleting them.
+  async list(conversationIds?: readonly string[]): Promise<ManagedWorktree[]> {
+    if (conversationIds) {
+      const ids = new Set(conversationIds)
+      return this.inspectAll((each) => each.conversationId !== null && ids.has(each.conversationId))
+    }
     const worktrees = await this.inspectAll()
     this.countSizes(worktrees.map((worktree) => worktree.path))
     return worktrees
@@ -161,7 +166,8 @@ export class WorktreeService {
 
   // Each is looked at again as it stands, so nothing that changed since the list was read goes.
   async clean(paths: readonly string[]): Promise<WorktreeCleanResult[]> {
-    const current = new Map((await this.inspectAll()).map((worktree) => [worktree.path, worktree]))
+    const asked = new Set([...paths.map((each) => path.normalize(each)), ...await Promise.all(paths.map((each) => realpath(each).catch(() => path.normalize(each))))])
+    const current = new Map((await this.inspectAll((each) => asked.has(each.dir) || asked.has(each.real))).map((worktree) => [worktree.path, worktree]))
     // A folder as git lists it may go by its real path, through a link in the worktrees root's.
     const byReal = new Map(await Promise.all([...current.values()].map(async (worktree) => [await realpath(worktree.path).catch(() => worktree.path), worktree] as const)))
     const tasks = new Map(this.tasks.list().map((task) => [task.id, task]))
@@ -241,7 +247,8 @@ export class WorktreeService {
     return idle
   }
 
-  private async inspectAll(): Promise<ManagedWorktree[]> {
+  // `wanted` picks by what is known before git is asked, as asking git of every worktree is slow.
+  private async inspectAll(wanted?: (owned: { dir: string; real: string; conversationId: string | null }) => boolean): Promise<ManagedWorktree[]> {
     const tasks = this.tasks.list()
     const listing = new Map(tasks.flatMap((task) => task.repos.flatMap((repo) => (repo.worktreePath ? [[repo.worktreePath, task.id] as const] : []))))
     const byShortId = new Map(tasks.map((task) => [shortTaskId(task.id), task.id]))
@@ -249,17 +256,19 @@ export class WorktreeService {
     const conversations = this.conversations.list()
     const calls = this.conversations.callWorktrees?.() ?? []
     const [found, busy] = await Promise.all([this.allFolders(), this.tasks.inUse()])
-    return Promise.all(found.map(async (folder) => {
+    const owned = await Promise.all(found.map(async (folder) => {
       const taskId = listing.get(folder.dir) ?? byShortId.get(folder.shortId) ?? null
-      const real = taskId ? folder.dir : await realpath(folder.dir).catch(() => folder.dir)
+      const real = await realpath(folder.dir).catch(() => folder.dir)
       const call = taskId ? undefined : calls.find((each) => each.dir === real)
       const conversation = taskId ? undefined : worktreeOwner(conversations.filter((each) => each.projectPaths.includes(real)), folder.shortId) ?? (call ? conversations.find((each) => each.id === call.conversationId) : undefined)
       const agentCall = call ? { id: call.id, parentId: call.parentId, open: call.open } : null
       // A member's worktree is in use for as long as its call is open: its setup may be running there.
       const inUse = taskId !== null ? busy.has(taskId) : agentCall ? agentCall.open : conversation?.chat?.turn === 'running'
       const conversationArchived = !agentCall && conversation?.archivedAt != null
-      return { ...(await this.inspect(folder, taskId)), conversationId: conversation?.id ?? call?.conversationId ?? null, conversationArchived, agentCall, inUse }
+      return { folder, taskId, real, owner: { conversationId: conversation?.id ?? call?.conversationId ?? null, conversationArchived, agentCall, inUse } }
     }))
+    return Promise.all(owned.filter(({ folder, real, owner }) => !wanted || wanted({ dir: folder.dir, real, conversationId: owner.conversationId }))
+      .map(async ({ folder, taskId, owner }) => ({ ...(await this.inspect(folder, taskId)), ...owner })))
   }
 
   // Every root's, each looked in once however it is reached; one that is missing or unreadable, as

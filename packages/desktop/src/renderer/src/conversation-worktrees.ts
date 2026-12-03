@@ -2,7 +2,7 @@ import { checkCleanWorktree, type ManagedWorktree } from '@antumi/protocol'
 import { t } from './i18n'
 import { showError, useCore } from './core-store'
 import { reasonText } from './labels'
-import { cleanWorktrees, useWorktrees } from './worktree-store'
+import { cleanWorktrees } from './worktree-store'
 
 // Whether core cleans an archived conversation's worktree and lays it out again when it is taken out.
 export function archivedWorktreesSupported(): boolean {
@@ -19,11 +19,11 @@ export function cleanableOnceAway(list: readonly ManagedWorktree[], conversation
 }
 
 // Read from core as it stands: the list kept for the status bar may predate the conversation.
+// Only theirs, as looking at every worktree takes seconds; an older core lists every one anyway.
 export async function worktreesToOffer(...conversationIds: string[]): Promise<string[]> {
   const rpc = useCore.getState().rpc
   if (!rpc || !archivedWorktreesSupported()) return []
-  const list = await rpc.call('worktrees.list', {}).catch(() => null)
-  if (list) useWorktrees.setState({ list })
+  const list = await rpc.call('worktrees.list', { conversationIds }).catch(() => null)
   return list ? conversationIds.flatMap((id) => cleanableOnceAway(list, id)) : []
 }
 

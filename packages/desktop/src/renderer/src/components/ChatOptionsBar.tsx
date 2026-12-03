@@ -125,7 +125,7 @@ export function ChatOptionsBar({ conversation, state, compact = false, repairPer
   const later = running ? null : t('ChatOptionsBar.appliesWhenYouSendTheNextMessage')
   const permission = repairPermission ?? {
     value: permissionMode,
-    options: modeOptions(agent, modes, offered).map((option) => conversation.workspaceReadOnly ? { ...option, label: conversation.squadRunId || conversation.profile ? t('ChatOptionsBar.readOnly') : t('ChatOptionsBar.readOnlyCoordination') } : option),
+    options: modeOptions(agent, modes, offered).map((option) => conversation.workspaceReadOnly && !conversation.readOnlyByInstruction ? { ...option, label: conversation.squadRunId || conversation.profile ? t('ChatOptionsBar.readOnly') : t('ChatOptionsBar.readOnlyCoordination') } : option),
     disabled: managed || switchingPermission || (!agentDescriptor(agent).capabilities.optionsWhileBusy && !idle),
     onChange: (mode: string) => set('permissionMode', mode)
   }

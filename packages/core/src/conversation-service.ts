@@ -98,6 +98,8 @@ export type TaskChatLaunch = TaskLaunchOptions & {
   referenceDirs?: readonly string[]
   planOnly: boolean
   workspaceReadOnly?: boolean
+  // Read-only by its brief alone, in the mode given (Conversation.readOnlyByInstruction).
+  readOnlyByInstruction?: boolean
   session: 'new' | 'resume'
   // Files the agent may read without asking, such as the task's images.
   readable?: readonly string[]
@@ -741,7 +743,7 @@ export class ConversationService {
     agent: AgentKind,
     projectPaths: readonly string[],
     allowBypass?: boolean,
-    start: { permissionMode?: string; model?: string; effort?: string; worktree?: boolean; branch?: string; deferStart?: boolean; deferWorkspace?: boolean; helperOf?: string; modelProvider?: string; profile?: AgentProfile; parentId?: string; callId?: string; readOnly?: boolean; referencePaths?: readonly string[]; unlisted?: boolean; investigation?: { source: TaskSource; title: string; automaticId?: string } ; channel?: ConversationChannel; title?: string; account?: string; projectGroupPath?: string } = {},
+    start: { permissionMode?: string; model?: string; effort?: string; worktree?: boolean; branch?: string; deferStart?: boolean; deferWorkspace?: boolean; helperOf?: string; modelProvider?: string; profile?: AgentProfile; parentId?: string; callId?: string; readOnly?: boolean; readOnlyByInstruction?: boolean; referencePaths?: readonly string[]; unlisted?: boolean; investigation?: { source: TaskSource; title: string; automaticId?: string } ; channel?: ConversationChannel; title?: string; account?: string; projectGroupPath?: string } = {},
     routine: { id: string; title: string } | null = null,
     id: string = randomUUID(),
     discussion: { id: string; title: string } | null = null,
@@ -823,7 +825,7 @@ export class ConversationService {
     if (deferredWorkspace) this.store.setWorkspacePreparation(id, { projects: resolved.projects, worktree, ...(branch ? { branch } : {}) })
     if (start.modelProvider) this.store.setModelProvider(id, start.modelProvider)
     if (start.profile) this.store.setProfile(id, start.profile, start.parentId ?? null, start.callId ?? null)
-    if (start.readOnly || start.profile?.capability === 'readOnly' || start.channel) this.store.setWorkspaceReadOnly(id, true)
+    if (start.readOnly || start.profile?.capability === 'readOnly' || start.channel) this.store.setWorkspaceReadOnly(id, true, Boolean(start.readOnlyByInstruction) && !start.channel)
     if (start.channel) this.store.setChannel(id, start.channel)
     // Named once, by who opened it: no agent is asked to title it.
     if (start.title) this.store.update(id, { title: start.title, titleLocked: true })
@@ -974,7 +976,7 @@ export class ConversationService {
     const live = conversation.sessionId !== null && this.chats.activity(id) !== null
     // Going on with another agent than the chat had, it is handed what was said, as a handoff is.
     const switched = launch.session === 'resume' && conversation.agent !== task.agent
-    const same = !regrouped && !switched && (conversation.planOnly ?? false) === launch.planOnly && Boolean(conversation.workspaceReadOnly) === Boolean(launch.workspaceReadOnly)
+    const same = !regrouped && !switched && (conversation.planOnly ?? false) === launch.planOnly && Boolean(conversation.workspaceReadOnly) === Boolean(launch.workspaceReadOnly) && Boolean(conversation.readOnlyByInstruction) === Boolean(launch.workspaceReadOnly && launch.readOnlyByInstruction)
     if (live && launch.session === 'resume' && same) {
       if (launch.profile) this.store.setProfile(id, launch.profile)
       if (launch.deferOpening && launch.opening) this.deferredOpenings.set(id, { text: launch.opening.text, imageIds: [...launch.opening.imageIds], handoffPath: null })
@@ -985,9 +987,10 @@ export class ConversationService {
     if (this.launching.has(id)) throw new Rejection('conversation-running')
     const previousOptions = existing && launch.profile ? this.store.chatOptions(id) : null
     const previousReadOnly = previousOptions ? this.store.get(id)?.workspaceReadOnly ?? false : false
+    const previousByInstruction = previousOptions ? this.store.get(id)?.readOnlyByInstruction ?? false : false
     const workspaceReadOnly = launch.workspaceReadOnly ?? false
     if (rerouted) this.store.setModelProvider(id, provider ?? null)
-    this.store.setWorkspaceReadOnly(id, workspaceReadOnly)
+    this.store.setWorkspaceReadOnly(id, workspaceReadOnly, launch.readOnlyByInstruction)
     if (regrouped) this.store.moveWorkspace(id, cwd, projectPaths, referencePaths)
     if (conversation.title !== task.title) this.store.update(id, { title: task.title })
     if (launch.allowBypass !== undefined) this.store.setChatOptions(id, { allowBypass: launch.allowBypass })
@@ -1012,7 +1015,7 @@ export class ConversationService {
       const current = this.store.get(id)
       if (current && previousOptions && writtenOptions) {
         if (current.workspaceReadOnly === workspaceReadOnly && previousReadOnly !== workspaceReadOnly) {
-          this.store.setWorkspaceReadOnly(id, previousReadOnly)
+          this.store.setWorkspaceReadOnly(id, previousReadOnly, previousByInstruction)
         }
         const options = this.store.chatOptions(id)
         const { agent } = task
@@ -1459,7 +1462,7 @@ export class ConversationService {
     this.store.setChatOptions(id, this.store.chatOptions(sourceId))
     // The same agent as the source, held to the same role, folders and limits.
     if (source.profile) this.store.setProfile(id, source.profile)
-    if (source.workspaceReadOnly) this.store.setWorkspaceReadOnly(id, true)
+    if (source.workspaceReadOnly) this.store.setWorkspaceReadOnly(id, true, source.readOnlyByInstruction)
     if (source.referencePaths?.length) this.store.setReferencePaths(id, source.referencePaths)
     this.store.update(id, { title: `${source.title} · 分支`, titleLocked: true })
     // The chat so far: every earlier stage whole, the cut stage up to the point, each as a stage
@@ -2173,7 +2176,9 @@ export class ConversationService {
     let permissionMode = isHelper(conversation) && chosen.permissionMode && !helperAllowsMode(chosen.permissionMode) ? 'ask' : chosen.permissionMode
     const adapter = adapterOf(stage.agent)
     const { fallbackMode, launch, providerModels } = adapter
-    const allowBypass = !stage.planOnly && !conversation.workspaceReadOnly && (chosen.allowBypass ?? false)
+    // A member read-only by its instructions runs as its caller does, bypass included.
+    const fenced = Boolean(conversation.workspaceReadOnly) && !conversation.readOnlyByInstruction
+    const allowBypass = !stage.planOnly && !fenced && (chosen.allowBypass ?? false)
     const permissionModes = adapter.permissionModesFor?.(stage.backend) ?? adapter.permissionModes
     const restartModes: readonly string[] = adapter.restartForModes?.(stage.backend) ?? []
     if (!allowBypass && permissionMode === 'bypass' && restartModes.includes('bypass')) permissionMode = fallbackMode ?? 'ask'
@@ -2207,7 +2212,7 @@ export class ConversationService {
         fork: forkAt,
         // Both constraints survive a restart; coordination is not task planning.
         planOnly: Boolean(stage.planOnly),
-        readOnly: !stage.planOnly && Boolean(conversation.workspaceReadOnly),
+        readOnly: !stage.planOnly && fenced,
         allowBypass,
         promptSuggestions: this.promptSuggestions,
         preferred: { permissionMode, ...remembered.preferred },
@@ -2329,11 +2334,13 @@ export class ConversationService {
     this.store.setChatOptions(id, { [agent]: { ...chosen[agent], [option]: value } })
   }
 
-  // A develop member follows its run's mode when the user switches it: at once if its agent runs,
-  // else from its next start. Not the user's to call on the member itself (see setOption).
+  // A member or the leader follows its run's mode when the user switches it: at once if its agent runs, else
+  // from its next start. Not the user's to call on the member itself (see setOption).
   async followSquadMode(id: string, mode: string, allowBypass = false): Promise<void> {
     const conversation = this.get(id)
-    if (!conversation.squadRunId || conversation.workspaceReadOnly) throw new Rejection('squad-managed')
+    // A member, or the leader: its task's conversation, read-only by its brief.
+    const leads = Boolean(conversation.taskId && conversation.readOnlyByInstruction)
+    if (!(conversation.squadRunId || leads) || (conversation.workspaceReadOnly && !conversation.readOnlyByInstruction)) throw new Rejection('squad-managed')
     if (allowBypass) this.store.setChatOptions(id, { allowBypass: true })
     if (this.chats.activity(id) !== null) await this.chats.setOption(id, 'permissionMode', mode)
     this.store.setChatOptions(id, { permissionMode: mode })

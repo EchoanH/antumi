@@ -1197,7 +1197,7 @@ export function createRpcHandlers(
     'projects.recent': () => projects.recent(),
     'projects.suggestions': () => projects.suggestions(),
     'projects.describe': ({ paths }) => describeProjects(paths, (choice) => projects.rememberChoices([choice]), projects.suggestions().choices),
-    'worktrees.list': () => worktrees.list(),
+    'worktrees.list': ({ conversationIds }) => worktrees.list(conversationIds),
     'worktrees.clean': ({ paths }) => worktrees.clean(paths),
     'projects.findFile': ({ roots, path }) => findFiles(roots, path),
     'projects.searchFiles': ({ roots, query }) => searchFiles(roots, query),

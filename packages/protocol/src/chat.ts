@@ -210,7 +210,9 @@ export const ChatQuestion = z.object({
   header: z.string(),
   question: z.string(),
   options: z.array(z.object({ id: z.string().optional(), label: z.string(), description: z.string().nullable() })),
-  multiSelect: z.boolean()
+  multiSelect: z.boolean(),
+  // ACP forms can require a choice or put free text in a field of its own.
+  freeTextField: z.union([z.literal(false), z.string()]).optional()
 })
 export type ChatQuestion = z.infer<typeof ChatQuestion>
 
@@ -307,7 +309,7 @@ export const ChatItem = z.discriminatedUnion('kind', [
     kind: z.literal('question'),
     requestId: z.string(),
     questions: z.array(ChatQuestion),
-    // Question id to the chosen labels.
+    // Question id to the answers, with separate free-text fields for forms that supply them.
     answers: z.record(z.string(), z.array(z.string())).nullable(),
     resolution: z.enum(['answered', 'cancelled']).catch('cancelled').nullable(),
     // Asked in passing (Codex's async questions): the agent works on, and the answer reaches it as

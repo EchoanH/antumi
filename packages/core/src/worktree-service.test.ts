@@ -175,6 +175,26 @@ describe('WorktreeService', () => {
     expect(existsSync(held)).toBe(true)
   })
 
+  it('lists only the asked conversations\' worktrees, and cleans by the paths asked', async () => {
+    const mine = worktree('c')
+    const other = worktree('o')
+    const left = worktree('f')
+    const conversations = [
+      { id: id('c'), projectPaths: [realpathSync(mine)], updatedAt: 1 },
+      { id: id('o'), projectPaths: [realpathSync(other)], updatedAt: 1 }
+    ]
+    const worktrees = new WorktreeService(root, hooks, () => {}, { list: () => conversations })
+    expect((await worktrees.list([id('c')])).map((each) => [each.path, each.conversationId])).toEqual([[mine, id('c')]])
+    expect(await worktrees.list([id('x')])).toEqual([])
+    expect((await worktrees.list()).map((each) => each.path).sort()).toEqual([mine, other, left].sort())
+    // Asked by its real path, through the link a temporary folder goes by on macOS.
+    expect(await worktrees.clean([realpathSync(other), left])).toEqual([
+      { path: other, removed: false, reason: 'conversation-open' },
+      { path: left, removed: true, reason: null }
+    ])
+    expect([existsSync(mine), existsSync(other)]).toEqual([true, true])
+  })
+
   it('cleans an archived conversation\'s worktree, recording where it stood and what it had out', async () => {
     const archived = worktree('c')
     git(archived, 'commit', '-q', '--allow-empty', '-m', 'work')

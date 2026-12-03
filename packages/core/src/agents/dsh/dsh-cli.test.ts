@@ -88,10 +88,31 @@ describe('Windows DSH detection', () => {
       .toMatchObject({ status: 'ok', path: otherDsh, version: '1.0.0' })
     expect(probe.output).toHaveBeenLastCalledWith(expect.objectContaining({ args: [otherScript, '--version'] }))
   })
+
+  it('reads the launcher cmd-shim 9 writes, with the PATHEXT strip on the run line', async () => {
+    const shim9 = [
+      '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0',
+      'IF EXIST "%dp0%\\node.exe" (', 'SET "_prog=%dp0%\\node.exe"', ') ELSE (', 'SET "_prog=node"', ')',
+      'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & set PATHEXT=%PATHEXT:;.JS;=;% & "%_prog%"  "%dp0%\\' + npmEntry + '" %*'
+    ].join('\r\n')
+    const probe = windowsProbe(shim9)
+    expect(await detectDsh([npmBin, nodeBin].join(';'), 'win32', probe)).toMatchObject({ status: 'ok', path: npmDsh, version: '0.2.2-rc.5' })
+    expect(probe.output).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ args: [cliScript, '--version'] }))
+  })
 })
 
 const roots: string[] = []
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))) })
+
+describe.skipIf(process.platform === 'win32')('DSH version probe', () => {
+  it('closes stdin on a launcher that waits for the end of redirected input', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'antumi-dsh-probe-'))
+    roots.push(root)
+    const command = path.join(root, 'dsh')
+    await writeFile(command, `#!${process.execPath}\nprocess.stdin.on('end', () => console.log('0.2.2-rc.5')); process.stdin.resume()\n`, { mode: 0o700 })
+    expect(await detectDsh(root, process.platform)).toMatchObject({ status: 'ok', version: '0.2.2-rc.5', path: command })
+  }, 15_000)
+})
 
 async function fixture(failOnce = false, failRemove = false) {
   const root = await mkdtemp(path.join(tmpdir(), 'antumi-dsh-install-'))

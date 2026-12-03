@@ -86,7 +86,9 @@ export function parseAntigravityQuota(body: unknown): UsageWindow[] {
       windowMinutes: span.minutes,
       resetsAt: Number.isFinite(reset) ? reset : null
     }]
-  }))
+  }).sort((a, b) => a.windowMinutes - b.windowMinutes))
+    // Keep account-wide limits ahead of model-specific groups, regardless of API order.
+    .sort((a, b) => Number(a.model !== null) - Number(b.model !== null))
 }
 
 const projectIds = new Map<string, string>()

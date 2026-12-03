@@ -109,12 +109,15 @@ async function probeAgentCli(file: string, platform: NodeJS.Platform): Promise<N
   const launch = versionLaunch(file, platform)
   if (!launch) return { status: 'unverified', version: null, reason: 'windows-shim' }
   try {
-    const { stdout, stderr } = await execFileAsync(launch.file, launch.args, {
+    const pending = execFileAsync(launch.file, launch.args, {
       env: launch.env,
       timeout: VERSION_TIMEOUT_MS,
       maxBuffer: 16 * 1024,
       windowsHide: true
     })
+    // Read-only probes have no input. Some Windows launchers wait for EOF before exiting.
+    pending.child.stdin?.end()
+    const { stdout, stderr } = await pending
     return { status: 'responded', version: parseVersion(`${stdout}\n${stderr}`), reason: null }
   } catch {
     return { status: 'unverified', version: null, reason: 'probe-failed' }
@@ -247,7 +250,10 @@ export class EnvironmentService {
     const launch = versionLaunch(file, this.options.platform)
     if (!launch) return null
     try {
-      const { stdout } = await execFileAsync(launch.file, launch.args, { env: launch.env, timeout: VERSION_TIMEOUT_MS, windowsHide: true })
+      const pending = execFileAsync(launch.file, launch.args, { env: launch.env, timeout: VERSION_TIMEOUT_MS, windowsHide: true })
+      // Read-only probes have no input. Some Windows launchers wait for EOF before exiting.
+      pending.child.stdin?.end()
+      const { stdout } = await pending
       return parseVersion(stdout)
     } catch {
       return null

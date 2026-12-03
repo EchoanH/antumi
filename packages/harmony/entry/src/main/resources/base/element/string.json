@@ -213,6 +213,10 @@
       "value": "提交回答"
     },
     {
+      "name": "write_own_answer",
+      "value": "填写自己的回答"
+    },
+    {
       "name": "queued_messages",
       "value": "排队中 · %d 条，回合结束后依次发送"
     },

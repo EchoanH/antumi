@@ -116,6 +116,9 @@ export const Conversation = z.object({
   delegation: z.object({ open: z.number().int().nonnegative(), awaiting: z.number().int().nonnegative(), writing: z.boolean() }).optional(),
   helperOf: z.string().uuid().nullable().optional(),
   workspaceReadOnly: z.boolean().optional(),
+  // Read-only by its instructions alone: a member of a caller that may write runs in the caller's
+  // mode with nothing fenced, so it asks no more than the caller would. Older cores leave it out.
+  readOnlyByInstruction: z.boolean().optional(),
   // The issue it was opened to look into, from the inbox. Older cores leave it out.
   source: TaskSource.nullable().optional(),
   autoInvestigationId: z.string().uuid().nullable().optional(),

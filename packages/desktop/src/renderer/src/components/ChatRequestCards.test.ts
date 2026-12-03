@@ -154,3 +154,18 @@ it('keeps skipping available without advertising Escape in a popup that uses it 
   expect(popup).not.toContain('<kbd>Esc</kbd>')
   expect(popup).toContain('不回答')
 })
+
+it.each([false, 'choice__other'] as const)('keeps the form controls within the supported answer types (%s)', (freeTextField) => {
+  const item: Extract<ChatItem, { kind: 'question' }> = {
+    id: 'q:1', stageId: 'stage', revision: 1, at: 0, kind: 'question', requestId: 'question',
+    questions: [{ id: 'choice', header: '', question: 'Which option?', options: [{ label: 'First', description: null }], multiSelect: false, freeTextField }],
+    answers: null, resolution: null
+  }
+  const html = renderToStaticMarkup(createElement(ChatQuestionCard, { conversationId: 'conversation', item }))
+  expect(html).not.toContain('补充说明')
+  expect(html).not.toContain('直接回复')
+  expect(html.includes('其他，自己填写')).toBe(Boolean(freeTextField))
+  expect(html).toContain('不回答')
+  const receipt = renderToStaticMarkup(createElement(ChatRequestLine, { item: { ...item, answers: { choice__other: ['First'] }, resolution: 'answered' } }))
+  expect(receipt.includes('data-typed="true"')).toBe(Boolean(freeTextField))
+})

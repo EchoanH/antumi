@@ -45,6 +45,8 @@ omp 的批准方式（`--approval-mode`）对整个进程生效，ACP 里不能�
 
 第一版不做：用 Antumi 的模型服务商运行（用 omp 里自己配置的服务商）、导入在终端里跑过的 omp 会话、聊天平台的锁定运行、关掉 omp 自带的记忆、额度查询。
 
+omp 的 ACP 提问表单用 `__other` 字段接收自填答案，字段名被占用时会追加下划线。Antumi 从表单识别该字段，在桌面端和手机端把它作为同一道题的自填答案提交。单选时自填替代所选项，多选时可与所选项一起提交。桌面端对仅含固定选项的表单显示提供的选项和「不回答」。
+
 ## 参考与验证
 
 - [omp 文档](https://omp.sh)，仓库 [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi)：批准方式（`docs/approval-mode.md`）、MCP 配置（`docs/mcp-config.md`）、扩展 API（`packages/coding-agent/src/extensibility/extensions/types.ts`）、ACP 实现（`packages/coding-agent/src/modes/acp/acp-agent.ts`）

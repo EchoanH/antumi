@@ -479,9 +479,17 @@ struct ChatPage {
     const session = this.live();
     const question = item.question;
     if (session === null || question === null) return;
+    const answers = new Map<string, string[]>(this.picks());
+    for (const entry of question.questions) {
+      const field = entry.freeTextField;
+      if (field === null) continue;
+      const text = this.typed(entry).trim();
+      if (text.length > 0) answers.set(field, [text]);
+      else answers.delete(field);
+    }
     this.busy = 'answers';
-    await session.respond(this.conversationId, question.requestId, 'allow', null, null, this.picks());
-    this.picked = new Map<string, string[]>();
+    const accepted = await session.respond(this.conversationId, question.requestId, 'allow', null, null, answers);
+    if (accepted && this.pickedFor === question.requestId) this.picked = new Map<string, string[]>();
     this.busy = '';
   }
 
@@ -527,7 +535,10 @@ struct ChatPage {
     this.pickedFor = this.requestId();
     const now = next.get(entry.id) ?? [];
     if (entry.multiSelect) next.set(entry.id, now.indexOf(value) >= 0 ? now.filter((each: string) => each !== value) : now.concat([value]));
-    else next.set(entry.id, [value]);
+    else {
+      next.set(entry.id, [value]);
+      if (entry.freeTextField !== null) next.delete(entry.freeTextField);
+    }
     this.picked = next;
   }
 
@@ -536,10 +547,28 @@ struct ChatPage {
     return now.indexOf(option.id ?? option.label) >= 0;
   }
 
+  private typed(entry: QuestionEntry): string {
+    if (entry.freeTextField === null) return '';
+    const values = this.picks().get(entry.freeTextField) ?? [];
+    return values[0] ?? '';
+  }
+
+  private writeAnswer(entry: QuestionEntry, text: string): void {
+    const field = entry.freeTextField;
+    if (field === null) return;
+    const next = new Map<string, string[]>(this.picks());
+    this.pickedFor = this.requestId();
+    if (text.length > 0) next.set(field, [text]);
+    else next.delete(field);
+    if (text.trim().length > 0 && !entry.multiSelect && field !== entry.id) next.delete(entry.id);
+    this.picked = next;
+  }
+
   private complete(item: ChatItem): boolean {
     const question = item.question;
     if (question === null) return false;
-    return question.questions.every((entry: QuestionEntry) => (this.picks().get(entry.id) ?? []).length > 0);
+    return question.questions.every((entry: QuestionEntry) => this.typed(entry).trim().length > 0
+      || (entry.freeTextField !== entry.id && (this.picks().get(entry.id) ?? []).length > 0));
   }
 
   private subtitle(): string {
@@ -1426,6 +1455,18 @@ struct ChatPage {
                   if (this.operate()) this.toggle(entry, option);
                 })
               }, (option: QuestionOption) => `${entry.id}:${option.id ?? option.label}:${this.chosen(entry, option)}`)
+              if (entry.freeTextField !== null) {
+                TextInput({ text: this.typed(entry), placeholder: $r('app.string.write_own_answer') })
+                  .width('100%')
+                  .fontSize(TypeSize.body)
+                  .fontColor(this.colors.text)
+                  .placeholderColor(this.colors.textMuted)
+                  .backgroundColor(this.colors.raised)
+                  .borderRadius(Radius.md)
+                  .maxLength(2000)
+                  .enabled(this.operate() && this.busy.length === 0)
+                  .onChange((value: string) => this.writeAnswer(entry, value))
+              }
             }
           }, (entry: QuestionEntry) => `${this.request()!.question!.requestId}:${entry.id}`)
         }

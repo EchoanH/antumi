@@ -44,12 +44,35 @@ const Update = z.looseObject({
 const Permission = z.looseObject({ toolCall: Update.omit({ sessionUpdate: true }), options: z.array(z.looseObject({ optionId: z.string(), name: z.string(), kind: z.enum(['allow_once', 'allow_always', 'reject_once', 'reject_always']) })).min(1) })
 const Questions = z.looseObject({ title: z.string().optional(), toolCallId: z.string(), questions: z.array(z.looseObject({ id: z.string(), prompt: z.string(), allowMultiple: z.boolean().optional(), options: z.array(z.looseObject({ id: z.string(), label: z.string() })).catch([]) })).min(1) })
 const Plan = z.looseObject({ toolCallId: z.string(), plan: z.string(), name: z.string().optional(), overview: z.string().optional() })
-// A question asked as a form (ACP's elicitation/create, form mode): each field one question, its
-// choices the oneOf constants. A field with no choices of its own (TRAE's "Other") takes free text,
-// which Antumi does not offer, so it is left out.
+// A question asked as a form (ACP's elicitation/create, form mode).
 const FormChoice = z.looseObject({ const: z.string(), title: z.string().optional() })
-const FormField = z.looseObject({ title: z.string().optional(), description: z.string().optional(), oneOf: z.array(FormChoice).optional(), enum: z.array(z.string()).optional(), items: z.looseObject({ anyOf: z.array(FormChoice).optional(), oneOf: z.array(FormChoice).optional() }).optional() })
+const FormField = z.looseObject({ type: z.string().optional(), title: z.string().optional(), description: z.string().optional(), oneOf: z.array(FormChoice).optional(), enum: z.array(z.string()).optional(), items: z.looseObject({ anyOf: z.array(FormChoice).optional(), oneOf: z.array(FormChoice).optional() }).optional() })
 const FormQuestion = z.looseObject({ mode: z.literal('form'), message: z.string(), requestedSchema: z.looseObject({ properties: z.record(z.string(), FormField) }) })
+
+function formFields(properties: z.infer<typeof FormQuestion>['requestedSchema']['properties'], otherSuffix: string | undefined) {
+  const entries = Object.entries(properties)
+  return entries.flatMap(([field, schema]) => {
+    const many = schema.items?.anyOf ?? schema.items?.oneOf
+    const choices = schema.oneOf ?? many ?? schema.enum?.map((value) => ({ const: value, title: value }))
+    if (choices?.length) {
+      const prefix = otherSuffix ? field + otherSuffix : null
+      // OMP's HTML forms append underscores when a field already uses the usual name.
+      const other = prefix ? entries.find(([key, candidate]) => {
+        if (!key.startsWith(prefix) || !/^_*$/.test(key.slice(prefix.length))) return false
+        if (candidate.type !== 'string' || candidate.enum || candidate.oneOf || candidate.items) return false
+        if (key === prefix && candidate.title === 'Other (type your own)') return true
+        return Boolean(schema.title && candidate.title?.startsWith(schema.title + ' — ')
+          && (candidate.description === 'Your own answer instead' || candidate.description === 'Another answer, added to those checked'))
+      }) : undefined
+      const freeTextField = other?.[0] ?? (false as const)
+      return [{ field, schema, choices, many: many !== undefined, freeTextField }]
+    }
+    if (schema.type === 'string' && otherSuffix && field.endsWith(otherSuffix) && !Object.hasOwn(properties, field.slice(0, -otherSuffix.length))) {
+      return [{ field, schema, choices: [], many: false, freeTextField: field }]
+    }
+    return []
+  })
+}
 const Prompt = z.looseObject({ sessionId: z.string(), prompt: z.array(Content) })
 const SteerParams = z.looseObject({ _meta: z.object({ [ACP_LITERAL_PROMPT]: z.boolean().optional() }).nullish() })
 // What a turn used, where the agent says (ACP's PromptResponse.usage): input apart from what the
@@ -118,7 +141,7 @@ const SubagentState = z.looseObject({ subagentSessionId: z.string(), state: z.st
 type Subagent = { card: string; text: string; said: string; calls: Set<string> }
 const PermissionOutcome = z.looseObject({ outcome: z.looseObject({ outcome: z.string(), optionId: z.string().optional() }) })
 type FormApproval = NonNullable<ReturnType<NonNullable<AcpDialect['formApproval']>>>
-type Pending = { rawId: string | number; itemId: string; kind: 'permission' | 'permissionQuestion' | 'question' | 'formQuestion' | 'formApproval' | 'plan'; options?: z.infer<typeof Permission>['options']; planRunMode?: ChatPermissionMode; multiple?: ReadonlySet<string>; form?: FormApproval }
+type Pending = { rawId: string | number; itemId: string; kind: 'permission' | 'permissionQuestion' | 'question' | 'formQuestion' | 'formApproval' | 'plan'; options?: z.infer<typeof Permission>['options']; planRunMode?: ChatPermissionMode; form?: FormApproval }
 const FORM = 'elicitation/create'
 type Request = { method: string; params: unknown }
 // A user message as the agent's session holds it: its text, and the agent's own messages just before
@@ -550,15 +573,22 @@ export class AcpDriver implements ChatDriver {
       if (answer.decision === 'deny') return [result(pending.rawId, { action: 'decline' })]
       const item = this.items.get(pending.itemId)
       const asked = item?.kind === 'question' ? item.questions : []
-      const content: Record<string, string | string[]> = {}
+      const fields: Array<[string, string | string[]]> = []
       for (const question of asked) {
-        const picked = answer.answers?.[question.id] ?? []
+        const other = question.freeTextField
+        const picked = other === question.id ? [] : answer.answers?.[question.id] ?? []
+        const typed = other ? answer.answers?.[other] ?? [] : []
         if (picked.some((value) => !question.options.some((option) => option.id === value))) throw new Rejection('chat-option-invalid', '请选择提供的回答')
-        if (pending.multiple?.has(question.id)) content[question.id] = picked
-        else if (picked.length === 1 && picked[0] !== undefined) content[question.id] = picked[0]
-        else throw new Rejection('chat-option-invalid', '每个问题请选择一个回答')
+        if (other && typed.length) {
+          const text = typed[0]?.trim()
+          if (typed.length !== 1 || !text || (!question.multiSelect && picked.length)) throw new Rejection('chat-option-invalid', '请提交一个自填答案')
+          fields.push([other, text])
+        }
+        if (question.multiSelect) fields.push([question.id, picked])
+        else if (picked.length === 1 && picked[0] !== undefined) fields.push([question.id, picked[0]])
+        else if (!typed.length) throw new Rejection('chat-option-invalid', '每个问题请选择一个回答')
       }
-      return [result(pending.rawId, { action: 'accept', content })]
+      return [result(pending.rawId, { action: 'accept', content: Object.fromEntries(fields) })]
     }
     if (answer.saved) return this.cancelFrames()
     if (answer.decision === 'deny') return [result(pending.rawId, { outcome: { outcome: 'rejected' } })]
@@ -1302,7 +1332,7 @@ export class AcpDriver implements ChatDriver {
         const prompt = this.dialect.permissionPrompt?.(frame.params)
         if (prompt?.kind === 'question') {
           this.pending.set(id, { rawId: frame.id, itemId, kind: 'permissionQuestion', options: request.data.options })
-          this.items.put({ id: itemId, kind: 'question', requestId: id, questions: [{ id: 'question', header: '', question: prompt.text, options: request.data.options.filter((option) => option.kind === 'allow_once').map((option) => ({ id: option.optionId, label: option.name, description: null })), multiSelect: false }], answers: null, resolution: null }, at)
+          this.items.put({ id: itemId, kind: 'question', requestId: id, questions: [{ id: 'question', header: '', question: prompt.text, options: request.data.options.filter((option) => option.kind === 'allow_once').map((option) => ({ id: option.optionId, label: option.name, description: null })), multiSelect: false, freeTextField: false }], answers: null, resolution: null }, at)
           return
         }
         // A subagent's call reaches Antumi only as this request, never with its result: a card made
@@ -1374,17 +1404,26 @@ export class AcpDriver implements ChatDriver {
         return
       }
       const form = FormQuestion.safeParse(frame.params)
-      const fields = form.success ? Object.entries(form.data.requestedSchema.properties).flatMap(([field, schema]) => {
-        const many = schema.items?.anyOf ?? schema.items?.oneOf
-        const choices = schema.oneOf ?? many ?? schema.enum?.map((value) => ({ const: value, title: value }))
-        return choices?.length ? [{ field, schema, choices, many: many !== undefined }] : []
-      }) : []
-      // The form's message is the question where it asks one; asking several, each field says its own.
-      const titled = this.dialect.formFieldTitles === true
-      const questions = fields.map(({ field, schema, choices, many }) => ({ id: field, header: titled ? '' : schema.title ?? '', question: titled ? schema.title ?? schema.description ?? form.data?.message ?? '' : fields.length > 1 ? schema.description ?? schema.title ?? form.data?.message ?? '' : form.data?.message ?? '', options: choices.map((choice) => ({ id: choice.const, label: choice.title ?? choice.const, description: null })), multiSelect: many }))
-      if (questions.length) {
+      if (form.success) {
+        const { message, requestedSchema } = form.data
+        const fields = formFields(requestedSchema.properties, this.dialect.formOtherSuffix)
+        if (!fields.length) {
+          this.owed.set(id, result(frame.id, { action: 'decline' }))
+          return
+        }
+        const titled = this.dialect.formFieldTitles === true
+        const questions = fields.map(({ field, schema, choices, many, freeTextField }) => ({
+          id: field,
+          header: titled ? '' : schema.title ?? '',
+          question: choices.length === 0 && fields.length === 1 ? message : titled
+            ? schema.title ?? schema.description ?? message
+            : fields.length > 1 ? schema.description ?? schema.title ?? message : message,
+          options: choices.map((choice) => ({ id: choice.const, label: choice.title ?? choice.const, description: null })),
+          multiSelect: many,
+          freeTextField
+        }))
         const itemId = `q:${id}`
-        this.pending.set(id, { rawId: frame.id, itemId, kind: 'formQuestion', multiple: new Set(questions.filter((question) => question.multiSelect).map((question) => question.id)) })
+        this.pending.set(id, { rawId: frame.id, itemId, kind: 'formQuestion' })
         this.items.put({ id: itemId, kind: 'question', requestId: id, questions, answers: null, resolution: null }, at)
         return
       }

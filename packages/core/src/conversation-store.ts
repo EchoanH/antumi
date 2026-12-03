@@ -17,7 +17,7 @@ const SELECT = `SELECT id, title, title_locked AS titleLocked, agent, workspace_
   updated_at AS updatedAt, ${lastEnded('exit_code')} AS lastExitCode, ${lastEnded('ended_at')} AS lastExitAt,
   (SELECT plan_only FROM conversation_stages WHERE conversation_id = conversations.id ORDER BY started_at DESC, rowid DESC LIMIT 1) AS planOnly,
   task_id AS taskId, pinned_at AS pinnedAt, archived_at AS archivedAt, routine_id AS routineId, forked_from_id AS forkedFromId,
-  discussion_id AS discussionId, squad_run_id AS squadRunId, workspace_read_only AS workspaceReadOnly, helper_of AS helperOf, source,
+  discussion_id AS discussionId, squad_run_id AS squadRunId, workspace_read_only AS workspaceReadOnly, read_only_by_instruction AS readOnlyByInstruction, helper_of AS helperOf, source,
   agent_profile AS profile, parent_conversation_id AS parentConversationId, agent_call_id AS agentCallId,
   model_provider AS modelProvider, auto_investigation_id AS autoInvestigationId, channel,
   (SELECT context_usage FROM conversation_stages WHERE conversation_id = conversations.id ORDER BY started_at DESC, rowid DESC LIMIT 1) AS context
@@ -70,7 +70,7 @@ function conversation(row: Record<string, unknown>): Conversation {
   const references: unknown = JSON.parse(String(row.referencePaths ?? '[]'))
   return Conversation.parse({ ...rest, context: parsedJson(row.context, ChatContextUse), profile: parsedJson(row.profile, AgentProfile), source: source(row.source), channel: parsedJson(row.channel, ConversationChannel), projectPaths: JSON.parse(String(row.projectPaths)),
     projectGroupPath: row.projectGroupPath ?? undefined, referencePaths: Array.isArray(references) && references.length ? references : undefined,
-    titleLocked: Boolean(row.titleLocked), managedWorkspace: Boolean(row.managedWorkspace), planOnly: Boolean(row.planOnly), workspaceReadOnly: Boolean(row.workspaceReadOnly),
+    titleLocked: Boolean(row.titleLocked), managedWorkspace: Boolean(row.managedWorkspace), planOnly: Boolean(row.planOnly), workspaceReadOnly: Boolean(row.workspaceReadOnly), readOnlyByInstruction: Boolean(row.readOnlyByInstruction),
     lastExit: lastExitAt === null ? null : { code: lastExitCode, at: lastExitAt } })
 }
 // An unreadable route is kept as an unknown provider's rather than as the agent's own account, so
@@ -158,8 +158,9 @@ export class ConversationStore {
     this.db.prepare('UPDATE conversations SET agent_profile = ?, parent_conversation_id = ?, agent_call_id = ? WHERE id = ?').run(JSON.stringify(profile), parentId, callId, id)
   }
 
+  // A squad's read-only member is told to read, not fenced: it works in its run's mode.
   setSquad(id: string, runId: string | null, readOnly: boolean): void {
-    this.db.prepare('UPDATE conversations SET squad_run_id = ?, workspace_read_only = ? WHERE id = ?').run(runId, Number(readOnly), id)
+    this.db.prepare('UPDATE conversations SET squad_run_id = ?, workspace_read_only = ?, read_only_by_instruction = ? WHERE id = ?').run(runId, Number(readOnly), Number(readOnly), id)
   }
 
   // Marks it as opened for a chat platform's asker, for good.
@@ -167,8 +168,8 @@ export class ConversationStore {
     this.db.prepare('UPDATE conversations SET channel = ? WHERE id = ?').run(JSON.stringify(channel), id)
   }
 
-  setWorkspaceReadOnly(id: string, readOnly: boolean): void {
-    this.db.prepare('UPDATE conversations SET workspace_read_only = ? WHERE id = ?').run(Number(readOnly), id)
+  setWorkspaceReadOnly(id: string, readOnly: boolean, byInstruction = false): void {
+    this.db.prepare('UPDATE conversations SET workspace_read_only = ?, read_only_by_instruction = ? WHERE id = ?').run(Number(readOnly), Number(readOnly && byInstruction), id)
   }
 
   setSource(id: string, issue: TaskSource): void {

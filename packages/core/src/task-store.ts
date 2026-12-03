@@ -580,7 +580,9 @@ export const MIGRATIONS = [
    ALTER TABLE discussion_posts ADD COLUMN delivery TEXT;
    ALTER TABLE discussion_posts ADD COLUMN reply_to TEXT;
    CREATE UNIQUE INDEX discussion_opening_post ON discussion_posts(discussion_id) WHERE initial = 1;`,
-  `ALTER TABLE conversations ADD COLUMN project_group_path TEXT;`
+  `ALTER TABLE conversations ADD COLUMN project_group_path TEXT;`,
+  // A read-only member no mode fences (Conversation.readOnlyByInstruction).
+  `ALTER TABLE conversations ADD COLUMN read_only_by_instruction INTEGER NOT NULL DEFAULT 0;`
 ]
 
 

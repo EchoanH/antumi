@@ -42,6 +42,17 @@ describe('environment check', () => {
     expect(parseVersion('nothing here')).toBeNull()
   })
 
+  it('closes stdin on version probes that wait for the end of redirected input', async () => {
+    // aider has no custom detector: its version goes through the generic probe.
+    const command = writeTestNodeCommand(bin, 'aider', "process.stdin.on('end', () => console.log('aider 0.99.0')); process.stdin.resume()")
+    const service = new EnvironmentService({ pathEnv: bin, platform: process.platform, applicationDirs: [root], signedIn: {} })
+    const environment = await service.check()
+    expect(environment.detectedAgents?.find((agent) => agent.id === 'aider')).toMatchObject({
+      locations: [{ source: 'cli', path: command }],
+      cliCheck: { status: 'responded', version: '0.99.0', reason: null }
+    })
+  }, 15_000)
+
   it('uses the sign-in hook when a custom detector leaves authentication unknown', async () => {
     vi.spyOn(codebuddy, 'detect').mockResolvedValue({ status: 'ok', version: '2.185.0', path: '/codebuddy', signedIn: null })
     const signedIn = vi.fn(async () => true)
