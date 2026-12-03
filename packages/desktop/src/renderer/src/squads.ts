@@ -69,11 +69,11 @@ export function squadReadOnlyIssueText(issue: SquadReadOnlyIssue): string {
   })
 }
 
-export async function saveSquad(fields: SquadFields, id?: string): Promise<Squad | null> {
+export async function saveSquad(fields: SquadFields, id?: string, shouldOpen: () => boolean = () => true): Promise<Squad | null> {
   const squad = await perform((rpc) => id ? rpc.call('squads.update', { id, ...fields }) : rpc.call('squads.create', fields))
   if (squad) {
     useCore.setState((state) => ({ squads: { ...state.squads, [squad.id]: squad } }))
-    selectSquad(squad.id)
+    if (shouldOpen()) selectSquad(squad.id)
   }
   return squad
 }

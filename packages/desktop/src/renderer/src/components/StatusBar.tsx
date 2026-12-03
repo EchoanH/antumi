@@ -7,7 +7,8 @@ import { useWorktrees } from '../worktree-store'
 import { useShortcutLabel } from '../keyboard-shortcuts'
 import { usePanelShortcut } from '../panel-shortcuts'
 import { useCompactToolbar } from '../toolbar-layout'
-import { BoltIcon, BookIcon, BugIcon, WorktreeIcon, ChatIcon, CheckIcon, ClockIcon, CloseIcon, CoffeeIcon, FilesIcon, GearIcon, GitIcon, GlobeIcon, HelpIcon, MegaphoneIcon, PortsIcon, PulseIcon, TerminalIcon } from './icons'
+import { BoltIcon, BookIcon, BugIcon, WorktreeIcon, ChatIcon, CheckIcon, ClockIcon, CloseIcon, CoffeeIcon, DanmakuIcon, FilesIcon, GearIcon, GitIcon, GlobeIcon, HelpIcon, MegaphoneIcon, PortsIcon, PulseIcon, TerminalIcon } from './icons'
+import { setPreference, usePreferences } from '../preferences'
 import { usePorts } from '../port-state'
 import { UsageBar } from './UsageBar'
 import { useFolderChanges } from './ConversationInspector'
@@ -412,6 +413,72 @@ function ScheduleButton() {
   )
 }
 
+function DanmakuButton() {
+  const danmaku = usePreferences((s) => s.danmaku)
+  const [open, setOpen] = useState(false)
+  const patch = (next: Partial<typeof danmaku>) => setPreference('danmaku', { ...usePreferences.getState().danmaku, ...next })
+  const tooltip = danmaku.enabled
+    ? (danmaku.paused ? t('Danmaku.statusPaused') : `${t('Danmaku.title')} · ${danmaku.tone === 'roast' ? t('Danmaku.toneRoast') : danmaku.tone === 'encourage' ? t('Danmaku.toneEncourage') : t('Danmaku.toneCustom')}`)
+    : t('Danmaku.statusTooltip')
+  return (
+    <span className="menu-anchor statusbar-danmaku-anchor">
+      <button
+        type="button"
+        className="tool-button statusbar-awake"
+        aria-label={tooltip}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        data-active={danmaku.enabled && !danmaku.paused}
+        data-tooltip={tooltip}
+        data-tooltip-side="top-end"
+        onClick={() => setOpen((value) => !value)}
+      >
+        <DanmakuIcon />
+        {danmaku.enabled && !danmaku.paused && <span className="awake-dot" aria-hidden="true" />}
+      </button>
+      {open && (
+        <Popover label={t('Danmaku.title')} onClose={() => setOpen(false)}>
+          <div className="menu-label">{t('Danmaku.title')}</div>
+          <button type="button" className="menu-item" onClick={() => { patch({ enabled: !danmaku.enabled, paused: false }); setOpen(false) }}>
+            <span>{t('Danmaku.enable')}</span>
+            <span className="menu-check">{danmaku.enabled && <CheckIcon />}</span>
+          </button>
+          {danmaku.enabled && (
+            <button type="button" className="menu-item" onClick={() => { patch({ paused: !danmaku.paused }); setOpen(false) }}>
+              <span>{danmaku.paused ? t('Danmaku.resume') : t('Danmaku.pause')}</span>
+            </button>
+          )}
+          <div className="menu-separator" role="separator" />
+          {([
+            ['roast', t('Danmaku.toneRoast')],
+            ['encourage', t('Danmaku.toneEncourage')],
+            ['custom', t('Danmaku.toneCustom')]
+          ] as const).map(([tone, label]) => (
+            <button key={tone} type="button" className="menu-item" onClick={() => { patch({ tone, enabled: true, paused: false }); setOpen(false) }}>
+              <span>{label}</span>
+              <span className="menu-check">{danmaku.tone === tone && <CheckIcon />}</span>
+            </button>
+          ))}
+          <div className="menu-separator" role="separator" />
+          {([
+            ['current', t('Danmaku.scopeCurrent')],
+            ['global', t('Danmaku.scopeGlobal')]
+          ] as const).map(([scope, label]) => (
+            <button key={scope} type="button" className="menu-item" onClick={() => { patch({ scope }); setOpen(false) }}>
+              <span>{label}</span>
+              <span className="menu-check">{danmaku.scope === scope && <CheckIcon />}</span>
+            </button>
+          ))}
+          <div className="menu-separator" role="separator" />
+          <button type="button" className="menu-item" onClick={() => { setOpen(false); setSettingsOpen(true, 'danmaku') }}>
+            <span>{t('Danmaku.openSettings')}</span>
+          </button>
+        </Popover>
+      )}
+    </span>
+  )
+}
+
 export function StatusBar({ panelsInTitleBar }: { panelsInTitleBar: boolean }) {
   const bar = useCompactToolbar()
   return (
@@ -424,6 +491,7 @@ export function StatusBar({ panelsInTitleBar }: { panelsInTitleBar: boolean }) {
       <ScheduleButton />
       <WorktreeButton />
       {!panelsInTitleBar && <UtilityPanelButtons side="top-end" />}
+      <DanmakuButton />
       <AwakeButton />
       <FeedbackButton />
     </footer>

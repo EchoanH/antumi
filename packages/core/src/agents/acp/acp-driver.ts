@@ -404,6 +404,8 @@ export class AcpDriver implements ChatDriver {
   queuedToSend() { return this.ready() && !this.turn && !this.changing() ? this.execution ?? this.queue.next() : null }
   takeMessages(): StageMessage[] { const taken = this.messages; this.messages = []; return taken }
 
+  supportsImageInput(): boolean { return this.images }
+
   send(text: string, images: readonly ChatImageFile[] = [], references?: readonly ChatReference[], literalSlashPrompt?: boolean): ChatOutgoing {
     if (!this.ready()) throw new Rejection('chat-starting', `${this.name} 尚未就绪`)
     if (this.turn) throw new Rejection('chat-busy', `${this.name} 正在处理上一条消息`)

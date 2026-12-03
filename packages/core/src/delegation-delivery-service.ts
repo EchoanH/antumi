@@ -39,11 +39,14 @@ export class DelegationDeliveryService {
   private scheduled = false
   private closed = false
   private wake: { at: number; timer: ReturnType<typeof setTimeout> } | null = null
+  private held: (parentId: string) => boolean = () => false
   constructor(file: string, private readonly chats: Chats, private readonly changed: (id: string) => void = () => {}, private readonly now = Date.now) {
     this.db = new DatabaseSync(file)
     this.db.exec('PRAGMA journal_mode = WAL')
   }
   register(source: DelegationResultSource): void { this.sources.set(source.name, source) }
+  // Callers something else has stopped (a source run core stopped): their results wait, and go once it is lifted and ticked.
+  hold(held: (parentId: string) => boolean): void { this.held = held }
   tick(): void {
     if (this.closed || this.scheduled) return
     this.scheduled = true
@@ -122,6 +125,7 @@ export class DelegationDeliveryService {
       this.db.prepare('DELETE FROM delegation_deliveries WHERE parent_id = ?').run(parentId)
       return
     }
+    if (this.held(parentId)) return
     const saved = this.firstBatch(parentId)
     if (saved?.retryAt != null && saved.retryAt > this.now()) {
       this.wakeAt(saved.retryAt)

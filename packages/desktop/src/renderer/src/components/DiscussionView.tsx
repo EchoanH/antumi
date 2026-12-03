@@ -20,6 +20,7 @@ import { AddMemberButton } from './DiscussionMemberForm'
 import { ArchivedBar } from './ArchivedBar'
 import { CopyButton } from './CopyButton'
 import { ChatFind, useChatFindState } from './ChatFind'
+import { DiscussionAttachments, useDiscussionAttachments } from './DiscussionAttachments'
 import { askConfirm } from '../confirm-dialog'
 
 const ACTIONS: Array<{ action: DiscussionAction; label: string; hint: string }> = localized(() => ([
@@ -175,12 +176,17 @@ function MentionedText({ text, names }: { text: string; names: readonly string[]
   return <>{text.split(pattern).map((part, index) => (tags.includes(part) ? <span key={index} className="discussion-at">{part}</span> : part))}</>
 }
 
-function UserPost({ text, names = [], markdown = false }: { text: string; names?: readonly string[]; markdown?: boolean }) {
+function UserPost({ text, names = [], markdown = false, attachments }: {
+  text: string; names?: readonly string[]; markdown?: boolean; attachments?: React.ComponentProps<typeof DiscussionAttachments>
+}) {
   return (
     <div className="discussion-msg" data-mine="">
       <span className="discussion-face discussion-face-me" aria-hidden="true">{t('DiscussionView.me')}</span>
       <div className="discussion-msg-body">
-        <div className="discussion-bubble">{markdown ? <ChatMarkdown text={text} /> : <MentionedText text={text} names={names} />}</div>
+        <div className="discussion-bubble">
+          {text && (markdown ? <ChatMarkdown text={text} /> : <MentionedText text={text} names={names} />)}
+          {attachments && <DiscussionAttachments {...attachments} />}
+        </div>
         <PostActions text={text} />
       </div>
     </div>
@@ -211,7 +217,7 @@ function PendingPost({ member }: { member: DiscussionMember | undefined }) {
 function Post({ post, discussion, topic, question }: { post: DiscussionPost; discussion: Discussion; topic: Topic; question?: DiscussionPost }) {
   if (post.kind === 'notice') return <p className="discussion-system">{post.text}</p>
   if (post.kind === 'user') {
-    return <UserPost text={post.text} names={discussion.members.map((member) => member.name)} />
+    return <UserPost text={post.text} attachments={{ ...post, id: discussion.id, postId: post.id }} names={discussion.members.map((member) => member.name)} />
   }
   // A member that has left still answers for what it said, under its name and letter.
   const current = discussion.members.find((each) => each.id === post.memberId)
@@ -437,7 +443,7 @@ function Rounds({ discussion, posts }: { discussion: Discussion; posts: readonly
           <section key={round} className="discussion-round" aria-label={round === 0 ? t('DiscussionView.opening') : t('DiscussionView.round', { shown: shown })}>
             {moved && <>
               <p className="discussion-system">{t('DiscussionView.newTopic')}</p>
-              <UserPost text={moved.text} markdown />
+              <UserPost text={moved.text} markdown attachments={{ ...moved, id: discussion.id, postId: moved.id }} />
             </>}
             {round > 0 && (
               <div className="discussion-system">{tr('DiscussionView.round_897', { shown: shown, value2: what && ` · ${what}`, value3: openings.length > 1 && (
@@ -480,6 +486,7 @@ export function DiscussionView({ id }: { id: string }) {
   const topicsSupported = useDiscussionTopicsSupported()
   // An archived group is read-only until it is taken out again.
   const archived = (discussion?.archivedAt ?? null) !== null
+  const attachments = useDiscussionAttachments(busy || archived)
   // Archived before it loaded is not archived just now.
   const membersEditable = useDiscussionMembersSupported() && !archived && !stepwise(discussion?.format)
   // A group begun without projects has none to change.
@@ -507,7 +514,8 @@ export function DiscussionView({ id }: { id: string }) {
   const steps = stepwise(discussion.format)
   // In a review names wait until nothing is out, so no reviewer sees another's review.
   const mentionBlocked = mentions.length > 0 && checkDiscussionMention(discussion) !== null
-  const canSend = !busy && text.trim() !== '' && busyNamed.length === 0 && !mentionBlocked && !(asTopic && topicBlocked)
+  const canSend = !archived && !busy && !attachments.waiting && (!attachments.hasAttachments || attachments.enabled)
+    && (text.trim() !== '' || attachments.hasAttachments) && busyNamed.length === 0 && !mentionBlocked && !(asTopic && topicBlocked)
   const chairId = discussion.chairId
 
   const act = async (action: DiscussionAction) => {
@@ -523,10 +531,12 @@ export function DiscussionView({ id }: { id: string }) {
     setBusy(true)
     setText('')
     pinned.current = true
-    const sent = asTopic ? await newDiscussionTopic(id, said) : await postToDiscussion(id, said, mentions)
+    const sent = asTopic ? await newDiscussionTopic(id, said, attachments.value) : await postToDiscussion(id, said, mentions, attachments.value)
     setBusy(false)
-    if (sent) setAsTopic(false)
-    else setText((current) => current || said)
+    if (sent) {
+      setAsTopic(false)
+      attachments.clear()
+    } else setText((current) => current || said)
   }
   const mention = (member: DiscussionMember) => {
     const tag = `@${member.name} `
@@ -602,14 +612,15 @@ export function DiscussionView({ id }: { id: string }) {
               pinned.current = !find.open && element.scrollHeight - element.scrollTop - element.clientHeight < 48
             }}
           >
-            <UserPost text={discussion.topic} markdown />
+            <UserPost text={discussion.topic} markdown attachments={discussion.openingAttachments && { id, ...discussion.openingAttachments }} />
             {posts ? review ? <ReviewRounds discussion={discussion} posts={posts} /> : research ? <ResearchRounds discussion={discussion} posts={posts} /> : <Rounds discussion={discussion} posts={posts} /> : <p className="muted">{tr('DiscussionView.loadingPosts', { value1: <Spinner /> })}</p>}
           </div>
           <div className="chat-dock">
             {!archived && <DiscussionRequests discussion={discussion} />}
             {archived && <ArchivedBar what={t('DiscussionView.groupChat_910')} onRestore={() => archiveDiscussion(id, false)} />}
-            <div className="chat-input-card" data-working={busy || undefined} hidden={archived}>
+            <div className="chat-input-card" data-working={busy || undefined} hidden={archived} {...attachments.handlers}>
               {mentionMenu.menu}
+              {attachments.preview}
               <textarea
                 ref={input}
                 className="chat-input"
@@ -638,6 +649,7 @@ export function DiscussionView({ id }: { id: string }) {
                 }}
               />
               <div className="chat-options">
+                {attachments.picker}
                 {topicsSupported && !steps && (
                   <div className="segmented discussion-send-mode" role="radiogroup" aria-label={t('DiscussionView.sentMessages')}>
                     {SEND_MODES.map(({ topic, label, hint }) => {

@@ -302,6 +302,10 @@ export class ChatHost {
     return this.liveOf(conversationId)?.driver.activity() ?? null
   }
 
+  supportsImageInput(conversationId: string): boolean {
+    return this.liveOf(conversationId)?.driver.supportsImageInput?.() ?? true
+  }
+
   lastTurn(conversationId: string): Conversation['lastTurn'] {
     return this.liveOf(conversationId)?.lastTurn ?? null
   }

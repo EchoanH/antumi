@@ -558,7 +558,6 @@ async function connected(link: MobileConnection, computer: Computer): Promise<vo
   void updateComputers((computers) => computers.map((each) => each.key === computer.key
     ? { ...each, name: welcome.computer, deviceId: welcome.deviceId, access: welcome.access, hosts, bridges, lastOnlineAt: Date.now() }
     : each)).catch(() => {})
-  useSession.setState({ status: 'online', welcome })
   link.on('conversations.workFailed', (notice) => {
     const target = { computer: computer.key, pairedAt: computer.pairedAt, conversation: notice.conversationId }
     if (connection !== link || !mayShowNotice(target.conversation) || !samePairing(target, computerOf() ?? undefined)) return
@@ -644,6 +643,8 @@ async function connected(link: MobileConnection, computer: Computer): Promise<vo
     void updateComputers((computers) => computers.map((each) => each.key === computer.key ? { ...each, lastOnlineAt: Date.now() } : each)).catch(() => {})
     retryLater(computer.key)
   })
+  useSession.setState({ status: 'online', welcome })
+  link.startReceiving()
   scheduleProbe(link)
   void syncPush(link, computer, true, () => connection === link).catch(() => {})
   await refresh()

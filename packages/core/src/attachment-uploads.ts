@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { ATTACHMENT_CHUNK_BYTES, type AttachmentInfo } from '@antumi/protocol'
+import { ATTACHMENT_CHUNK_BYTES, type AttachmentInfo, type DiscussionTextFile } from '@antumi/protocol'
 import type { AttachmentStore } from './attachment-store'
 import { Rejection } from './rejection'
 import type { Connection } from './rpc-server'
@@ -58,6 +58,10 @@ export class AttachmentUploads {
   // The upload as a long paste for the conversation's agent: the path it reads it at.
   async commitText(owner: UploadOwner, uploadId: string, conversationId: string): Promise<string> {
     return this.store.putText(conversationId, this.take(owner, uploadId))
+  }
+
+  async commitDiscussionText(owner: UploadOwner, uploadId: string, name: string): Promise<DiscussionTextFile> {
+    return { id: await this.store.putDiscussionText(this.take(owner, uploadId)), name }
   }
 
   private take(owner: UploadOwner, uploadId: string): Buffer {

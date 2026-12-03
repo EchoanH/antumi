@@ -42,6 +42,24 @@ describe('AttachmentUploads', () => {
     await expect(uploads.commitText(owner, id, '0b5c3a1e-7f2d-4c8e-9a61-2d4f8e7c1b30')).rejects.toMatchObject({ reason: 'attachment-upload-not-found' })
   })
 
+  it('commits group text uploads with the original name, including empty text', async () => {
+    const owner = fakeConnection()
+    const text = Buffer.from('# 你好\r\n')
+    const id = uploads.begin(owner, text.length)
+    uploads.append(owner, id, 0, b64(text))
+    await expect(uploads.commitDiscussionText(owner, id, '原稿.MD')).resolves.toEqual({
+      id: expect.stringMatching(/\.discussion-text$/), name: '原稿.MD'
+    })
+    await expect(uploads.commitDiscussionText(owner, uploads.begin(owner, 0), 'empty.txt')).resolves.toMatchObject({ name: 'empty.txt' })
+  })
+
+  it.each([Buffer.from([0xff, 0xfe]), Buffer.from('plain\0binary'), Buffer.from('%PDF-1.7\n')])('rejects a binary payload in a group text upload', async (bytes) => {
+    const owner = fakeConnection()
+    const id = uploads.begin(owner, bytes.length)
+    uploads.append(owner, id, 0, b64(bytes))
+    await expect(uploads.commitDiscussionText(owner, id, 'fake.txt')).rejects.toMatchObject({ reason: 'attachment-not-text' })
+  })
+
   it('keeps an upload to its own connection, and to what it declared', async () => {
     const owner = fakeConnection()
     const id = uploads.begin(owner, 10)

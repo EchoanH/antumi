@@ -68,7 +68,7 @@ function link() {
   const ended = deferred<string>()
   const connection: MobileConnection = {
     welcome: { type: 'welcome', computer: computer.name, deviceId: 'phone', access: 'view', serverVersion: '0.1', features: [] },
-    url: 'ws://localhost:8000/', close, closed: ended.promise, on: () => () => {}, call: call as MobileConnection['call'], receive: vi.fn(), failAll: vi.fn()
+    url: 'ws://localhost:8000/', close, startReceiving: vi.fn(), closed: ended.promise, on: () => () => {}, call: call as MobileConnection['call'], receive: vi.fn(), failAll: vi.fn()
   }
   return { connection, call, close, ended }
 }

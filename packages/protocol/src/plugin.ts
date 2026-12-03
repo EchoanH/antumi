@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { SourceCommentOptions, SourceCommentPage, SourceCommentState } from './source-comments'
-import { MAX_WRITEBACK_COMMENT, SourceCommentResult, SourceStatusResult, SourceTransitions } from './source-writeback'
+import { MAX_WRITEBACK_COMMENT, SourceCommentResult, SourceStatusResult, SourceTransitions, SourceUser } from './source-writeback'
 import { MAX_ATTACHMENT_BYTES, MAX_TASK_IMAGES } from './attachments'
 import { LoginNotice, LoginPrompt, SettingField, SourceId, SourceIssue, SourceProblem } from './source'
 import { TextTranslations } from './localization'
@@ -13,6 +13,9 @@ export const PluginVersion = z.string().max(80).regex(/^(0|[1-9]\d*)\.(0|[1-9]\d
 export const PluginSource = z.object({ id: SourceId, name: z.string().min(1).max(64), settings: z.array(SettingField).max(32), commentSync: z.literal(1).optional(), writeback: z.literal(1).optional(),
   // With writeback: the tracker takes no comments through its API, only status moves.
   writebackComment: z.literal(false).optional(),
+  // With writeback: comment takes mentions and writes them as the tracker's own (SDK 0.8.0); without
+  // it, core puts the names before the text as plain @name.
+  commentMentions: z.literal(1).optional(),
   // With writeback: how settings offer each stage's status (docs/SOURCE-WRITEBACK.md).
   writebackRules: WritebackRuleHints.optional(),
   // With writeback: the issue types the tracker has, where they are fixed, each with its own stages.
@@ -124,7 +127,8 @@ export const pluginMethods = {
   // its id, and a comment. writeId is unique per write, for a tracker that can dedupe by it.
   transitions: { params: z.object({ source: SourceId, settings: Settings, credential: PluginCredential, key: z.string() }), result: SourceTransitions },
   transition: { params: z.object({ source: SourceId, settings: Settings, credential: PluginCredential, key: z.string(), id: z.string().min(1).max(500) }), result: SourceStatusResult },
-  comment: { params: z.object({ source: SourceId, settings: Settings, credential: PluginCredential, key: z.string(), markdown: z.string().min(1).max(MAX_WRITEBACK_COMMENT), writeId: z.string().uuid() }), result: SourceCommentResult },
+  // mentions: whom to notify, sent only to a source declaring commentMentions.
+  comment: { params: z.object({ source: SourceId, settings: Settings, credential: PluginCredential, key: z.string(), markdown: z.string().min(1).max(MAX_WRITEBACK_COMMENT), writeId: z.string().uuid(), mentions: z.array(SourceUser).max(20).optional() }), result: SourceCommentResult },
   page: { params: z.object({ page: PluginPageId, method: PluginPageMethod, params: z.unknown() }), result: z.object({ result: z.unknown() }) },
   fetch: {
     params: z.object({ source: SourceId, settings: Settings, credential: PluginCredential, key: z.string(), images: z.boolean().optional() }),

@@ -109,8 +109,14 @@ export const SourceWrite = z.object({
   // How many times a status move was tried before this record of it.
   attempts: z.number().int().nonnegative().optional(),
   // An undelivered rule to resume when the user retries after a source outage.
-  intentId: z.number().int().positive().optional()
+  intentId: z.number().int().positive().optional(),
+  // What core wrote it for besides a rule or the user: 'question', an automatic run asking on the
+  // issue (trigger manual, origin report). A plain string, so one a later core adds still parses.
+  purpose: z.string().max(64).optional(),
+  // Whom a question mentions, for a plugin that writes mentions itself; kept so a retry does too.
+  mentions: z.array(SourceUser).max(20).optional()
 })
+export const SOURCE_WRITE_QUESTION = 'question'
 export type SourceWrite = z.infer<typeof SourceWrite>
 
 // How the agent's work on the issue ended: handed over, a question answered, waiting on an answer

@@ -7,10 +7,10 @@
 ## 用户看到的
 
 - **任务详情的「回写到 X」区块**（在来源原文下面）：「改状态」现取一次事项的当前状态和此刻能流转到的状态，选一个后点「写入」；「写评论」打开编辑框，默认填 Agent 写好的总结草稿，看过、改过再发。下面是回写记录：每一次写了什么、谁触发的（手动或哪条规则）、成功、失败还是跳过及原因。
-- **排查会话**的检查器「来源」页同样可以手动改状态、写评论；它没有任务状态，不走自动规则。
+- **分析会话**的检查器「来源」页同样可以手动改状态、写评论；它没有任务状态，不走自动规则。
 - **设置 → 集成 → 某个来源 → 回写**：按类型列出规则摘要，默认折叠。展开某类事项后，可选「未配置」「按下面的规则」「不回写」。未配置、未知类型的事项都不自动写入；没有通用规则或隐式继承。
   - 开始执行时，状态改为 ___
-  - 提交验收时，状态改为 ___，同时发总结评论
+  - 提交验收时，先发总结评论，再把状态改为 ___
   - 「验收通过后的操作」里可配置由我关闭和发送总结，默认折叠
   - 可以复制另一类型的规则；复制后各自独立，后续修改不联动
   - 「高级选项」集中放演练模式、多人归属选项和总结要求
@@ -53,7 +53,9 @@ Agent 写，Antumi 发。参考 orca 和 multica，但 Agent 只写草稿，不�
 
 ## 自己发的评论
 
-插件发评论后返回平台上的评论 ID。core 记下它，评论同步拉回这条时直接当作已读、已送达，不算「新评论」，也不会被「带新评论继续排查」发给 Agent。
+事项自动化在事项上提问（[SOURCE-AUTO-INVESTIGATION.md](SOURCE-AUTO-INVESTIGATION.md) 的「在事项上提问」）也走这里：`SourceWriteback.ask` 排进同一个队列，现取事实、过归属守卫、打码后发评论，记录是 `trigger: 'manual'`、`origin: 'report'` 加 `purpose: 'question'`，界面上显示为「提问」；演练模式只记本来会问什么。
+
+插件发评论后返回平台上的评论 ID。core 记下它，评论同步拉回这条时直接当作已读、已送达，不算「新评论」，也不会被「带新评论继续分析」发给 Agent。
 
 ## 只写归我的事项，按类型定规则
 
@@ -67,10 +69,10 @@ Agent 写，Antumi 发。参考 orca 和 multica，但 Agent 只写草稿，不�
 
 - 任务状态变化时，「这一步要回写」的意图和状态变化在同一事务里存库（`source_intents`），写入完成才删。core 在两者之间退出，重启后补上，不会丢，也不会给历史任务补发。
 - 规则的状态写入失败会自动重试（1、5、15 分钟后各一次），每次先读当前状态；任务已离开原阶段时不再补改旧状态。来源暂时没连接也按同样的节奏等，耗尽后保留意图，恢复连接后可从失败记录手动重试。
-- 状态流转可能自动改派事项，所以总结评论在发送前再取一次归属；压缩最后一条回复时，也在压缩完成后检查。
+- 同一次投递里先发总结评论、再改状态：状态流转（如「已解决」）常会让平台自动把事项改派给报告人，先改状态的话，后面的归属守卫会因为事项不再归我而跳过评论。评论发出前现取一次归属，压缩最后一条回复时也在压缩完成后取；评论发出、被跳过或记为结果待确认之后才改状态，状态失败照常重试，重试不再发评论。投递前事项就不归我时两样都不写；core 在两步之间退出，重启后不会发第二条评论，状态照常补改。
 
 - 每次写入有一个 `writeId`（UUID），记录先落库再调用插件。Linear 用它做评论的 ID，重试时平台会认出重复；其他平台没有这种机制。
-- 结果不明（超时、连接中断）记为「结果待确认」，不自动重发评论：重复的评论比漏掉一条更糟。状态写入可以安全地重试，因为下一次会先读当前状态。
+- 结果不明（超时、连接中断）记为「结果待确认」，不自动重发评论：重复的评论比漏掉一条更糟。例外是事项自动化在事项上的提问：下一次评论同步完成后在评论里找它（作者是当前账号、正文一致、时间在发送之后），找到补记评论 ID，确定没有才用同一个 `writeId` 补发一次。状态写入可以安全地重试，因为下一次会先读当前状态。
 - 认证失败、没有权限、事项不存在：记失败和原因，不重试。评论的其他失败只记录，用户可在记录上点「重试」。
 - 同一个事项的写入串行执行，规则和手动操作排同一个队。
 
@@ -86,6 +88,8 @@ Agent 写，Antumi 发。参考 orca 和 multica，但 Agent 只写草稿，不�
 
 `id` 由插件自定，core 不解析，只原样传回。
 
+SDK 0.8.0 起，来源可以声明 `commentMentions: 1`：`comment` 的参数多一个可选的 `mentions: [{ id, name }]`（平台用户 ID，和 `viewer`、`assignees` 同一种），插件把这些人写成平台自己的提及。没声明的插件收不到它，core 把「@名字」写在正文前面。
+
 SDK 0.6.0 起，来源还可以声明 `writebackRules`，告诉设置页每个阶段（`start`、`review`、`done`）怎么填状态：
 
 ```json
@@ -100,9 +104,9 @@ SDK 0.6.0 起，来源还可以声明 `writebackRules`，告诉设置页每个�
 ## 实现
 
 - `core/src/source-writeback.ts`：`SourceWriteback` 负责手动写入、意图的投递（归属守卫、泳道、状态匹配、重试）、串行队列和记录；`source-writeback-store.ts` 在任务数据库里存回写记录（`source_writes`）、总结草稿（`source_reports`）和待投递的意图（`source_intents`）。
-- 规则存在来源实例的配置里（`sources.json` 的 `writeback`，以及可选的 `writebackLanes`、`writebackOptions`），和设置一起保存。
+- 规则存在来源实例的配置里（`sources.json` 的 `writeback`，以及可选的 `writebackLanes`、`writebackOptions`），和设置一起保存。`writebackOptions` 另有可选的 `askOnIssue`（缺信息时在事项上提问）和 `responders`（回复也能唤醒 Agent 的人），保存时不带就保留原值。
 - `TaskService.save` 是任务状态变化的唯一入口：`pending → running`、`running → review`、`→ done` 时，`SourceWriteback.journal` 给出的意图随状态变化一起写入，随后 `drain()` 在后台投递；启动时也 drain 一次。失败不影响任务本身的状态变化。
 - 由规则发出、内容来自 Agent 的评论，发出前过 `channel-output.ts` 的 `redact` 和 `withoutMachinePaths`。总结带 `verification` 时作为单独一段附在后面。
-- RPC：`sources.writeback`（记录和草稿）、`sources.writebackTransitions`、`sources.writebackTransition`、`sources.writebackComment`、`sources.writebackRetry`、`sources.saveWriteback`（可带 `lanes`、`options`，不带表示不变）、`sources.writebackPlan`（预览一步）、`sources.saveReport`（MCP 工具用）；通知 `sources.writebackChanged`。功能标记 `source-writeback`，泳道、演练和预览另有 `source-writeback-lanes`，独立类型规则另有 `source-writeback-per-type`；这些方法都不开放给手机。
-- MCP 工具 `source_report` 只在会话属于带回写来源的任务或排查会话时出现，不需要用户批准（它只写 Antumi 自己的草稿）。
+- RPC：`sources.writeback`（记录和草稿）、`sources.writebackTransitions`、`sources.writebackTransition`、`sources.writebackComment`、`sources.writebackRetry`、`sources.saveWriteback`（可带 `lanes`、`options`，不带表示不变）、`sources.writebackPlan`（预览一步）、`sources.saveReport`（MCP 工具用）、`sources.allowReplies`（把一个人加进 `responders`，能力标记 `source-tracker-questions`）；通知 `sources.writebackChanged`。功能标记 `source-writeback`，泳道、演练和预览另有 `source-writeback-lanes`，独立类型规则另有 `source-writeback-per-type`；这些方法都不开放给手机。
+- MCP 工具 `source_report` 只在会话属于带回写来源的任务或分析会话时出现，不需要用户批准（它只写 Antumi 自己的草稿）。
 - 各插件的写法（用到的接口、状态怎么列、需要的 Token 权限、还没用真实账号确认的地方）写在 antumi-plugins 各插件的 README 和 DESIGN。

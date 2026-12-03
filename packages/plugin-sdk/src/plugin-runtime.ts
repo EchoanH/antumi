@@ -31,6 +31,7 @@ export function runPlugin(options: Omit<SourceOptions, 'sources'> & { sources?: 
   }
   if (manifest.contributes.sources.some((entry) => entry.commentSync === 1 && !sources.get(entry.id)?.comments)) throw new Error('Comment sync capability requires a comments implementation')
   if (manifest.contributes.sources.some((entry) => { const source = sources.get(entry.id); return entry.writeback === 1 && !(source?.transitions && source.transition && (source.comment || entry.writebackComment === false)) })) throw new Error('Writeback capability requires transitions, transition and comment implementations')
+  if (manifest.contributes.sources.some((entry) => entry.commentMentions === 1 && (entry.writeback !== 1 || !sources.get(entry.id)?.comment))) throw new Error('Comment mentions capability requires writeback and a comment implementation')
   const input = options.input ?? process.stdin
   const output = options.output ?? process.stdout
   const env = options.env ?? process.env
@@ -175,9 +176,9 @@ export function runPlugin(options: Omit<SourceOptions, 'sources'> & { sources?: 
         return source.transition(settings, credential, key, id, signal)
       }
       case 'comment': {
-        const { settings, credential, key, markdown, writeId } = pluginSchemas.comment.params.parse(params)
+        const { settings, credential, key, markdown, writeId, mentions } = pluginSchemas.comment.params.parse(params)
         if (!source.comment) throw new SourceError('request-failed', '来源不支持回写')
-        return source.comment(settings, credential, key, { markdown, writeId }, signal)
+        return source.comment(settings, credential, key, { markdown, writeId, ...(mentions?.length ? { mentions } : {}) }, signal)
       }
       case 'fetch': {
         const { settings, credential, key, images } = pluginSchemas.fetch.params.parse(params)

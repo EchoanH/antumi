@@ -77,6 +77,8 @@ export const DashboardParams = z.object({
   includeTitleCosts: z.boolean().optional(),
   // The same for the memory review's category (feature agent-memory-review).
   includeMemoryCosts: z.boolean().optional(),
+  // The same for the desktop danmaku commentary category (feature danmaku).
+  includeDanmakuCosts: z.boolean().optional(),
   timeZone: z.string().refine(isTimeZone, 'unknown time zone')
 })
 

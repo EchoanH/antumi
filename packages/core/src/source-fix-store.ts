@@ -2,10 +2,32 @@ import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { Rejection } from './rejection'
-import { SourceFixInfo, SourceTaskProposal, type TaskSource } from '@antumi/protocol'
+import { SourceFixInfo, SourceFixNotice, SourceFixReturn, SourceFixSettled, SourceTaskProposal, type TaskSource } from '@antumi/protocol'
 import type { TaskCreationLink } from './task-store'
+import { SourceRunFacts } from './source-run-reconcile'
+import { HandoffFacts } from './source-rework'
 
-const Record = SourceFixInfo.extend({ id: z.string().uuid(), attempts: z.number().int().nonnegative(), revision: z.string().nullable(), transferred: z.boolean().optional(), reportAt: z.number().optional(), awaitsAnswer: z.boolean().optional(), proposal: SourceTaskProposal.optional() })
+// A step core owes the task's agent after the handover, made durable before it is tried, so a
+// restart neither loses nor repeats it: the rework's go-ahead, or a pull request's feedback.
+// tries: failed tries so far; retryAt: when the next is due after one failed.
+const Reopen = z.discriminatedUnion('kind', [
+  // at: when the issue was seen sent back; the comments are synced past it before the go-ahead goes.
+  z.object({ kind: z.literal('rework'), ref: z.string(), requestId: z.string().uuid(), from: z.string(), to: z.string(), at: z.number().optional(), tries: z.number().int().nonnegative(), retryAt: z.number().optional() }),
+  // more: how many failed checks or reviews there were past the ids named.
+  z.object({ kind: z.literal('pull'), ref: z.string(), repoPath: z.string(), number: z.number().int().positive(), handoff: z.enum(['checks', 'reviews']), ids: z.array(z.string()).max(100), more: z.number().int().nonnegative().optional(), tries: z.number().int().nonnegative(), retryAt: z.number().optional() })
+])
+export type Reopen = z.infer<typeof Reopen>
+// What of pull requests went back to the agent (PullHandbacks), kept so the same failure goes once.
+const Handbacks = z.object({ counts: z.record(z.string(), z.number().int().nonnegative()), checks: z.array(z.string()).max(500), reviews: z.array(z.string()).max(500),
+  merged: z.array(z.string()).max(100).optional().catch(undefined), noted: z.array(z.string()).max(500).optional().catch(undefined) })
+
+const Record = SourceFixInfo.extend({ id: z.string().uuid(), attempts: z.number().int().nonnegative(), revision: z.string().nullable(), transferred: z.boolean().optional(), reportAt: z.number().optional(), awaitsAnswer: z.boolean().optional(), awaitsReply: z.boolean().optional(), proposal: SourceTaskProposal.optional(), startFacts: SourceRunFacts.optional().catch(undefined), startPending: z.boolean().optional(), interrupted: z.boolean().optional(), continueRef: z.string().optional(),
+  // After the handover (docs/SOURCE-AUTO-INVESTIGATION.md, 交接之后): the round the task is in (1 when
+  // absent), the issue as it was handed over, and as last seen. Unreadable, they read as not there.
+  cycle: z.number().int().positive().optional().catch(undefined), handoff: HandoffFacts.optional().catch(undefined), observed: HandoffFacts.optional().catch(undefined),
+  reopen: Reopen.optional().catch(undefined), handbacks: Handbacks.optional().catch(undefined), returned: SourceFixReturn.optional().catch(undefined), settled: SourceFixSettled.optional().catch(undefined), notice: SourceFixNotice.optional().catch(undefined),
+  // When it was last handed over, and an acceptance begun but not yet recorded as done.
+  readyAt: z.number().optional().catch(undefined), accepting: z.object({ settled: SourceFixSettled, message: z.string().max(2000) }).optional().catch(undefined) })
 export type FixRecord = z.infer<typeof Record>
 const Row = z.object({ data: z.string() })
 

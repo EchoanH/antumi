@@ -27,7 +27,7 @@ import type { AgentAdapter, AgentLaunch, AgentStage, CancelGrace } from './agent
 import type { AgentMcpServer, McpServer } from './agent-command'
 import { chatCommand } from './conversation-command'
 import { foldersInUse, launchDir, launchLeftovers, launchRoot, removeLaunch, type StageRef } from './stage-launch'
-import { searchSnippet } from './conversation-search'
+import { searchMessage, searchSnippet } from './conversation-search'
 import { buildHandoff } from './conversation-handoff'
 import { SCHEDULED_GO_TEXT, UNATTENDED_NOTE } from './agent-prompt'
 import { UNATTENDED_QUESTION_WAIT_MS, channelAnswer, unattendedAnswer } from './unattended-answer'
@@ -693,7 +693,10 @@ export class ConversationService {
   }
   // Tasks' chats are opt-in, as in list(): older clients have no row to show a hit on.
   search(query: string, includeTasks = false): ConversationSearchHit[] {
-    return this.store.searchMessages(query, includeTasks).map(({ conversationId, text }) => ({ conversationId, snippet: searchSnippet(text, query) }))
+    return this.store.searchMessages(query, includeTasks).map(({ conversationId, text, stageId, eventKey }) => {
+      const message = searchMessage(stageId, eventKey)
+      return { conversationId, snippet: searchSnippet(text, query), ...(message ? { message } : {}) }
+    })
   }
 
   private reusableProfile(conversation: Conversation): AgentProfile | null {
@@ -917,7 +920,7 @@ export class ConversationService {
     return this.store.chatOptions(id).allowBypass ?? false
   }
 
-  async validateStartOptions(agent: AgentKind, options: { permissionMode?: string; model?: string | null; effort?: string | null }, providerId?: string): Promise<void> {
+  async validateStartOptions(agent: AgentKind, options: { permissionMode?: string; model?: string | null; effort?: string | null; requirePermissionMode?: boolean }, providerId?: string): Promise<void> {
     const { permissionMode, model, effort } = options
     const adapter = adapterOf(agent)
     const backend = adapter.resolveBackend ? await adapter.resolveBackend() : undefined
@@ -925,7 +928,8 @@ export class ConversationService {
     if (permissionMode && !allowedModes.includes(permissionMode)) {
       throw new Rejection('chat-option-invalid', `${agent} has no permission mode ${permissionMode}`)
     }
-    if (model || effort) {
+    const checkAuto = options.requirePermissionMode && permissionMode === 'auto'
+    if (model || effort || checkAuto) {
       // An agent the provider does not serve runs on its own account (decideRoute).
       const provider = providerId === undefined ? null : this.providers?.get(providerId)
       const onProvider = Boolean(provider && providerEndpoint(provider, agent))
@@ -935,6 +939,9 @@ export class ConversationService {
         : models.find((each) => each.id === model) ?? (onProvider ? adapter.matchProviderModel?.(model, models) : undefined)
       if (model && !picked) throw new Rejection('chat-option-invalid', `${agent} lists no model ${model}`)
       if (effort && !picked?.efforts.includes(effort)) throw new Rejection('chat-option-invalid', `the model takes no effort ${effort}`)
+      if (checkAuto && !startModes(agent, picked, backend).includes('auto')) {
+        throw new Rejection('chat-option-invalid', '当前模型不支持自动判断，请选择其他权限模式')
+      }
     }
   }
 
@@ -1035,13 +1042,13 @@ export class ConversationService {
     const current = this.writable(id)
     if (this.configurationChanges.has(id) || this.launching.has(id) || this.gitSending.has(id) || this.serialActions.has(id)
       || this.preparingOf(current) || (current.sessionId && (!this.agentIdle(id) || this.awaitingMessage(id) || !this.turnSettled(id)))) {
-      throw new Rejection('source-investigation-busy', '请等待排查会话完成当前工作')
+      throw new Rejection('source-investigation-busy', '请等待分析会话完成当前工作')
     }
     if (!current.sessionId && !current.taskId) {
       const stage = this.store.stages(id).at(-1)
       const state = stage && this.stageChatItems(id, stage.id).findLast((item) => item.kind === 'state')
       if (state?.kind === 'state' && state.queue.length) {
-        throw new Rejection('source-investigation-busy', '请先处理原排查会话中未发送的消息')
+        throw new Rejection('source-investigation-busy', '请先处理原分析会话中未发送的消息')
       }
     }
     this.configurationChanges.add(id)
@@ -1875,6 +1882,8 @@ export class ConversationService {
     // Running as an agent (a profile's, a squad's member or its leader, a chat platform's asker),
     // it starts without its CLI's own memory, which is the user's; a conversation of the user's own
     // keeps it.
+    const pastedText = this.attachments.pastedTextDir(id)
+    const referencePaths = [...current.referencePaths ?? [], ...(current.discussionId ? [pastedText] : [])]
     const nativeMemory = locked || current.profile || current.squadRunId || this.squadLeader?.(current) ? { nativeMemory: 'off' as const } : {}
     const agentLaunch: AgentLaunch = locked ? {
       ...(stage.backend ? { backend: stage.backend } : {}),
@@ -1904,8 +1913,8 @@ export class ConversationService {
       planOnly: options.planOnly ? { dirs: [options.cwd, ...options.extraDirs] } : undefined,
       readOnly: options.readOnly ? { dirs: [options.cwd, ...options.extraDirs] } : undefined,
       // What the user pasted as files into this conversation, which the agent reads without asking.
-      readable: [...readable, `${this.attachments.pastedTextDir(id)}/**`],
-      ...(current.referencePaths?.length ? { references: current.referencePaths } : {}),
+      readable: [...readable, `${pastedText}/**`],
+      ...(referencePaths.length ? { references: referencePaths } : {}),
       forkAt,
       // As its adapter starts it, for an agent that takes it on its command (OpenCode's config).
       ...(this.mcp ? { mcp: launch ? launch.mcp(this.mcp(id), agentStage) : this.mcp(id) } : {}),
@@ -2790,6 +2799,13 @@ export class ConversationService {
       .map((stage) => ({ conversationId: conversation.id, taskId: conversation.taskId ?? null, stageId: stage.id, agent: stage.agent, ended: stage.endedAt !== null })))
   }
 
+  supportsImageInput(id: string): boolean {
+    const conversation = this.get(id)
+    const route = this.store.activeStage(id)?.route
+    const model = route?.models.find((model) => model.id === (conversation.chatOptions?.model ?? route.defaultModel))
+    return model?.images !== false && this.chats.supportsImageInput(id)
+  }
+
   // Each image once, checked to be in the store before the agent is asked to look at it.
   private async chatImages(ids: readonly string[]): Promise<ChatImage[]> {
     const images: ChatImage[] = []
@@ -2884,7 +2900,7 @@ export class ConversationService {
     const backend = await adapterOf(agent).resolveBackend?.()
     const offered = startModes(agent, undefined, backend)
     const mode = offered.find((each) => each === 'ask') ?? offered.find((each) => each === 'acceptEdits')
-    if (!mode) throw new Rejection('chat-option-invalid', '当前 Agent 无法以确认权限启动修复，请调整任务方案')
+    if (!mode) throw new Rejection('chat-option-invalid', '当前 Agent 无法以确认权限开始执行，请调整任务方案')
     return mode
   }
 

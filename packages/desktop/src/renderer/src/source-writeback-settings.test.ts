@@ -45,3 +45,21 @@ it('explains why there is no editor when type information is unavailable', () =>
   expect(html).toContain('还没有可配置的事项类型')
   expect(html).not.toContain('开始执行时，状态改为')
 })
+
+it('offers asking on the issue, with who else may answer, only on a core and source that can', () => {
+  const settings = (comments: boolean) => renderToStaticMarkup(createElement(SourceWritebackSettings, {
+    provider: 'demo', instance: 'default', config: EMPTY_WRITEBACK, comments, types: [{ id: 'bug', label: '缺陷' }],
+    options: { dryRun: false, sharedCounts: false, askOnIssue: true, responders: [{ id: 'u-42', name: 'Lead' }] }
+  }))
+  expect(settings(true)).not.toContain('缺信息时在事项上提问')
+  const rpc: RpcConnection = { ...createRpcClient(() => {}), features: ['source-writeback-per-type', 'source-tracker-questions'], close: () => {}, closed: new Promise(() => {}) }
+  useCore.setState({ rpc })
+  const html = settings(true)
+  expect(html).toContain('高级选项<span class="source-writeback-extra-note">在事项上提问</span>')
+  expect(html).toMatch(/<input type="checkbox" checked=""\/>缺信息时在事项上提问/)
+  expect(html).toContain('<span>Lead</span><span class="source-writeback-responder-id">u-42</span>')
+  expect(html).toContain('aria-label="移除 Lead"')
+  expect(html).toContain('placeholder="用户 ID"')
+  // A tracker that takes no comments cannot be asked on.
+  expect(settings(false)).not.toContain('缺信息时在事项上提问')
+})

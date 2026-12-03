@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, lstatSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import { chmod, lstat, mkdir, open, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, lstat, mkdir, open, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { ATTACHMENT_ID_PATTERN, MAX_ATTACHMENT_BYTES, type AttachmentInfo } from '@antumi/protocol'
+import { ATTACHMENT_ID_PATTERN, DISCUSSION_TEXT_ID_PATTERN, MAX_ATTACHMENT_BYTES, type AttachmentInfo } from '@antumi/protocol'
 import { IMAGE_MIME, ImageError, inspectImage, type ImageFacts } from './image-file'
 import { Rejection } from './rejection'
 
@@ -123,11 +123,66 @@ export class AttachmentStore {
     return file
   }
 
-  private async writeOnce(file: string, bytes: Uint8Array): Promise<void> {
+  async putDiscussionText(input: Uint8Array): Promise<string> {
+    if (input.byteLength > MAX_ATTACHMENT_BYTES) throw new Rejection('attachment-too-large')
+    let text: string
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(input)
+    } catch {
+      throw new Rejection('attachment-not-text')
+    }
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text) || /^%PDF-|^\{\\rtf/i.test(text)) {
+      throw new Rejection('attachment-not-text')
+    }
+    const id = `${createHash('sha256').update(input).digest('hex')}.discussion-text`
+    const file = this.discussionTextPath(id)
+    if (!(await this.isFile(file))) await this.writeOnce(file, input, 0o400)
+    else await utimes(file, new Date(), new Date())
+    return id
+  }
+
+  // Only the recipient's conversation receives a readable copy. The shared blob never appears
+  // in an agent prompt or in its list of readable files.
+  async shareDiscussionText(conversationId: string, id: string): Promise<string> {
+    return this.shareDiscussionFile(conversationId, id, this.discussionTextPath(id), '.txt')
+  }
+
+  async shareDiscussionImage(conversationId: string, id: string): Promise<string> {
+    return this.shareDiscussionFile(conversationId, id, this.file(id), path.extname(id))
+  }
+
+  private async shareDiscussionFile(conversationId: string, id: string, source: string, extension: string): Promise<string> {
+    if (!(await this.isFile(source))) throw new Rejection('attachment-not-found')
+    const dir = this.pastedTextDir(conversationId)
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    const key = createHash('sha256').update(conversationId).update(id).digest('hex')
+    const file = path.join(dir, `discussion-${key}${extension}`)
+    if (!(await this.isFile(file))) await this.writeOnce(file, { from: source }, 0o400)
+    return file
+  }
+
+  async readDiscussionText(id: string, offset: number, length: number): Promise<Uint8Array> {
+    const file = this.discussionTextPath(id)
+    if (!(await this.isFile(file))) throw new Rejection('attachment-not-found')
+    return this.readStored(file, offset, length)
+  }
+
+  assertStored(id: string): void {
+    const file = DISCUSSION_TEXT_ID_PATTERN.test(id) ? this.discussionTextPath(id) : this.file(id)
+    if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw new Rejection('attachment-not-found')
+  }
+
+  private discussionTextPath(id: string): string {
+    if (!DISCUSSION_TEXT_ID_PATTERN.test(id)) throw new Rejection('attachment-not-found')
+    return path.join(this.dir, id)
+  }
+
+  private async writeOnce(file: string, contents: Uint8Array | { from: string }, mode = 0o600): Promise<void> {
     const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`
     try {
-      await writeFile(tmp, bytes, { mode: 0o600 })
-      await chmod(tmp, 0o600)
+      if (contents instanceof Uint8Array) await writeFile(tmp, contents, { mode })
+      else await copyFile(contents.from, tmp)
+      await chmod(tmp, mode)
       // On Windows the losing rename can fail. The destination is named by the same bytes, but
       // a directory, link or still-missing file is not a successful write.
       try { await rename(tmp, file) } catch (error) {
@@ -172,6 +227,10 @@ export class AttachmentStore {
       if (image) return image.bytes.subarray(offset, offset + length)
       throw new Rejection('attachment-not-found', `no image ${id}`)
     }
+    return this.readStored(file, offset, length)
+  }
+
+  private async readStored(file: string, offset: number, length: number): Promise<Uint8Array> {
     const handle = await open(file, 'r')
     try {
       const buffer = Buffer.alloc(length)

@@ -11,7 +11,7 @@ import { antigravityAgyCliDialect, antigravityDialect, dialectForBackend } from 
 import { readAntigravityUsage } from './antigravity-usage'
 import { antigravityInstallation, antigravityServer, requireAntigravity } from './antigravity-runtime'
 import { antigravityBrowserEnv } from './antigravity-browser'
-import { type AntigravityBackend, AntigravityRuntimeMode, ANTIGRAVITY_STRIPPED_ENV, activeAntigravityBackend, agyCliCommand, agyCliEnv, backendDataDir, detectAntigravityRuntime, ensureOAuthSettings, requireAgyCli, requireAgyCliInfo, setAntigravityRuntimeMode } from './antigravity-backend'
+import { AntigravityBackend, AntigravityRuntimeMode, ANTIGRAVITY_STRIPPED_ENV, activeAntigravityBackend, agyCliCommand, agyCliEnv, backendDataDir, detectAntigravityRuntime, ensureOAuthSettings, requireAgyCli, requireAgyCliInfo, setAntigravityRuntimeMode } from './antigravity-backend'
 import { syncForAntigravityBackendSwitch } from './antigravity-credentials'
 import { Rejection } from '../../rejection'
 
@@ -36,6 +36,16 @@ const command = (launch?: AgentLaunch) => {
   return { command: antigravityServer() ?? 'agy_acp_server', args: args(), env: { ...launch?.account?.env, PYTHONUNBUFFERED: '1', AGY_ACP_FORCE_FILE_STORAGE: '1' }, unsetEnv: [...ANTIGRAVITY_STRIPPED_ENV] }
 }
 
+async function removeAntigravitySession(sessionId: string, backend: AntigravityBackend, home?: string): Promise<void> {
+  if (!/^[\w-]+$/.test(sessionId)) return
+  const data = backendDataDir(backend, home)
+  await Promise.all([
+    ...['.db', '.db-wal', '.db-shm', '.meta'].map((suffix) => rm(path.join(data, 'conversations', sessionId + suffix), { force: true, maxRetries: 3, retryDelay: 100 })),
+    rm(path.join(data, 'brain', sessionId), { force: true, recursive: true, maxRetries: 3, retryDelay: 100 }),
+    rm(path.join(data, 'annotations', sessionId + '.pbtxt'), { force: true, maxRetries: 3, retryDelay: 100 })
+  ].map((removal) => removal.catch(() => {})))
+}
+
 async function antigravityCatalog(cwd: string, account?: { id: string; home?: string; env?: Record<string, string> }): Promise<ChatCatalog | null> {
   const backend = await activeAntigravityBackend()
   const home = account?.home
@@ -49,14 +59,7 @@ async function antigravityCatalog(cwd: string, account?: { id: string; home?: st
     return await probeChatCatalog(driver, { ...cmd, unsetEnv: [...ANTIGRAVITY_STRIPPED_ENV], env: { ...env, ...cmd.env } }, cwd, CATALOG_TIMEOUT_MS, 'antigravity')
   } finally {
     const sessionId = driver.providerSessionId()
-    if (sessionId && /^[\w-]+$/.test(sessionId)) {
-      const data = backendDataDir(backend, home)
-      await Promise.all([
-        ...['.db', '.db-wal', '.db-shm', '.meta'].map(suffix => rm(path.join(data, 'conversations', sessionId + suffix), { force: true, maxRetries: 3, retryDelay: 100 })),
-        rm(path.join(data, 'brain', sessionId), { force: true, recursive: true, maxRetries: 3, retryDelay: 100 }),
-        rm(path.join(data, 'annotations', sessionId + '.pbtxt'), { force: true, maxRetries: 3, retryDelay: 100 })
-      ].map(removal => removal.catch(() => {})))
-    }
+    if (sessionId) await removeAntigravitySession(sessionId, backend, home)
   }
 }
 
@@ -111,5 +114,13 @@ export const antigravity: AgentAdapter = {
   },
   turns: { serialized: true, stopAfterCancel: { cancelGraceMs: 3000, termGraceMs: 2000 }, retryByRestart: true, denialAsMessage: true },
   optionsFromState: true,
+  // Both backends list its Flash models as gemini-<version>-flash, the agy CLI adding effort suffixes.
+  driverQuick: {
+    models: [/-flash$/, /flash/],
+    cleanup: async (sessionId, { backend, home }) => {
+      const parsed = AntigravityBackend.safeParse(backend)
+      await removeAntigravitySession(sessionId, parsed.success ? parsed.data : await activeAntigravityBackend(), home)
+    }
+  },
   discovery: { commands: [], applications: { darwin: ['Antigravity.app'] } }
 }

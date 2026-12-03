@@ -26,7 +26,7 @@ import { ChatAddMenu, ChatImageStrip, useComposerImages } from './ChatImages'
 import { useChatCommandMenu } from './ChatCommandMenu'
 import { useChatMentionMenu } from './ChatMentionMenu'
 import { MentionField, useMentionedText } from './ChatMentionField'
-import { ChatOptionsBar, switchesProvider } from './ChatOptionsBar'
+import { ChatOptionsBar, switchesProvider, type RepairPermission } from './ChatOptionsBar'
 import { RouteBadge } from './RouteBadge'
 import { HandoffAgentPicker, HandoffModePicker, HandoffModelPicker, HandoffProviderPicker, useComposerHandoff } from './ChatHandoff'
 import { ArrowUpIcon, ArrowDownIcon, ChevronDownIcon, ClockIcon, CloseIcon, EnterIcon, PencilIcon, StopIcon } from './icons'
@@ -292,7 +292,7 @@ function SendCardRows({ rows, note }: { rows: readonly SendRow[]; note: string |
   )
 }
 
-type ComposerProps = { conversation: Conversation; state: StateItem | null; onSendNow: () => void; compact?: boolean }
+type ComposerProps = { conversation: Conversation; state: StateItem | null; onSendNow: () => void; compact?: boolean; repairPermission?: RepairPermission }
 type ComposerInput = ReturnType<typeof useMentionedText> & {
   attached: ReturnType<typeof useComposerImages>
   quotes: readonly ChatQuote[]
@@ -370,7 +370,7 @@ function HistoryComposer({ editing, ...props }: ComposerProps & { editing: Messa
 }
 
 // Enter sends when idle and queues while the agent works. The historical editor confirms a rewind.
-function ComposerBody({ conversation, state, onSendNow, compact = false, input, editing, hidden = false }: ComposerProps & {
+function ComposerBody({ conversation, state, onSendNow, repairPermission, compact = false, input, editing, hidden = false }: ComposerProps & {
   input: ComposerInput; editing?: MessageEdit; hidden?: boolean
 }) {
   const shortcuts = usePreferences((state) => state.panelShortcuts)
@@ -442,7 +442,7 @@ function ComposerBody({ conversation, state, onSendNow, compact = false, input, 
   const handoff = useComposerHandoff(conversation, attached.images)
   const handingOff = editing || hidden ? null : handoff.target?.agent ?? null
   // The toolbar shows for a running agent's state, or for the next start's saved choices.
-  const optionsBar = optionsSupported && (conversation.sessionId !== null ? Boolean(state) : Boolean(conversation.chatOptions))
+  const optionsBar = Boolean(repairPermission) || optionsSupported && (conversation.sessionId !== null ? Boolean(state) : Boolean(conversation.chatOptions))
   const suggestion = !editing && !handingOff && offered && offered !== dismissed && text === '' && attached.images.length === 0 && quotes.length === 0 && !surface.sendBlocker ? offered : null
   const canSteer = !editing && !handingOff && queueable && steerable && canSend
   // An agent that takes nothing into its turn is stopped instead, and the message goes as the next.
@@ -752,7 +752,7 @@ function ComposerBody({ conversation, state, onSendNow, compact = false, input, 
             <span className="chat-dock-spacer" />
             <HandoffModelPicker conversationId={id} agent={handingOff} />
           </>
-        ) : optionsBar ? <ChatOptionsBar compact={compact} conversation={conversation} state={state} /> : compact ? <HelperStartOptions conversation={conversation} /> : null}
+        ) : optionsBar ? <ChatOptionsBar compact={compact} conversation={conversation} state={state} repairPermission={repairPermission} /> : compact ? <HelperStartOptions conversation={conversation} /> : null}
         {suggestion && suggestionKey && (
           <span className="chat-suggestion-hint" aria-hidden="true">{tr('ChatComposer.useSuggestion', { value1: <kbd>{suggestionKey}</kbd> })}</span>
         )}

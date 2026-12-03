@@ -13,6 +13,8 @@ export type MobileConnection = RpcClient & {
   welcome: MobileWelcome
   url: string
   close(): void
+  // Once the initial notification listeners are installed. The first RPC also starts delivery.
+  startReceiving(): void
   // Why the link ended: a closing reason from the gateway, or 'lost'.
   closed: Promise<string>
 }
@@ -55,7 +57,7 @@ function cancelled(): MobileConnectError {
   return new MobileConnectError('connection cancelled', 'unreachable')
 }
 
-function queue(closed: Promise<void>, schedule: typeof defaultSchedule): Incoming & { push(data: Uint8Array | string): void } {
+function queue(closed: Promise<void>, schedule: typeof defaultSchedule): Incoming & { push(data: Uint8Array | string): void; shiftHeld(): Uint8Array | string | undefined } {
   const waiting: ((value: Uint8Array | string | Error) => void)[] = []
   const held: (Uint8Array | string)[] = []
   let ended = false
@@ -68,6 +70,9 @@ function queue(closed: Promise<void>, schedule: typeof defaultSchedule): Incomin
       const resolve = waiting.shift()
       if (resolve) resolve(data)
       else held.push(data)
+    },
+    shiftHeld() {
+      return held.shift()
     },
     next(timeoutMs) {
       const ready = held.shift()
@@ -207,18 +212,44 @@ function firstOpen(urls: readonly string[], options: MobileConnectOptions): Prom
 }
 
 async function secure({ url, socket }: Opened, options: MobileConnectOptions): Promise<MobileConnection> {
-  let markClosed: () => void = () => {}
-  const closed = new Promise<void>((resolve) => (markClosed = resolve))
+  let resolveClosed: () => void = () => {}
+  const closed = new Promise<void>((resolve) => (resolveClosed = resolve))
+  let linkClosed = false
+  const markClosed = () => {
+    if (linkClosed) return
+    linkClosed = true
+    resolveClosed()
+  }
   const incoming = queue(closed, options.schedule ?? defaultSchedule)
   let link: MobileLink | null = null
   let afterWelcome: ((text: string) => void) | null = null
-  const close = () => {
+  let stopped = false
+  let startupFrames: string[] | null = []
+  const endSocket = () => {
     socket.onmessage = null
     markClosed()
     socket.close()
   }
+  const close = () => {
+    stopped = true
+    if (startupFrames) startupFrames.length = 0
+    endSocket()
+  }
+  const deliver = (message: Uint8Array | string, handler: (text: string) => void) => {
+    if (stopped || !link) return
+    let text: string | null
+    try {
+      text = link.receive(binary(message))
+    } catch {
+      // Out of order, forged or too big: the link cannot go on.
+      close()
+      return
+    }
+    if (text !== null) handler(text)
+  }
   socket.onclose = () => markClosed()
-  socket.onerror = close
+  // A transport error can follow a closing frame already queued for decryption.
+  socket.onerror = endSocket
   socket.onmessage = (event: MessageEvent) => {
     const data: unknown = event.data
     const message = typeof data === 'string' ? data : data instanceof ArrayBuffer ? new Uint8Array(data) : null
@@ -230,22 +261,7 @@ async function secure({ url, socket }: Opened, options: MobileConnectOptions): P
       incoming.push(message)
       return
     }
-    let text: string | null
-    try {
-      text = link.receive(binary(message))
-    } catch {
-      // Out of order, forged or too big: the link cannot go on.
-      close()
-      return
-    }
-    // A listener's own error is not the link's.
-    if (text !== null) {
-      try {
-        afterWelcome(text)
-      } catch (error) {
-        console.error('[antumi-mobile] a message handler failed:', error)
-      }
-    }
+    deliver(message, afterWelcome)
   }
   const timeout = options.connectTimeoutMs ?? 5000
 
@@ -283,10 +299,25 @@ async function secure({ url, socket }: Opened, options: MobileConnectOptions): P
       else if (control.data.type === 'closing') throw new MobileConnectError(control.data.reason, control.data.reason === 'revoked' ? 'rejected' : 'unreachable')
     }
 
+    if (options.signal?.aborted) throw cancelled()
     const placeholder = options.unsupportedItemText ?? 'Open this on the computer to see it.'
     const client = createRpcClient((frame) => secured.send(frame))
     let reason = 'lost'
-    afterWelcome = (text) => {
+    const receive = (text: string) => {
+      try {
+        client.receive(withUnsupportedItems(text, placeholder))
+      } catch (error) {
+        console.error('[antumi-mobile] a message handler failed:', error)
+      }
+    }
+    let starting = false
+    const startReceiving = () => {
+      if (starting || !startupFrames) return
+      starting = true
+      for (const frame of startupFrames) receive(frame)
+      startupFrames = null
+    }
+    const handleFrame = (text: string) => {
       const control = (() => {
         try {
           return MobileControl.safeParse(JSON.parse(text).mobile)
@@ -298,14 +329,26 @@ async function secure({ url, socket }: Opened, options: MobileConnectOptions): P
         if (control.data.type === 'closing') reason = control.data.reason
         return
       }
-      client.receive(withUnsupportedItems(text, placeholder))
+      if (startupFrames) startupFrames.push(text)
+      else receive(text)
+    }
+    // Drain frames buffered alongside welcome before attaching the live handler so any re-entrant
+    // push still queues behind them, keeping Noise sequence numbers aligned and closing reasons intact.
+    let buffered = incoming.shiftHeld()
+    while (!stopped && buffered !== undefined) {
+      deliver(buffered, handleFrame)
+      buffered = incoming.shiftHeld()
+    }
+    if (!stopped) afterWelcome = handleFrame
+    const call: RpcClient['call'] = (method, params) => {
+      startReceiving()
+      return linkClosed ? Promise.reject(new Error('connection closed')) : client.call(method, params)
     }
     const ended = closed.then(() => {
       client.failAll(new Error('connection closed'))
       return reason
     })
-    if (options.signal?.aborted) throw cancelled()
-    return { ...client, welcome, url, close, closed: ended }
+    return { ...client, call, welcome, url, close, startReceiving, closed: ended }
   } catch (error) {
     close()
     if (options.signal?.aborted) throw cancelled()

@@ -18,7 +18,10 @@ export const PullRequestCheck = z.object({
   name: z.string().max(200),
   state: z.enum(['queued', 'running', 'success', 'failure', 'skipped', 'neutral']),
   url: z.string().max(2000).nullable(),
-  completedAt: z.number().nullable()
+  completedAt: z.number().nullable(),
+  // How a finished check ended as the host says it (cancelled, action_required, ...), where state
+  // is too coarse to tell. Older cores leave it out.
+  conclusion: z.string().max(50).optional()
 })
 export type PullRequestCheck = z.infer<typeof PullRequestCheck>
 
@@ -27,7 +30,10 @@ export const PullRequestReview = z.object({
   author: z.string().max(100),
   state: z.enum(['approved', 'changes_requested', 'commented']),
   body: z.string().max(20_000),
-  submittedAt: z.number()
+  submittedAt: z.number(),
+  // The reviewer's standing in the repo as the host gives it (OWNER, MEMBER, COLLABORATOR, NONE, ...).
+  // Older cores leave it out.
+  association: z.string().max(50).optional()
 })
 export type PullRequestReview = z.infer<typeof PullRequestReview>
 
@@ -40,7 +46,9 @@ export const PullRequestComment = z.object({
   body: z.string().max(20_000),
   url: z.string().max(2000),
   resolved: z.boolean().nullable(),
-  createdAt: z.number()
+  createdAt: z.number(),
+  // A comment on the diff made as part of a review, by that review's id. Older cores leave it out.
+  reviewId: z.string().max(200).optional()
 })
 export type PullRequestComment = z.infer<typeof PullRequestComment>
 

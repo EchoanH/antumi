@@ -21,15 +21,20 @@ export function useComposerImages(initial: readonly ChatImage[] = []) {
     }
     setUploading((count) => count + files.length)
     void (async () => {
-      const uploaded = await uploadImageFiles(await Promise.all(files.map(fitChatImage)))
-      setUploading((count) => count - files.length)
-      setImages((current) => {
-        const known = new Set(current.map((image) => image.id))
-        const fresh = uploaded.filter((image) => !known.has(image.id)).map(({ id, width, height }) => ({ id, width, height }))
-        const next = [...current, ...fresh].slice(0, MAX_CHAT_IMAGES)
-        if (next.length < current.length + fresh.length) useCore.setState({ error: t('ChatImages.upToImagesPerMessage', { MAX_CHAT_IMAGES: MAX_CHAT_IMAGES }) })
-        return next
-      })
+      try {
+        const uploaded = await uploadImageFiles(await Promise.all(files.map(fitChatImage)))
+        setImages((current) => {
+          const known = new Set(current.map((image) => image.id))
+          const fresh = uploaded.filter((image) => !known.has(image.id)).map(({ id, width, height }) => ({ id, width, height }))
+          const next = [...current, ...fresh].slice(0, MAX_CHAT_IMAGES)
+          if (next.length < current.length + fresh.length) useCore.setState({ error: t('ChatImages.upToImagesPerMessage', { MAX_CHAT_IMAGES: MAX_CHAT_IMAGES }) })
+          return next
+        })
+      } catch (error) {
+        useCore.setState({ error: error instanceof Error ? error.message : String(error) })
+      } finally {
+        setUploading((count) => count - files.length)
+      }
     })()
   }
   const remove = (id: string) => setImages((current) => current.filter((image) => image.id !== id))
@@ -59,11 +64,11 @@ export function useComposerImages(initial: readonly ChatImage[] = []) {
 // The ＋ at the start of the row under the input: a menu of what can go into the message; the
 // picker it opens takes several at once. With `onFiles` it takes any file, images included, as a
 // drop would (useComposerFiles); without, images only.
-export function ChatAddMenu({ disabled, onAdd, onFiles }: { disabled?: boolean; onAdd: (files: File[]) => void; onFiles?: (files: File[]) => void }) {
+export function ChatAddMenu({ disabled, onAdd, onFiles, accept, fileLabel }: { disabled?: boolean; onAdd: (files: File[]) => void; onFiles?: (files: File[]) => void; accept?: string; fileLabel?: string }) {
   const [open, setOpen] = useState(false)
   const close = useCallback(() => setOpen(false), [])
   const input = useRef<HTMLInputElement>(null)
-  const label = onFiles ? t('ChatImages.addFiles') : t('ChatImages.addImages')
+  const label = fileLabel ?? (onFiles ? t('ChatImages.addFiles') : t('ChatImages.addImages'))
   return (
     <span className="menu-anchor">
       <button
@@ -100,7 +105,7 @@ export function ChatAddMenu({ disabled, onAdd, onFiles }: { disabled?: boolean; 
         type="file"
         hidden
         multiple
-        accept={onFiles ? undefined : IMAGE_MIME_TYPES.join(',')}
+        accept={accept ?? (onFiles ? undefined : IMAGE_MIME_TYPES.join(','))}
         onChange={(event) => {
           const files = [...(event.target.files ?? [])]
           // Cleared so choosing the same file again still fires a change.

@@ -81,3 +81,13 @@ describe('switchesProvider', () => {
     expect(switchesProvider(own, [])).toBe(false)
   })
 })
+
+it('uses the composer permission picker for a pending source repair even when analysis is read-only', () => {
+  const html = renderToStaticMarkup(createElement(ChatOptionsBar, {
+    conversation: { ...conversation, workspaceReadOnly: true, chatOptions: undefined },
+    state: { ...state, permissionMode: 'readOnly', permissionModes: ['readOnly'] },
+    repairPermission: { value: 'bypass', options: [{ value: 'bypass', label: '全部放行' }], disabled: false, onChange() {} }
+  }))
+  expect(html).toMatch(/<button(?![^>]*\bdisabled\b)[^>]*aria-label="执行权限[^"]*全部放行"/)
+  expect(html).not.toContain('aria-label="权限模式')
+})

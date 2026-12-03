@@ -374,7 +374,12 @@ export class Gateway {
         // Not JSON-RPC: core never sends that; drop it.
         return
       }
-      link.send(text)
+      try {
+        link.send(text)
+      } catch {
+        session.close('error')
+        return
+      }
       // A phone that reads slowly holds core back rather than the gateway's memory.
       if (session.socket.bufferedAmount > SEND_HIGH_WATER) {
         core.pause()

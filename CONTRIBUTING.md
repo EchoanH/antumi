@@ -8,6 +8,16 @@
 
 改动较大时（新功能、接入新的 Agent 或聊天平台、改协议），先开一个 Issue 说明想做什么，对齐做法后再动手，免得白做。小的修复可以直接提 PR。
 
+## 认领 Issue
+
+带 `good first issue` 或 `help wanted` 标签的 Issue 可以直接认领：在 Issue 下评论 `/take`，机器人会把它指派给你。
+
+- 同时最多认领 2 个。
+- 认领后 7 天内提 PR（草稿 PR 也行），在 PR 描述里写 `Fixes #<编号>` 关联。到期还没有关联的 PR 会自动释放；还在做的话再评论一次 `/take`，重新计 7 天。
+- 不做了评论 `/release`。
+
+其他 Issue 想做的话，先在下面说说打算怎么做，维护者会打上标签或直接指派。
+
 ## 常见的贡献
 
 - **接入新的 Agent**：按 [接入新的 Agent](docs/ADDING-AN-AGENT.md) 一步步来。
@@ -61,6 +71,16 @@ Issues and pull requests are welcome.
 ## Open an issue first
 
 For larger changes (a new feature, a new Agent or chat platform, a protocol change), open an issue describing what you want to do and agree on the approach before you start. Small fixes can go straight to a PR.
+
+## Claiming an issue
+
+Issues labelled `good first issue` or `help wanted` can be claimed: comment `/take` on one and the bot assigns it to you.
+
+- You can hold up to 2 at a time.
+- Open a PR (a draft is fine) within 7 days and link it with `Fixes #<number>` in its description. A claim with no linked PR by then is released; if you're still on it, comment `/take` again to restart the 7 days.
+- Comment `/release` to give it back.
+
+For any other issue, describe your approach on it first; a maintainer will label it or assign it to you.
 
 ## Common contributions
 

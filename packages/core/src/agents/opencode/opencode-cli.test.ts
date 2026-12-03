@@ -2,7 +2,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { detectOpenCode, opencodeApi, opencodeCompatible, parseOpenCodeModels } from './opencode-cli'
+import { detectOpenCode, opencodeApi, opencodeCatalog, opencodeCompatible, parseOpenCodeModels } from './opencode-cli'
 
 let root: string
 const executable = (body: string) => writeFileSync(path.join(root, 'opencode'), `#!${process.execPath}\n${body}`, { mode: 0o755 })
@@ -40,6 +40,47 @@ describe('OpenCode CLI', () => {
     ] })
     expect(parseOpenCodeModels('not json')).toBeNull()
     expect(parseOpenCodeModels(JSON.stringify({ data: [] }))).toBeNull()
+  })
+
+  it.skipIf(process.platform === 'win32').each([
+    ['empty', 'console.log(JSON.stringify({ data: [] })); process.exit(0)'],
+    ['unavailable', 'process.exit(1)']
+  ])('reads the session catalog when the API snapshot is %s', async (_, api) => {
+    const pathEnv = process.env.PATH
+    process.env.PATH = `${root}${path.delimiter}${pathEnv ?? ''}`
+    try {
+      executable(`
+const [command] = process.argv.slice(2)
+if (command === '--version') { console.log('v2.4.3'); process.exit(0) }
+if (command === 'api') { ${api} }
+if (command !== 'acp' || process.env.OPENCODE_DB !== ':memory:') process.exit(1)
+const models = [
+  { value: 'magpie/work/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
+  { value: 'magpie/work/mimo-v2.6-pro', name: 'MiMo V2.6 Pro' }
+]
+const configOptions = (model) => [
+  { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model, options: models },
+  ...(model === models[1].value ? [{
+    id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'high',
+    options: [{ value: 'high', name: 'High' }, { value: 'default', name: 'Default' }]
+  }] : [])
+]
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method, params } = JSON.parse(line)
+  let result
+  if (method === 'initialize') result = { protocolVersion: 1 }
+  else if (method === 'session/new') result = { sessionId: 'probe', configOptions: configOptions(models[0].value) }
+  else if (method === 'session/set_config_option') result = { configOptions: configOptions(params.value) }
+  else process.exit(1)
+  console.log(JSON.stringify({ jsonrpc: '2.0', id, result }))
+})`)
+      expect(await opencodeCatalog(root)).toEqual({ models: [
+        { id: 'magpie/work/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash', description: null, efforts: [], isDefault: true },
+        { id: 'magpie/work/mimo-v2.6-pro', label: 'MiMo V2.6 Pro', description: null, efforts: ['high', 'default'], isDefault: false }
+      ] })
+    } finally {
+      process.env.PATH = pathEnv
+    }
   })
 
   it.skipIf(process.platform === 'win32')('asks its API through a private server in the session\'s folder, and says why it refused', async () => {

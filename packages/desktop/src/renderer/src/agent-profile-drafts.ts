@@ -54,22 +54,28 @@ export function profileFieldsEqual(a: AgentProfileFields, b: AgentProfileFields)
   return JSON.stringify(DraftFields.parse(a)) === JSON.stringify(DraftFields.parse(b))
 }
 
-export function useAgentProfileDraft(profile: AgentProfile | null, seed: AgentProfileFields | null, template: string | undefined, agent: AgentKind) {
-  const key = useRef(profile?.id ?? `new:${template ?? seed?.name ?? 'blank'}`)
+export const profileCopyDraftKey = (sourceId: string): string => `copy:${sourceId}`
+
+export function useAgentProfileDraft(profile: AgentProfile | null, seed: AgentProfileFields | null, template: string | undefined, agent: AgentKind, copyFrom?: string | null) {
+  const key = useRef(copyFrom ? profileCopyDraftKey(copyFrom) : profile?.id ?? `new:${template ?? seed?.name ?? 'blank'}`)
   const baseline = useRef<AgentProfileFields>(profile ?? seed ?? { name: '', agent, capability: 'readOnly', modelProvider: usePreferences.getState().defaultProviders[agent] ?? null })
-  const [fields, updateFields] = useState<AgentProfileFields>(() => readProfileDraft(key.current) ?? baseline.current)
+  const stored = useRef(readProfileDraft(key.current))
+  const [fields, updateFields] = useState<AgentProfileFields>(() => stored.current ?? baseline.current)
   const current = useRef(fields)
   const [persisted, setPersisted] = useState(storageAvailable)
   const setFields: Dispatch<SetStateAction<AgentProfileFields>> = useCallback((next) => {
     const value = typeof next === 'function' ? next(current.current) : next
     current.current = value
     setPersisted(saveProfileDraft(key.current, profileFieldsEqual(value, baseline.current) ? null : value))
+    stored.current = readProfileDraft(key.current)
     updateFields(value)
   }, [])
   const commit = (saved: AgentProfileFields, profileId?: string) => {
     baseline.current = saved
     current.current = saved
-    saveProfileDraft(key.current, null)
+    // A save can finish after this form closed and another form changed the draft.
+    if (readProfileDraft(key.current) === stored.current) saveProfileDraft(key.current, null)
+    stored.current = null
     if (profileId) key.current = profileId
     updateFields(saved)
   }

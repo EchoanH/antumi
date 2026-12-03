@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from 'react'
 import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { marked, type Token, type Tokens } from 'marked'
+import { safeMarkdownLink } from '../markdown-link'
 import { mono, radius, space, useTheme, type Theme } from '../theme'
 
 // An agent's reply as the phone shows it: marked's tokens drawn as native text. Covers what
@@ -24,7 +25,9 @@ function inline(tokens: readonly Token[] | undefined, theme: Theme, keyPrefix: s
         return <Text key={key} style={[styles.codespan, { backgroundColor: theme.codeBg, color: theme.text }]}>{`\u2009${decode((token as Tokens.Codespan).text)}\u2009`}</Text>
       case 'link': {
         const link = token as Tokens.Link
-        return <Text key={key} style={{ color: theme.accent }} onPress={() => void Linking.openURL(link.href).catch(() => {})}>{inline(link.tokens, theme, key)}</Text>
+        const href = safeMarkdownLink(link.href)
+        if (!href) return <Text key={key}>{inline(link.tokens, theme, key)}</Text>
+        return <Text key={key} style={{ color: theme.accent }} onPress={() => void Linking.openURL(href).catch(() => {})}>{inline(link.tokens, theme, key)}</Text>
       }
       case 'br':
         return '\n'

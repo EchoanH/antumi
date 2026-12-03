@@ -12,6 +12,7 @@ import { ChatModelPicker, ChatPicker, modelMeta, type PickerOption } from './Cha
 import { ContextUsage } from './ContextUsage'
 
 type StateItem = Extract<ChatItem, { kind: 'state' }>
+export type RepairPermission = { value: string | null; options: readonly PickerOption[]; disabled: boolean; onChange: (value: string) => void }
 
 export function modeLabel(agent: AgentKind, mode: string): string {
   return agentModeText(agent, mode, getLocale())?.label ?? mode
@@ -83,7 +84,7 @@ export function switchesProvider(conversation: Pick<Conversation, 'agent' | 'squ
 // the model and effort change between turns, the mode at any time. With no agent running, the
 // choices are for the next start, from what the last stage offered: as chosen since, or as that
 // stage left them. Imported histories get their choices from the agent until first resumed.
-export function ChatOptionsBar({ conversation, state, compact = false }: { conversation: Conversation; state: StateItem | null; compact?: boolean }) {
+export function ChatOptionsBar({ conversation, state, compact = false, repairPermission }: { conversation: Conversation; state: StateItem | null; compact?: boolean; repairPermission?: RepairPermission }) {
   const { id, agent, chatOptions: next } = conversation
   const managed = Boolean(conversation.squadRunId || conversation.parentConversationId || conversation.workspaceReadOnly)
   const running = conversation.sessionId !== null
@@ -95,7 +96,7 @@ export function ChatOptionsBar({ conversation, state, compact = false }: { conve
   const catalog = useAgentCatalog(agent, !running && (!state?.models.length || Boolean(conversation.providerChangePending)), providerFor(providers, conversation.modelProvider, agent), conversation.modelProvider)
   const availableModels = conversation.providerChangePending ? catalog?.models ?? [] : state?.models.length ? state.models : running ? [] : catalog?.models ?? []
   // An older core takes options only from a running agent.
-  if (!running && !next) return null
+  if (!running && !next && !repairPermission) return null
   // Work the agent left in the background runs on between turns, which take a new model as well.
   const idle = !running || conversation.chat?.turn === 'idle' || Boolean(conversation.chat?.betweenTurns)
   const set = (option: ChatOption, value: string) => {
@@ -122,18 +123,23 @@ export function ChatOptionsBar({ conversation, state, compact = false }: { conve
     ? availableModels
     : [{ id: modelId, label: modelId, description: null, efforts: [], isDefault: false }, ...availableModels]
   const later = running ? null : t('ChatOptionsBar.appliesWhenYouSendTheNextMessage')
+  const permission = repairPermission ?? {
+    value: permissionMode,
+    options: modeOptions(agent, modes, offered).map((option) => conversation.workspaceReadOnly ? { ...option, label: conversation.squadRunId || conversation.profile ? t('ChatOptionsBar.readOnly') : t('ChatOptionsBar.readOnlyCoordination') } : option),
+    disabled: managed || switchingPermission || (!agentDescriptor(agent).capabilities.optionsWhileBusy && !idle),
+    onChange: (mode: string) => set('permissionMode', mode)
+  }
+  const permissionLabel = t(repairPermission ? 'SourceTaskDraft.executionPermission' : 'ChatHandoff.permissionMode')
+  const permissionHint = repairPermission ? t('SourceTaskDraft.executionPermissionHint') : managed ? t(conversation.profile ? 'AgentProfiles.fixedConfig' : 'ChatOptionsBar.useThisSquadSConfiguration') : switchingPermission ? t('ChatOptionsBar.switchingPermission') : later ?? undefined
   return (
     <>
-      {modes.length > 0 && (
+      {(repairPermission || modes.length > 0) && (
         <ChatPicker
-          label={t('ChatHandoff.permissionMode')}
-          value={permissionMode}
-          placeholder={t('ChatHandoff.permissionMode')}
-          options={modeOptions(agent, modes, offered).map((option) => conversation.workspaceReadOnly ? { ...option, label: conversation.squadRunId || conversation.profile ? t('ChatOptionsBar.readOnly') : t('ChatOptionsBar.readOnlyCoordination') } : option)}
-          tone={modeTone(permissionMode)}
-          disabled={managed || switchingPermission || (!agentDescriptor(agent).capabilities.optionsWhileBusy && !idle)}
-          title={managed ? t(conversation.profile ? 'AgentProfiles.fixedConfig' : 'ChatOptionsBar.useThisSquadSConfiguration') : switchingPermission ? t('ChatOptionsBar.switchingPermission') : later ?? undefined}
-          onChange={(mode) => set('permissionMode', mode)}
+          {...permission}
+          label={permissionLabel}
+          placeholder={permissionLabel}
+          tone={modeTone(permission.value)}
+          title={permissionHint}
         />
       )}
       {switchingPermission && (

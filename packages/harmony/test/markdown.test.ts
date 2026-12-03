@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { marked } from 'marked'
-import { inline, parseMarkdown, plainText } from '../entry/src/main/ets/model/markdown'
+import { inline, parseMarkdown, plainText, safeMarkdownLink } from '../entry/src/main/ets/model/markdown'
 import { fitColumns } from '../entry/src/main/ets/model/table-columns'
 
 // The HarmonyOS app reads replies' Markdown itself, since marked does not go through the ArkTS
@@ -98,5 +98,20 @@ describe('the HarmonyOS app\'s Markdown', () => {
     expect(plainText(inline('a \\*star\\* &amp; &lt;tag&gt;'))).toBe('a *star* & <tag>')
     expect(parseMarkdown('```\nunclosed fence\nstill code')).toMatchObject([{ kind: 'code', code: 'unclosed fence\nstill code' }])
     expect(parseMarkdown('')).toEqual([])
+  })
+
+  it('opens only web pages and Obsidian notes from links, other schemes stay text', () => {
+    expect(safeMarkdownLink('HTTPS://EXAMPLE.COM/Docs')).toBe('https://EXAMPLE.COM/Docs')
+    expect(safeMarkdownLink('http://localhost:3000/test')).toBe('http://localhost:3000/test')
+    expect(safeMarkdownLink('obsidian://open?vault=notes')).toBe('obsidian://open?vault=notes')
+    for (const bad of ['', 'javascript:alert(1)', '&#106;avascript:alert(1)', 'tel:10086', 'file:///etc/passwd', 'intent://open', '//evil.example', './local.md', 'https:///path', 'https://\\evil']) {
+      expect(safeMarkdownLink(bad)).toBeNull()
+    }
+    const runs = inline('看 [安全](HTTPS://example.com/Doc)、[**电话**](tel:10086)、[脚本](javascript:void0)、[实体](&#106;avascript:void0)、[文件](file:///etc/passwd) 和 https:///broken')
+    expect(runs.filter((each) => each.link !== null)).toEqual([
+      { text: '安全', bold: false, italic: false, strike: false, code: false, link: 'https://example.com/Doc' }
+    ])
+    expect(plainText(runs)).toBe('看 安全、电话、脚本、实体、文件 和 https:///broken')
+    expect(runs.find((each) => each.text === '电话')).toMatchObject({ bold: true, link: null })
   })
 })

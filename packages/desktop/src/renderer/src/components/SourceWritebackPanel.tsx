@@ -1,6 +1,6 @@
 import { ConversationSourceFix } from './SourceFixStatus'
 import { useEffect, useId, useState } from 'react'
-import { MAX_WRITEBACK_COMMENT, type SourceTransitions, type SourceUpdateTarget, type SourceWrite, type SourceWritePlan, type TaskStatus } from '@antumi/protocol'
+import { MAX_WRITEBACK_COMMENT, SOURCE_WRITE_QUESTION, type SourceTransitions, type SourceUpdateTarget, type SourceWrite, type SourceWritePlan, type TaskStatus } from '@antumi/protocol'
 import { perform, useCore } from '../core-store'
 import { t } from '../i18n'
 import { dayAndTime } from '../labels'
@@ -25,7 +25,8 @@ function writeLabel(write: SourceWrite): string {
   const what = write.kind === 'status'
     ? t('SourceWriteback.statusTo', { status: write.result ?? write.detail })
     : excerpt ? t('SourceWriteback.commentedText', { text: excerpt.length > 24 ? `${excerpt.slice(0, 24)}…` : excerpt }) : t('SourceWriteback.commented')
-  return `${t(`SourceWriteback.trigger.${write.trigger}`)} · ${what}`
+  const by = write.purpose === SOURCE_WRITE_QUESTION ? t('SourceWriteback.purpose.question') : t(`SourceWriteback.trigger.${write.trigger}`)
+  return `${by} · ${what}`
 }
 
 // The stage a task's next move by the user brings it to, which the rules can be asked about.
@@ -86,23 +87,23 @@ export function SourceWritebackPanel({ target }: { target: SourceUpdateTarget })
     <header className="source-writeback-header">
       <span className="settings-field-label">{t('SourceWriteback.title', { source: source.name })}</span>
       {transitions && <span className="source-writeback-status">{t('SourceWriteback.current', { status: transitions.status })}</span>}
+      <div className="source-writeback-actions">
+        {transitions
+          ? transitions.options.length === 0
+            ? <span className="muted">{t('SourceWriteback.noMoves')}</span>
+            : <>
+              <label className="visually-hidden" htmlFor={`${ids}-status`}>{t('SourceWriteback.changeStatus')}</label>
+              <select id={`${ids}-status`} className="input" value={choice} disabled={busy} onChange={(event) => setChoice(event.target.value)}>
+                {transitions.options.map((option) => <option key={option.id} value={option.id}>{option.action && option.action !== option.name ? `${option.name}（${option.action}）` : option.name}</option>)}
+              </select>
+              <button type="button" className="button" disabled={busy || !choice} onClick={() => void move()}>{t('SourceWriteback.apply')}</button>
+              <button type="button" className="button ghost" disabled={busy} onClick={() => setTransitions(null)}>{t('SourceWriteback.cancel')}</button>
+            </>
+          : <button type="button" className="button ghost" disabled={busy} aria-busy={busy || undefined} onClick={() => void loadStatuses()}>{t('SourceWriteback.changeStatus')}</button>}
+        {draft === null && view.comments && <button type="button" className="button ghost" disabled={busy} onClick={() => setDraft(report?.text ?? '')}>{t('SourceWriteback.writeComment')}</button>}
+        {planned && stage && !plan && <button type="button" className="button ghost" disabled={busy} onClick={() => void preview()}>{t(`SourceWriteback.preview.${stage}`)}</button>}
+      </div>
     </header>
-    <div className="source-writeback-actions">
-      {transitions
-        ? transitions.options.length === 0
-          ? <span className="muted">{t('SourceWriteback.noMoves')}</span>
-          : <>
-            <label className="visually-hidden" htmlFor={`${ids}-status`}>{t('SourceWriteback.changeStatus')}</label>
-            <select id={`${ids}-status`} className="input" value={choice} disabled={busy} onChange={(event) => setChoice(event.target.value)}>
-              {transitions.options.map((option) => <option key={option.id} value={option.id}>{option.action && option.action !== option.name ? `${option.name}（${option.action}）` : option.name}</option>)}
-            </select>
-            <button type="button" className="button" disabled={busy || !choice} onClick={() => void move()}>{t('SourceWriteback.apply')}</button>
-            <button type="button" className="button ghost" disabled={busy} onClick={() => setTransitions(null)}>{t('SourceWriteback.cancel')}</button>
-          </>
-        : <button type="button" className="button ghost" disabled={busy} aria-busy={busy || undefined} onClick={() => void loadStatuses()}>{t('SourceWriteback.changeStatus')}</button>}
-      {draft === null && view.comments && <button type="button" className="button ghost" disabled={busy} onClick={() => setDraft(report?.text ?? '')}>{t('SourceWriteback.writeComment')}</button>}
-      {planned && stage && !plan && <button type="button" className="button ghost" disabled={busy} onClick={() => void preview()}>{t(`SourceWriteback.preview.${stage}`)}</button>}
-    </div>
     {plan && <div className="source-writeback-plan" role="status">
       <span className="settings-field-label">{t(`SourceWriteback.planTitle.${plan.trigger}`)}{plan.dryRun ? t('SourceWriteback.planDryRun') : ''}</span>
       <span className="muted">{t('SourceWriteback.current', { status: plan.status })} · {t(`SourceWriteback.ownership.${plan.ownership}`)}</span>
@@ -127,18 +128,23 @@ export function SourceWritebackPanel({ target }: { target: SourceUpdateTarget })
     </div>}
     {report && <div className="source-writeback-report">
       <button type="button" className="link-button" aria-expanded={showReport} onClick={() => setShowReport(!showReport)}>{t('SourceWriteback.report', { time: dayAndTime(report.updatedAt) })}</button>
-      {report.outcome && <span className="muted">{t(`SourceWriteback.outcome.${report.outcome}`)}</span>}
+      {report.outcome && <span className="muted">{' · '}{t(`SourceWriteback.outcome.${report.outcome}`)}</span>}
       {showReport && <p className="source-writeback-report-text">{[report.text, report.verification, report.question, report.blocker].filter(Boolean).join('\n\n')}</p>}
     </div>}
-    {view.writes.length > 0 && <ul className="source-writeback-log">
-      {view.writes.slice(0, 10).map((write) => <li key={write.id} data-state={write.state}>
-        <span>{writeLabel(write)}</span>
-        <span className="muted">{t(`SourceWriteback.state.${write.state}`)} · {dayAndTime(write.createdAt)}</span>
-        {write.reason && <span className="muted">{write.reason}</span>}
-        {guardNote(write) && <span className="muted">{guardNote(write)}</span>}
-        {write.url && <a className="link-button" href={write.url} target="_blank" rel="noreferrer">{t('SourceWriteback.open')}</a>}
-        {(write.state === 'failed' || write.state === 'uncertain') && <button type="button" className="link-button" disabled={busy} onClick={() => void retry(write.id)}>{t('SourceWriteback.retry')}</button>}
-      </li>)}
+    {view.writes.length > 0 && <ul className="source-writeback-history">
+      {view.writes.slice(0, 10).map((write) => {
+        const notes = [write.reason, guardNote(write)].filter(Boolean).join(' · ')
+        return <li key={write.id} data-state={write.state}>
+          <span className="source-writeback-what">
+            <span>{writeLabel(write)}</span>
+            {write.url && <a className="link-button" href={write.url} target="_blank" rel="noreferrer">{t('SourceWriteback.open')}</a>}
+            {(write.state === 'failed' || write.state === 'uncertain') && <button type="button" className="link-button" disabled={busy} onClick={() => void retry(write.id)}>{t('SourceWriteback.retry')}</button>}
+          </span>
+          <span className="source-writeback-state">{t(`SourceWriteback.state.${write.state}`)}</span>
+          <time className="source-writeback-time" dateTime={new Date(write.createdAt).toISOString()}>{dayAndTime(write.createdAt)}</time>
+          {notes && <span className="source-writeback-note">{notes}</span>}
+        </li>
+      })}
     </ul>}
   </section>
 }

@@ -82,6 +82,8 @@ export class MobileConnection {
   readonly closed: Promise<string>
   onFrame: (frame: string) => void = () => {}
   private readonly link: MobileLink
+  private startupFrames: string[] | null = []
+  private starting: boolean = false
 
   constructor(welcome: Welcome, url: string, link: MobileLink, closed: Promise<string>) {
     this.welcome = welcome
@@ -90,12 +92,38 @@ export class MobileConnection {
     this.closed = closed
   }
 
+  // Once the initial notification listeners are installed. The first RPC also starts delivery.
+  startReceiving(): void {
+    const frames = this.startupFrames
+    if (this.starting || frames === null) return
+    this.starting = true
+    for (const frame of frames) this.deliver(frame)
+    this.startupFrames = null
+  }
+
+  receive(frame: string): void {
+    const frames = this.startupFrames
+    if (frames === null) this.deliver(frame)
+    else frames.push(frame)
+  }
+
   send(frame: string): void {
+    this.startReceiving()
     this.link.send(frame)
   }
 
   close(): void {
+    const frames = this.startupFrames
+    if (frames !== null) frames.length = 0
     this.link.close()
+  }
+
+  private deliver(frame: string): void {
+    try {
+      this.onFrame(frame)
+    } catch (error) {
+      console.error(`[antumi] a frame handler failed: ${String(error)}`)
+    }
   }
 }
 
@@ -114,10 +142,12 @@ class Incoming {
   private readonly waiting: Array<(value: Uint8Array | string | Error) => void> = []
   private ended: boolean = false
   // After the welcome every message goes here instead, in order.
-  sink: ((data: Uint8Array | string) => void) | null = null
+  private sink: ((data: Uint8Array | string) => void) | null = null
+  private stopped: boolean = false
   onEnd: (() => void) | null = null
 
   push(data: Uint8Array | string): void {
+    if (this.stopped) return
     const sink = this.sink
     if (sink !== null) {
       sink(data)
@@ -126,6 +156,23 @@ class Incoming {
     const resolve = this.waiting.shift()
     if (resolve !== undefined) resolve(data)
     else this.held.push(data)
+  }
+
+  pipe(sink: (data: Uint8Array | string) => void): void {
+    if (this.stopped) return
+    // Drain anything that arrived alongside welcome before attaching the live sink, so any
+    // re-entrant push while draining still queues in order behind buffered frames.
+    while (!this.stopped && this.held.length > 0) {
+      const next = this.held.shift()
+      if (next !== undefined) sink(next)
+    }
+    if (!this.stopped) this.sink = sink
+  }
+
+  stop(): void {
+    this.stopped = true
+    this.sink = null
+    this.held.length = 0
   }
 
   end(): void {
@@ -267,6 +314,7 @@ async function secure(opened: Opened, options: ConnectOptions): Promise<MobileCo
       else if (control.type === 'closing') throw new MobileConnectError(control.reason, control.reason === 'revoked' ? 'rejected' : 'unreachable')
     }
 
+    if (options.cancel !== undefined && options.cancel.cancelled) throw cancelled()
     let reason = 'lost'
     let markClosed: (value: string) => void = () => {}
     const closed = new Promise<string>((resolve) => {
@@ -274,13 +322,14 @@ async function secure(opened: Opened, options: ConnectOptions): Promise<MobileCo
     })
     const connection = new MobileConnection(welcome, opened.url, link, closed)
     incoming.onEnd = (): void => markClosed(reason)
-    incoming.sink = (data: Uint8Array | string): void => {
+    incoming.pipe((data: Uint8Array | string): void => {
       let frame: string | null
       try {
         frame = link.receive(binary(data))
       } catch {
         // Out of order, forged or too big: the link cannot go on.
-        socket.close()
+        incoming.stop()
+        connection.close()
         return
       }
       if (frame === null) return
@@ -289,18 +338,14 @@ async function secure(opened: Opened, options: ConnectOptions): Promise<MobileCo
         if (control.type === 'closing') reason = control.reason
         return
       }
-      try {
-        connection.onFrame(frame)
-      } catch (error) {
-        console.error(`[antumi] a frame handler failed: ${String(error)}`)
-      }
-    }
+      connection.receive(frame)
+    })
     if (incoming.isEnded) markClosed(reason)
-    if (options.cancel !== undefined && options.cancel.cancelled) throw cancelled()
     unhook()
     return connection
   } catch (error) {
     unhook()
+    incoming.stop()
     socket.close()
     if (options.cancel !== undefined && options.cancel.cancelled) throw cancelled()
     if (error instanceof MobileConnectError) throw error

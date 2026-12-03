@@ -242,6 +242,8 @@ export class PiRpc implements ChatDriver {
     return null
   }
 
+  supportsImageInput(): boolean { return this.model?.input?.includes('image') ?? false }
+
   send(text: string, images: readonly ChatImageFile[] = []): ChatOutgoing {
     if (!this.ready()) throw new Rejection('chat-starting', 'Pi 尚未就绪')
     if (this.turn) throw new Rejection('chat-busy', 'Pi 正在处理上一条消息')

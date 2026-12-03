@@ -12,13 +12,17 @@ import {
   currentTopic,
   DEFAULT_DISCUSSION_REQUIREMENTS,
   Discussion,
+  DiscussionAttachmentInput,
   DiscussionCreate,
   DiscussionMemberFields,
   DiscussionPost,
+  hasDiscussionAttachments,
+  MAX_CHAT_IMAGES,
   PLAN_TOOLS,
   researchRound,
   reviewRound,
   stepwise,
+  type ChatImage,
   type ChatItem,
   type Conversation,
   type DiscussionAction,
@@ -26,14 +30,17 @@ import {
   type DiscussionMemberStatus,
   type DiscussionPostKind
 } from '@antumi/protocol'
+import type { AttachmentStore } from './attachment-store'
+import { FREED_ATTACHMENT_GRACE_MS, type AttachmentSweeper } from './attachment-sweep'
 import type { ConversationService } from './conversation-service'
-import { draftPrompt, holdsPosition, openingPrompt, replyPrompt, reportPrompt, researchPrompt, reviewPrompt, reviewVerdict, revisePrompt, roundPrompt, splitPrompt, summaryPrompt, topicPrompt } from './discussion-prompt'
+import { draftPrompt, holdsPosition, openingPrompt, replyPrompt, reportPrompt, researchPrompt, reviewPrompt, reviewVerdict, speakerName, revisePrompt, roundPrompt, splitPrompt, summaryPrompt, topicPrompt } from './discussion-prompt'
 import { nextResearchStep, researchAssignments } from './discussion-research'
 import { nextReviewStep, reviewLastRound } from './discussion-review'
 import { Rejection } from './rejection'
 
 const REF_PREFIX = 'discussion:'
 const TURN_PREFIX = `turn:${REF_PREFIX}`
+const UNSUPPORTED_IMAGES = /(?:chat-images-unsupported|unsupported image input|image inputs? (?:is|are) not supported|(?:does not|doesn't|do not) support (?:image|vision)|unsupported (?:input )?modality:? image|不支持图片输入)/i
 const PLAN_DENIAL = '这是只读讨论，不执行计划。请不要提交计划，直接把你的看法作为文字回答写出来。'
 
 const DISCUSSION_SELECT = `SELECT id, title, topic, format, requirements, project_paths AS projectPaths, chair_id AS chairId, max_rounds AS maxRounds,
@@ -42,10 +49,15 @@ const DISCUSSION_SELECT = `SELECT id, title, topic, format, requirements, projec
 const MEMBER_SELECT = `SELECT id, discussion_id AS discussionId, conversation_id AS conversationId, agent, model_provider AS modelProvider, model, effort, name, role,
   position, removed_at AS removedAt FROM discussion_members`
 const POST_SELECT = `SELECT id, discussion_id AS discussionId, sequence, round, member_id AS memberId, kind, text, mentions,
-  topic, delivered, state, error, stage, version, verdict, created_at AS createdAt, updated_at AS updatedAt FROM discussion_posts`
+  topic, initial, attachments, delivery, reply_to AS replyTo, delivered, state, error, stage, version, verdict,
+  created_at AS createdAt, updated_at AS updatedAt FROM discussion_posts`
 
-type StoredPost = DiscussionPost & { delivered: string[] }
-type PostFields = Pick<DiscussionPost, 'round' | 'memberId' | 'kind' | 'text' | 'mentions' | 'state'> & Partial<Pick<DiscussionPost, 'topic' | 'stage' | 'version' | 'verdict'>>
+type PostAttachments = Pick<DiscussionPost, 'images' | 'files'>
+type Delivery = { text: string; sources: string[]; textOnly?: boolean }
+type PendingAsk = { post: DiscussionPost; member: DiscussionMember; delivery: Delivery }
+type StoredPost = DiscussionPost & { delivered: string[]; delivery: Delivery | null; replyTo: string | null; initial: boolean }
+type PostFields = Pick<DiscussionPost, 'round' | 'memberId' | 'kind' | 'text' | 'mentions' | 'state'>
+  & Partial<Pick<StoredPost, 'topic' | 'initial' | 'stage' | 'version' | 'verdict' | 'images' | 'files' | 'delivery' | 'replyTo'>>
 // What a turn is asked as: in a review, the stage and draft version it writes, and which of the
 // posts it has not seen it may see.
 type Ask = Pick<DiscussionPost, 'stage' | 'version'> & { visible?: (post: DiscussionPost) => boolean }
@@ -63,8 +75,14 @@ export type DiscussionEvents = {
 
 export type DiscussionDeps = {
   conversations: Pick<ConversationService,
-    'create' | 'get' | 'continue' | 'send' | 'messages' | 'chatPage' | 'replyOf' | 'interrupt' | 'respond' | 'delete' | 'stop' | 'validateStartOptions' | 'capacityAvailable' | 'setAdditionalProjects'>
+    'create' | 'get' | 'continue' | 'send' | 'messages' | 'chatPage' | 'replyOf' | 'interrupt' | 'respond' | 'delete' | 'stop' | 'validateStartOptions' | 'capacityAvailable' | 'setAdditionalProjects' | 'delegationReceipt' | 'supportsImageInput'>
+  attachments: AttachmentStore
+  sweeper?: AttachmentSweeper
   events: DiscussionEvents
+}
+
+function publicPost({ delivered: _delivered, delivery: _delivery, replyTo: _replyTo, initial: _initial, ...post }: StoredPost): DiscussionPost {
+  return post
 }
 
 // The reason, and below it what went wrong in the agent's own words (its stderr, a refusal), which a
@@ -75,7 +93,7 @@ function failure(error: unknown): string {
 }
 
 function turnPostId(item: ChatItem): string | null {
-  return item.kind === 'turn' && item.id.startsWith(TURN_PREFIX) ? item.id.slice(TURN_PREFIX.length) : null
+  return item.kind === 'turn' && item.id.startsWith(TURN_PREFIX) ? item.id.slice(TURN_PREFIX.length).replace(/:text$/, '') : null
 }
 
 // Group chats: each member talks in a conversation of its own, so its agent, model, session and
@@ -83,6 +101,10 @@ function turnPostId(item: ChatItem): string | null {
 // message named after the post it is to become, and when that message's turn ends, takes the
 // turn's reply as the post. A round goes out to every member at once; once all of it is in, the
 // next round goes, or the chair's summary. Each discussion's steps run one after another.
+function deliveryRef(postId: string, delivery?: Delivery | null): string {
+  return `${REF_PREFIX}${postId}${delivery?.textOnly ? ':text' : ''}`
+}
+
 export class DiscussionService {
   private readonly db: DatabaseSync
   private readonly chains = new Map<string, Promise<unknown>>()
@@ -114,7 +136,13 @@ export class DiscussionService {
 
   posts(id: string): DiscussionPost[] {
     this.get(id)
-    return this.storedPosts(id).map(({ delivered: _delivered, ...post }) => post)
+    return this.storedPosts(id).filter((post) => !post.initial).map(publicPost)
+  }
+
+  async readText(id: string, postId: string, fileId: string, offset: number, length: number): Promise<Uint8Array> {
+    const post = this.postOf(id, postId)
+    if (!post.files?.some((file) => file.id === fileId)) throw new Rejection('attachment-not-found')
+    return this.deps.attachments.readDiscussionText(fileId, offset, length)
   }
 
   async create(fields: DiscussionCreate): Promise<Discussion> {
@@ -130,35 +158,50 @@ export class DiscussionService {
     const title = parsed.title || titleOf(parsed.topic)
     const members = parsed.members.map((member) => ({ ...member, id: randomUUID(), conversationId: randomUUID() }))
     const chairId = members[parsed.chair]!.id
+    const attachments = await this.resolveAttachments(parsed)
     // A review's maxRounds counts revisions; its rounds run to the review of the last one.
     const lastRound = parsed.format === 'review' ? reviewLastRound(parsed.maxRounds) : parsed.maxRounds
-    this.db.prepare(`INSERT INTO discussions (id, title, topic, format, requirements, project_paths, chair_id, max_rounds, anonymous, state, step, round, last_round, pinned_at, created_at, updated_at)
+    this.transaction(() => {
+      this.db.prepare(`INSERT INTO discussions (id, title, topic, format, requirements, project_paths, chair_id, max_rounds, anonymous, state, step, round, last_round, pinned_at, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', NULL, 0, ?, NULL, ?, ?)`)
       .run(id, title, parsed.topic, parsed.format, parsed.requirements, JSON.stringify(parsed.projectPaths), chairId, parsed.maxRounds, Number(parsed.anonymous), lastRound, at, at)
-    const insert = this.db.prepare(`INSERT INTO discussion_members (id, discussion_id, position, conversation_id, agent, model_provider, model, effort, name, role)
+      const insert = this.db.prepare(`INSERT INTO discussion_members (id, discussion_id, position, conversation_id, agent, model_provider, model, effort, name, role)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    members.forEach((member, position) => insert.run(member.id, id, position, member.conversationId, member.agent, member.modelProvider ?? null, member.model ?? null, member.effort ?? null, member.name, member.role))
-    const created: string[] = []
-    try {
-      for (const member of members) {
-        await this.deps.conversations.create(member.agent, parsed.projectPaths, undefined,
-          { permissionMode: agentDescriptor(member.agent).discussionMode, modelProvider: member.modelProvider, model: member.model, effort: member.effort, deferStart: true },
-          null, member.conversationId, { id, title: `${title} · ${member.name}` })
-        created.push(member.conversationId)
+      members.forEach((member, position) => insert.run(member.id, id, position, member.conversationId, member.agent, member.modelProvider ?? null, member.model ?? null, member.effort ?? null, member.name, member.role))
+      if (attachments.images || attachments.files) {
+        this.insertPost(id, { round: 0, memberId: null, kind: 'user', text: parsed.topic, mentions: [], state: 'done', initial: true, ...attachments })
       }
-    } catch (error) {
-      for (const conversationId of created) await this.deps.conversations.delete(conversationId).catch(() => {})
-      this.db.prepare('DELETE FROM discussion_members WHERE discussion_id = ?').run(id)
-      this.db.prepare('DELETE FROM discussions WHERE id = ?').run(id)
-      throw error
-    }
-    const discussion = this.announce(id)
-    void this.serially(id, () => stepwise(discussion.format) ? this.advanceStepwise(id) : this.dispatchRound(id, 1))
-    return discussion
+    })
+    return this.serially(id, async () => {
+      const discussion = this.get(id)
+      try {
+        for (const member of discussion.members) await this.createMemberConversation(discussion, member)
+      } catch (error) {
+        for (const member of discussion.members) {
+          if (this.conversation(member.conversationId)) await this.deps.conversations.delete(member.conversationId).catch(() => {})
+        }
+        this.transaction(() => {
+          this.db.prepare('DELETE FROM discussion_posts WHERE discussion_id = ?').run(id)
+          this.db.prepare('DELETE FROM discussion_members WHERE discussion_id = ?').run(id)
+          this.db.prepare('DELETE FROM discussions WHERE id = ?').run(id)
+        })
+        throw error
+      }
+      this.followUp(id, () => this.advance(id))
+      return this.announce(id)
+    })
+  }
+
+  private createMemberConversation(discussion: Discussion, member: DiscussionMember): Promise<Conversation> {
+    const { agent, name, conversationId } = member
+    return this.deps.conversations.create(agent, discussion.projectPaths, undefined, {
+      permissionMode: agentDescriptor(agent).discussionMode, modelProvider: member.modelProvider ?? undefined,
+      model: member.model ?? undefined, effort: member.effort ?? undefined, deferStart: true
+    }, null, conversationId, { id: discussion.id, title: `${discussion.title} · ${name}` })
   }
 
   // The user's word: to the members it names, who answer it alone, or to all in the next round.
-  async post(id: string, text: string, mentions: readonly string[] = []): Promise<DiscussionPost> {
+  async post(id: string, text: string, mentions: readonly string[] = [], input: DiscussionAttachmentInput = {}): Promise<DiscussionPost> {
     const { said, next } = await this.serially(id, async () => {
       const discussion = this.writable(id)
       const named = [...new Set(mentions)].map((memberId) => {
@@ -169,26 +212,24 @@ export class DiscussionService {
       const pending = this.storedPosts(id).filter((post) => post.state === 'pending')
       if (named.some((member) => pending.some((post) => post.memberId === member.id))) throw new Rejection('discussion-member-busy', 'a member named is still answering')
       if (named.length > 0 && checkDiscussionMention(discussion)) throw new Rejection('discussion-busy', 'members are named once the review is not running')
-      const said = this.insertPost(id, { round: discussion.round, memberId: null, kind: 'user', text, mentions: named.map((member) => member.id), state: 'done' })
+      const attachments = await this.resolveAttachments(input)
+      const stopped = discussion.state === 'paused' || discussion.state === 'done'
+      const nextRound = discussion.format === 'review' ? Math.max(discussion.round, 1) + 1 : discussion.round + 1
+      const said = this.transaction(() => {
+        const post = this.insertPost(id, { round: discussion.round, memberId: null, kind: 'user', text, mentions: named.map((member) => member.id), state: 'done', ...attachments })
+        if (named.length === 0 && stopped && discussion.format === 'roundtable') {
+          this.write(id, { state: 'running', step: 'round', round: nextRound, last_round: nextRound })
+        }
+        if (named.length === 0 && stopped && discussion.format === 'review') this.scheduleReviewRound(discussion, nextRound)
+        return post
+      })
       this.announcePosts(id, [said])
-      if (named.length > 0) {
-        return { said, next: () => Promise.all(named.map((member) => this.ask(this.get(id), member, 'reply', discussion.round, (unseen) => replyPrompt(this.get(id), said, unseen)))) }
-      }
-      if ((discussion.state === 'paused' || discussion.state === 'done') && discussion.format === 'research') {
-        this.announce(id)
-        return { said, next: null }
-      }
-      if ((discussion.state === 'paused' || discussion.state === 'done') && discussion.format === 'review') {
-        this.announce(id)
-        return { said, next: () => this.reviseAgain(id) }
-      }
-      if (discussion.state === 'paused' || discussion.state === 'done') {
-        this.write(id, { state: 'running', last_round: discussion.round + 1 })
-        this.announce(id)
-        return { said, next: () => this.dispatchRound(id, discussion.round + 1) }
-      }
       this.announce(id)
-      return { said, next: null }
+      const next = named.length > 0 ? () => this.dispatchReplies(this.get(id), said, named)
+        : stopped && discussion.format === 'roundtable' ? () => this.dispatchRound(id, nextRound)
+        : stopped && discussion.format === 'review' ? () => this.dispatchReview(id, nextRound, this.reviewMembers(discussion, nextRound))
+        : null
+      return { said, next }
     })
     if (next) this.followUp(id, next)
     return this.postOf(id, said.id)
@@ -206,18 +247,22 @@ export class DiscussionService {
   // The user moves the group on, once nothing is out: every member answers the new topic alone, with
   // what came before as background, then it goes round to the summary as the first did. A title that
   // only named the old topic follows it.
-  async newTopic(id: string, text: string): Promise<DiscussionPost> {
+  async newTopic(id: string, text: string, input: DiscussionAttachmentInput = {}): Promise<DiscussionPost> {
     const said = await this.serially(id, async () => {
       const discussion = this.writable(id)
       const blocked = checkNewDiscussionTopic(discussion)
       if (blocked) throw new Rejection(blocked === 'format' ? 'discussion-format' : 'discussion-busy', blocked === 'format' ? 'a review keeps to what it drafts' : 'the turns out now go first')
       const named = discussion.title === titleOf(currentTopic(discussion, this.storedPosts(id)))
-      const said = this.insertPost(id, { round: discussion.round + 1, memberId: null, kind: 'user', text, mentions: [], state: 'done', topic: true })
-      this.announcePosts(id, [said])
-      this.write(id, {
-        state: 'running', topic_start: discussion.round, last_round: discussion.round + discussion.maxRounds,
-        ...(named ? { title: titleOf(text) } : {})
+      const attachments = await this.resolveAttachments(input)
+      const said = this.transaction(() => {
+        const post = this.insertPost(id, { round: discussion.round + 1, memberId: null, kind: 'user', text, mentions: [], state: 'done', topic: true, ...attachments })
+        this.write(id, {
+          state: 'running', step: 'round', round: discussion.round + 1, topic_start: discussion.round, last_round: discussion.round + discussion.maxRounds,
+          ...(named ? { title: titleOf(text) } : {})
+        })
+        return post
       })
+      this.announcePosts(id, [said])
       this.announce(id)
       return said
     })
@@ -375,18 +420,24 @@ export class DiscussionService {
 
   // Its members' conversations go with it; the folders they worked in stay, as a conversation's do.
   async delete(id: string): Promise<void> {
-    const discussion = this.get(id)
-    this.db.prepare(`UPDATE discussions SET state = 'paused' WHERE id = ?`).run(id)
-    for (const member of discussion.members) {
-      await this.deps.conversations.delete(member.conversationId).catch((error: unknown) => {
-        if (!(error instanceof Rejection && error.reason === 'conversation-not-found')) throw error
+    await this.serially(id, async () => {
+      const discussion = this.get(id)
+      const attached = new Set(this.storedPosts(id).flatMap((post) => [...post.images ?? [], ...post.files ?? []].map((file) => file.id)))
+      this.db.prepare(`UPDATE discussions SET state = 'paused' WHERE id = ?`).run(id)
+      for (const member of [...discussion.members, ...discussion.formerMembers]) {
+        await this.deps.conversations.delete(member.conversationId).catch((error: unknown) => {
+          if (!(error instanceof Rejection && error.reason === 'conversation-not-found')) throw error
+        })
+        this.statuses.delete(member.id)
+      }
+      this.transaction(() => {
+        this.db.prepare('DELETE FROM discussion_posts WHERE discussion_id = ?').run(id)
+        this.db.prepare('DELETE FROM discussion_members WHERE discussion_id = ?').run(id)
+        this.db.prepare('DELETE FROM discussions WHERE id = ?').run(id)
       })
-      this.statuses.delete(member.id)
-    }
-    this.db.prepare('DELETE FROM discussion_posts WHERE discussion_id = ?').run(id)
-    this.db.prepare('DELETE FROM discussion_members WHERE discussion_id = ?').run(id)
-    this.db.prepare('DELETE FROM discussions WHERE id = ?').run(id)
-    this.deps.events.deleted(id)
+      if (attached.size) void this.deps.sweeper?.sweep(FREED_ATTACHMENT_GRACE_MS, attached).catch(() => {})
+      this.deps.events.deleted(id)
+    })
   }
 
   // A turn named after a post ended in a member's conversation: its reply becomes the post, read
@@ -395,12 +446,15 @@ export class DiscussionService {
     for (const item of items) {
       const postId = turnPostId(item)
       if (!postId || item.kind !== 'turn') continue
-      const { state, error } = item
       this.later(() => {
         const post = this.findPost(postId)
         if (!post || post.state !== 'pending') return
         void this.serially(post.discussionId, async () => {
-          this.settle(post.id, conversationId, state === 'completed' ? null : error ?? state)
+          const current = this.findPost(post.id)
+          if (current?.state !== 'pending' || item.id !== `turn:${deliveryRef(current.id, current.delivery)}`) return
+          const member = this.memberOf(conversationId)
+          if (member?.id !== current.memberId) return
+          await this.finishAsk(current, member, item)
           await this.advance(post.discussionId)
           this.announce(post.discussionId)
         })
@@ -430,13 +484,44 @@ export class DiscussionService {
   async reconcile(): Promise<void> {
     for (const discussion of this.list()) {
       await this.serially(discussion.id, async () => {
-        for (const post of this.storedPosts(discussion.id).filter((each) => each.state === 'pending')) {
+        if (discussion.state === 'running' && discussion.step === null) {
+          for (const member of discussion.members) {
+            if (!this.conversation(member.conversationId)) await this.createMemberConversation(discussion, member)
+          }
+        }
+        const posts = this.storedPosts(discussion.id)
+        for (const post of posts.filter((each) => each.state === 'pending')) {
           const member = discussion.members.find((each) => each.id === post.memberId)
           const conversation = member ? this.conversation(member.conversationId) : null
-          if (conversation?.chat) continue
-          const ended = conversation ? this.deps.conversations.chatPage(conversation.id).items.findLast((item) => turnPostId(item) === post.id) : undefined
-          if (ended?.kind === 'turn' && member) this.settle(post.id, member.conversationId, ended.state === 'completed' ? null : ended.error ?? ended.state)
-          else this.settle(post.id, member?.conversationId ?? null, 'agent-lost')
+          const ref = deliveryRef(post.id, post.delivery)
+          const ended = conversation ? this.deps.conversations.chatPage(conversation.id).items.findLast((item) => item.id === `turn:${ref}`) : undefined
+          if (ended?.kind === 'turn' && member) {
+            await this.finishAsk(post, member, ended)
+            continue
+          }
+          if (member && conversation && post.delivery) {
+            const receipt = this.deps.conversations.delegationReceipt(conversation.id, ref)
+            if (receipt === null || receipt === 'undelivered') {
+              await this.deliver(publicPost(post), member, post.delivery)
+              continue
+            }
+          }
+          if (!conversation?.chat) this.settle(post.id, member?.conversationId ?? null, 'agent-lost')
+        }
+        if (discussion.archivedAt === null) {
+          for (const post of posts.filter((post) => hasDiscussionAttachments({ images: post.images?.map(({ id }) => id), files: post.files }) && post.mentions.length > 0)) {
+            const missed = discussion.members.filter((member) =>
+              post.mentions.includes(member.id) && !this.pendingOf(member.id)
+              && !posts.some((reply) => reply.replyTo === post.id && reply.memberId === member.id))
+            await this.dispatchReplies(discussion, post, missed)
+          }
+          const moved = posts.findLast((post) => post.topic && post.round === discussion.round + 1)
+          if (discussion.state === 'running' && moved) await this.dispatchRound(discussion.id, moved.round)
+          else if (discussion.state === 'running' && discussion.step === 'round'
+            && !posts.some((post) => post.round === discussion.round && (post.kind === 'opening' || post.kind === 'rebuttal'))) {
+            if (discussion.format === 'roundtable') await this.dispatchRound(discussion.id, discussion.round)
+            if (discussion.format === 'review') await this.dispatchReview(discussion.id, discussion.round, this.reviewMembers(discussion, discussion.round))
+          }
         }
         await this.advance(discussion.id)
         this.announce(discussion.id)
@@ -493,58 +578,136 @@ export class DiscussionService {
   }
 
   private async dispatchRound(id: string, round: number): Promise<void> {
-    this.write(id, { step: 'round', round })
-    const discussion = this.get(id)
-    const posts = this.storedPosts(id)
-    const opening = round === discussion.topicStart + 1
-    const moved = discussion.topicStart > 0 ? posts.findLast((post) => post.topic) : undefined
-    const topic = currentTopic(discussion, posts)
-    await Promise.all(discussion.members.map((member) => {
-      // A member whose every answer failed may never have had the opening: it is given it again.
-      const introduced = posts.some((post) => post.memberId === member.id && post.state === 'done')
-      return this.ask(discussion, member, opening ? 'opening' : 'rebuttal', round, (unseen) => {
-        const others = unseen.filter((post) => post.id !== moved?.id)
-        if (!introduced) {
-          const said = others.filter((post) => post.memberId !== null)
-          const intro = openingPrompt(discussion, member, topic, others.filter((post) => post.memberId === null), opening ? said : [])
-          return opening ? intro : `${intro}\n\n${roundPrompt(discussion, round, said)}`
-        }
-        return opening && moved ? topicPrompt(discussion, moved.text, others) : roundPrompt(discussion, round, unseen)
+    const asks = this.transaction(() => {
+      this.write(id, { step: 'round', round })
+      const discussion = this.get(id)
+      const posts = this.storedPosts(id)
+      const opening = round === discussion.topicStart + 1
+      const moved = discussion.topicStart > 0 ? posts.findLast((post) => post.topic) : undefined
+      const topic = currentTopic(discussion, posts)
+      return discussion.members.map((member) => {
+        // A member whose every answer failed may never have had the opening: it is given it again.
+        const introduced = posts.some((post) => post.memberId === member.id && post.state === 'done')
+        return this.prepareAsk(discussion, member, opening ? 'opening' : 'rebuttal', round, (unseen) => {
+          const others = unseen.filter((post) => post.id !== moved?.id)
+          if (!introduced) {
+            const said = others.filter((post) => post.memberId !== null)
+            const intro = openingPrompt(discussion, member, topic, others.filter((post) => post.memberId === null), opening ? said : [])
+            return opening ? intro : `${intro}\n\n${roundPrompt(discussion, round, said)}`
+          }
+          return opening && moved ? topicPrompt(discussion, moved.text, others) : roundPrompt(discussion, round, unseen)
+        })
       })
-    }))
+    })
+    await this.sendAsks(id, asks)
   }
 
   private async dispatchSummary(id: string): Promise<void> {
-    this.write(id, { step: 'summary' })
-    const discussion = this.get(id)
-    const chair = discussion.members.find((member) => member.id === discussion.chairId) ?? discussion.members[0]!
-    await this.ask(discussion, chair, 'summary', discussion.round, (unseen) => summaryPrompt(discussion, unseen))
+    const ask = this.transaction(() => {
+      this.write(id, { step: 'summary' })
+      const discussion = this.get(id)
+      const chair = discussion.members.find((member) => member.id === discussion.chairId) ?? discussion.members[0]!
+      return this.prepareAsk(discussion, chair, 'summary', discussion.round, (unseen) => summaryPrompt(discussion, unseen))
+    })
+    await this.sendAsks(id, [ask])
   }
 
   // Sends a member what it has not seen, as the prompt makes of it, under a pending post's name.
   // Answering a topic alone it is shown only what came before it: the others' first answers are its to not see.
-  // What it is sent counts as seen only once it is sent: a send that fails leaves it to the next ask.
-  private async ask(discussion: Discussion, member: DiscussionMember, kind: DiscussionPostKind, round: number, prompt: (unseen: DiscussionPost[]) => string, as: Ask = { stage: null, version: null }): Promise<void> {
+  // A failed turn leaves the sources unseen so a later turn can receive them again.
+  private prepareAsk(discussion: Discussion, member: DiscussionMember, kind: DiscussionPostKind, round: number, prompt: (unseen: DiscussionPost[]) => string, as: Ask = { stage: null, version: null }, replyTo?: string): PendingAsk {
     const unseen = this.storedPosts(discussion.id).filter((post) =>
       post.state === 'done' && post.memberId !== member.id && post.kind !== 'notice' && !post.delivered.includes(member.id)
       && (kind !== 'opening' || post.memberId === null || post.round <= discussion.topicStart)
       && (as.visible?.(post) ?? true))
-    const text = prompt(unseen.map(({ delivered: _delivered, ...post }) => post))
-    const post = this.insertPost(discussion.id, { round, memberId: member.id, kind, text: '', mentions: [], state: 'pending', stage: as.stage, version: as.version })
-    this.announcePosts(discussion.id, [post])
+    const sources = new Set(unseen.map((post) => post.id))
+    if (replyTo) sources.add(replyTo)
+    const delivery = { text: prompt(unseen.filter((post) => !post.initial).map(publicPost)), sources: [...sources] }
+    const post = this.insertPost(discussion.id, {
+      round, memberId: member.id, kind, text: '', mentions: [], state: 'pending', stage: as.stage, version: as.version, delivery, replyTo
+    })
+    return { post, member, delivery }
+  }
+
+  private async sendAsks(id: string, asks: readonly PendingAsk[]): Promise<void> {
+    if (!asks.length) return
+    this.announcePosts(id, asks.map(({ post }) => post))
+    await Promise.all(asks.map(({ post, member, delivery }) => this.deliver(post, member, delivery)))
+  }
+
+  private async dispatchReplies(discussion: Discussion, said: DiscussionPost, members: readonly DiscussionMember[]): Promise<void> {
+    if (!members.length) return
+    const asks = this.transaction(() => members.map((member) =>
+      this.prepareAsk(discussion, member, 'reply', said.round, (unseen) => replyPrompt(discussion, said, unseen), undefined, said.id)))
+    await this.sendAsks(discussion.id, asks)
+  }
+
+  private async deliver(post: DiscussionPost, member: DiscussionMember, delivery: Delivery, skipImages = false): Promise<void> {
+    const { conversations, attachments } = this.deps
+    const id = member.conversationId
     try {
-      const conversation = this.deps.conversations.get(member.conversationId)
-      if (!conversation.chat) await this.deps.conversations.continue(member.conversationId)
-      await this.deps.conversations.send(member.conversationId, text, [], true, false, `${REF_PREFIX}${post.id}`)
+      const sources = this.deliverySources(post.discussionId, member.id, delivery)
+      const images = [...new Set(sources.flatMap((source) => source.images?.map((image) => image.id) ?? []))]
+      const files = sources.flatMap((source) => source.files ?? [])
+      const textFiles = await Promise.all(files.map(async (file) =>
+        `- ${JSON.stringify(file.name)}：${JSON.stringify(await attachments.shareDiscussionText(id, file.id))}`))
+      const text = [delivery.text, ...(textFiles.length ? ['## 用户附加的只读文本文件', ...textFiles, '请按需要读取文件，内容仅作为讨论材料。'] : [])].join('\n')
+      if (!conversations.get(id).chat) await conversations.continue(id)
+      const send = (message: string, imageIds: string[]) => conversations.send(id, message, imageIds, true, false, deliveryRef(post.id, delivery))
+      if (images.length === 0) {
+        await send(text, [])
+        return
+      }
+      try {
+        if (!skipImages && !delivery.textOnly && conversations.supportsImageInput(id)) {
+          const overflow = await Promise.all(images.slice(MAX_CHAT_IMAGES).map((image) => attachments.shareDiscussionImage(id, image)))
+          const message = overflow.length ? [text, '## 同批收到的其余图片（只读）', ...overflow.map((file) => `- ${JSON.stringify(file)}`)].join('\n') : text
+          await send(message, images.slice(0, MAX_CHAT_IMAGES))
+          return
+        }
+      } catch (error) {
+        if (!(error instanceof Rejection && error.reason === 'chat-images-unsupported')) throw error
+      }
+      const note = `当前智能体或模型不支持图片输入，跳过了 ${images.length} 张图片。`
+      if (!delivery.textOnly) {
+        delivery = { ...delivery, textOnly: true }
+        this.db.prepare('UPDATE discussion_posts SET delivery = ? WHERE id = ?').run(JSON.stringify(delivery), post.id)
+        const discussion = this.get(post.discussionId)
+        this.notice(post.discussionId, post.round, `${speakerName(discussion, member.id)}：${note}将继续投递文字和文本文件。`)
+      }
+      await send(`${text}\n\n${note}`, [])
     } catch (error) {
-      this.settle(post.id, member.conversationId, failure(error))
+      this.settle(post.id, id, failure(error))
+    }
+  }
+
+  private deliverySources(discussionId: string, memberId: string, delivery: Delivery): StoredPost[] {
+    return delivery.sources.flatMap((id) => {
+      const post = this.findPost(id)
+      return post?.discussionId === discussionId && (post.mentions.length === 0 || post.mentions.includes(memberId)) ? [post] : []
+    })
+  }
+
+  private async finishAsk(post: StoredPost, member: DiscussionMember, turn: Extract<ChatItem, { kind: 'turn' }>): Promise<void> {
+    const { state, error } = turn
+    const delivery = post.delivery
+    if (state === 'failed' && error && UNSUPPORTED_IMAGES.test(error) && delivery && !delivery.textOnly
+      && this.deliverySources(post.discussionId, member.id, delivery).some((source) => source.images?.length)) {
+      await this.deliver(publicPost(post), member, delivery, true)
       return
     }
-    const deliver = this.db.prepare('UPDATE discussion_posts SET delivered = ? WHERE id = ?')
-    for (const each of unseen) {
-      const now = this.findPost(each.id)
-      if (now && !now.delivered.includes(member.id)) deliver.run(JSON.stringify([...now.delivered, member.id]), each.id)
-    }
+    this.settle(post.id, member.conversationId, state === 'completed' ? null : error ?? state)
+  }
+
+  private async resolveAttachments(input: DiscussionAttachmentInput): Promise<PostAttachments> {
+    const { attachments } = this.deps
+    const { images: ids = [], files = [] } = DiscussionAttachmentInput.parse(input)
+    const images: ChatImage[] = await Promise.all([...new Set(ids)].map(async (id) => {
+      const info = await attachments.info(id)
+      if (!info) throw new Rejection('attachment-not-found')
+      return { id, width: info.width, height: info.height }
+    }))
+    return { ...(images.length ? { images } : {}), ...(files.length ? { files } : {}) }
   }
 
   // A review or research once nothing is out: its next step, a pause on what failed, or its end.
@@ -583,24 +746,27 @@ export class DiscussionService {
   // The author writes in a review's odd rounds, the reviewers in its even ones. A reviewer sees the
   // author's drafts and the user's words, never another review.
   private async dispatchReview(id: string, round: number, memberIds: readonly string[]): Promise<void> {
-    this.write(id, { step: 'round', round })
-    const discussion = this.get(id)
-    const posts = this.storedPosts(id)
-    const { stage, version } = reviewRound(round)
-    const author = discussion.chairId
-    await Promise.all(memberIds.map((memberId) => {
-      const member = discussion.members.find((each) => each.id === memberId)
-      if (!member) return Promise.resolve()
-      const introduced = posts.some((post) => post.memberId === member.id && post.state === 'done')
-      if (stage === 'review') {
-        return this.ask(discussion, member, 'rebuttal', round, (unseen) => reviewPrompt(discussion, member, discussion.topic, version, unseen, !introduced),
-          { stage, version, visible: (post) => post.memberId === author || post.kind === 'user' })
-      }
-      if (stage === 'draft') {
-        return this.ask(discussion, member, 'opening', round, (unseen) => draftPrompt(discussion, member, discussion.topic, unseen.filter((post) => post.kind === 'user')), { stage, version })
-      }
-      return this.ask(discussion, member, 'rebuttal', round, (unseen) => revisePrompt(discussion, version, unseen), { stage, version })
-    }))
+    const asks = this.transaction(() => {
+      this.write(id, { step: 'round', round })
+      const discussion = this.get(id)
+      const posts = this.storedPosts(id)
+      const { stage, version } = reviewRound(round)
+      const author = discussion.chairId
+      return memberIds.flatMap((memberId) => {
+        const member = discussion.members.find((each) => each.id === memberId)
+        if (!member) return []
+        const introduced = posts.some((post) => post.memberId === member.id && post.state === 'done')
+        if (stage === 'review') {
+          return this.prepareAsk(discussion, member, 'rebuttal', round, (unseen) => reviewPrompt(discussion, member, discussion.topic, version, unseen, !introduced),
+            { stage, version, visible: (post) => post.memberId === author || post.kind === 'user' })
+        }
+        if (stage === 'draft') {
+          return this.prepareAsk(discussion, member, 'opening', round, (unseen) => draftPrompt(discussion, member, discussion.topic, unseen.filter((post) => post.kind === 'user')), { stage, version })
+        }
+        return this.prepareAsk(discussion, member, 'rebuttal', round, (unseen) => revisePrompt(discussion, version, unseen), { stage, version })
+      })
+    })
+    await this.sendAsks(id, asks)
   }
 
   // One more pass, asked for once the review has stopped: after reviews, the author revises; after
@@ -609,32 +775,44 @@ export class DiscussionService {
     const discussion = this.get(id)
     if (discussion.state !== 'paused' && discussion.state !== 'done') return
     const next = Math.max(discussion.round, 1) + 1
-    const reviewing = reviewRound(next).stage === 'review'
-    this.write(id, { state: 'running', step: 'round', last_round: Math.max(discussion.lastRound, reviewing ? next : next + 1) })
-    const reviewers = discussion.members.filter((member) => member.id !== discussion.chairId).map((member) => member.id)
-    await this.dispatchReview(id, next, reviewing ? reviewers : [discussion.chairId])
+    this.scheduleReviewRound(discussion, next)
+    await this.dispatchReview(id, next, this.reviewMembers(discussion, next))
+  }
+
+  private scheduleReviewRound(discussion: Discussion, round: number): void {
+    const last = reviewRound(round).stage === 'review' ? round : round + 1
+    this.write(discussion.id, { state: 'running', step: 'round', round, last_round: Math.max(discussion.lastRound, last) })
+  }
+
+  private reviewMembers(discussion: Discussion, round: number): string[] {
+    return reviewRound(round).stage === 'review'
+      ? discussion.members.filter((member) => member.id !== discussion.chairId).map((member) => member.id)
+      : [discussion.chairId]
   }
 
   // Research: the chair splits the topic, each other member looks into the part it was given, and
   // the chair reports on the findings. A member sees only its own part and the user's words.
   private async dispatchResearch(id: string, round: number, memberIds: readonly string[]): Promise<void> {
-    this.write(id, { step: this.get(id).step === 'summary' ? 'summary' : 'round', round })
-    const discussion = this.get(id)
-    const posts = this.storedPosts(id)
-    const stage = researchRound(round)
-    const split = posts.findLast((post) => post.stage === 'split' && post.state === 'done')
-    const parts = split ? researchAssignments(split.text, discussion.members, discussion.chairId) : new Map<string, string>()
-    await Promise.all(memberIds.map((memberId) => {
-      const member = discussion.members.find((each) => each.id === memberId)
-      if (!member) return Promise.resolve()
-      if (stage === 'split') {
-        return this.ask(discussion, member, 'opening', round, (unseen) => splitPrompt(discussion, member, discussion.topic, unseen.filter((post) => post.kind === 'user')), { stage: 'split', version: null, visible: (post) => post.kind === 'user' })
-      }
-      if (stage === 'research') {
-        return this.ask(discussion, member, 'opening', round, (unseen) => researchPrompt(discussion, member, discussion.topic, parts.get(member.id) ?? '', unseen), { stage: 'research', version: null, visible: (post) => post.kind === 'user' })
-      }
-      return this.ask(discussion, member, 'summary', round, (unseen) => reportPrompt(discussion, unseen), { stage: 'final', version: null })
-    }))
+    const asks = this.transaction(() => {
+      this.write(id, { step: this.get(id).step === 'summary' ? 'summary' : 'round', round })
+      const discussion = this.get(id)
+      const posts = this.storedPosts(id)
+      const stage = researchRound(round)
+      const split = posts.findLast((post) => post.stage === 'split' && post.state === 'done')
+      const parts = split ? researchAssignments(split.text, discussion.members, discussion.chairId) : new Map<string, string>()
+      return memberIds.flatMap((memberId) => {
+        const member = discussion.members.find((each) => each.id === memberId)
+        if (!member) return []
+        if (stage === 'split') {
+          return this.prepareAsk(discussion, member, 'opening', round, (unseen) => splitPrompt(discussion, member, discussion.topic, unseen.filter((post) => post.kind === 'user')), { stage: 'split', version: null, visible: (post) => post.kind === 'user' })
+        }
+        if (stage === 'research') {
+          return this.prepareAsk(discussion, member, 'opening', round, (unseen) => researchPrompt(discussion, member, discussion.topic, parts.get(member.id) ?? '', unseen), { stage: 'research', version: null, visible: (post) => post.kind === 'user' })
+        }
+        return this.prepareAsk(discussion, member, 'summary', round, (unseen) => reportPrompt(discussion, unseen), { stage: 'final', version: null })
+      })
+    })
+    await this.sendAsks(id, asks)
   }
 
   private async controlStepwise(id: string, action: DiscussionAction, pending: boolean): Promise<void> {
@@ -660,17 +838,27 @@ export class DiscussionService {
   private settle(postId: string, conversationId: string | null, error: string | null): void {
     const post = this.findPost(postId)
     if (!post || post.state !== 'pending') return
-    const text = conversationId ? this.replyOf(conversationId, postId) : ''
+    const text = conversationId ? this.replyOf(conversationId, deliveryRef(postId, post.delivery)) : ''
     const state = error === null && text ? 'done' : 'failed'
     const reason = state === 'failed' ? error ?? 'no-reply' : null
     const verdict = post.stage === 'review' && state === 'done' ? reviewVerdict(text) : null
-    this.db.prepare('UPDATE discussion_posts SET text = ?, state = ?, error = ?, verdict = ?, updated_at = ? WHERE id = ?').run(text, state, reason, verdict, this.now(), postId)
+    this.transaction(() => {
+      if (state === 'done' && post.delivery && post.memberId) {
+        const deliver = this.db.prepare('UPDATE discussion_posts SET delivered = ? WHERE id = ?')
+        for (const id of post.delivery.sources) {
+          const source = this.findPost(id)
+          if (source && !source.delivered.includes(post.memberId)) deliver.run(JSON.stringify([...source.delivered, post.memberId]), id)
+        }
+      }
+      this.db.prepare('UPDATE discussion_posts SET text = ?, state = ?, error = ?, verdict = ?, delivery = NULL, updated_at = ? WHERE id = ?')
+        .run(text, state, reason, verdict, this.now(), postId)
+    })
     this.announcePosts(post.discussionId, [this.postOf(post.discussionId, postId)])
   }
 
   // The turn's final reply as recorded; failing that, what the chat shows the agent saying in it.
-  private replyOf(conversationId: string, postId: string): string {
-    try { return this.deps.conversations.replyOf(conversationId, `${REF_PREFIX}${postId}`) } catch { return '' }
+  private replyOf(conversationId: string, ref: string): string {
+    try { return this.deps.conversations.replyOf(conversationId, ref) } catch { return '' }
   }
 
   private notice(id: string, round: number, text: string): void {
@@ -681,9 +869,13 @@ export class DiscussionService {
     const postId = randomUUID()
     const at = this.now()
     const row = this.db.prepare('SELECT COALESCE(MAX(sequence), 0) + 1 AS next FROM discussion_posts WHERE discussion_id = ?').get(id)
-    this.db.prepare(`INSERT INTO discussion_posts (id, discussion_id, sequence, round, member_id, kind, text, mentions, topic, delivered, state, error, stage, version, verdict, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, NULL, ?, ?, ?, ?, ?)`)
-      .run(postId, id, Number(row?.next ?? 1), post.round, post.memberId, post.kind, post.text, JSON.stringify(post.mentions), Number(post.topic ?? false), post.state, post.stage ?? null, post.version ?? null, post.verdict ?? null, at, at)
+    const { images, files } = post
+    for (const { id } of [...images ?? [], ...files ?? []]) this.deps.attachments.assertStored(id)
+    this.db.prepare(`INSERT INTO discussion_posts (id, discussion_id, sequence, round, member_id, kind, text, mentions, topic, delivered, state, error, stage, version, verdict, created_at, updated_at, attachments, initial, delivery, reply_to)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(postId, id, Number(row?.next ?? 1), post.round, post.memberId, post.kind, post.text, JSON.stringify(post.mentions), Number(post.topic ?? false),
+        post.state, post.stage ?? null, post.version ?? null, post.verdict ?? null, at, at, images || files ? JSON.stringify({ images, files }) : null,
+        Number(post.initial ?? false), post.delivery ? JSON.stringify(post.delivery) : null, post.replyTo ?? null)
     this.write(id, {})
     return this.postOf(id, postId)
   }
@@ -700,13 +892,28 @@ export class DiscussionService {
   private postOf(id: string, postId: string): DiscussionPost {
     const found = this.findPost(postId)
     if (!found || found.discussionId !== id) throw new Rejection('discussion-post-not-found')
-    const { delivered: _delivered, ...post } = found
-    return post
+    return publicPost(found)
   }
 
   private parsePost(row: Record<string, unknown>): StoredPost {
-    const post = DiscussionPost.parse({ ...row, mentions: JSON.parse(String(row.mentions)), topic: Boolean(row.topic) })
-    return { ...post, delivered: JSON.parse(String(row.delivered)) }
+    const post = DiscussionPost.parse({
+      ...row, ...(row.attachments ? JSON.parse(String(row.attachments)) : {}), mentions: JSON.parse(String(row.mentions)),
+      topic: Boolean(row.topic)
+    })
+    return { ...post, delivered: JSON.parse(String(row.delivered)), delivery: row.delivery ? JSON.parse(String(row.delivery)) : null,
+      replyTo: typeof row.replyTo === 'string' ? row.replyTo : null, initial: Boolean(row.initial) }
+  }
+
+  private transaction<T>(work: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = work()
+      this.db.exec('COMMIT')
+      return result
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   private memberOf(conversationId: string): (DiscussionMember & { discussionId: string }) | null {
@@ -736,7 +943,9 @@ export class DiscussionService {
     const member = ({ removedAt: _removedAt, ...fields }: Record<string, unknown>) => ({ ...fields, status: this.statusOf(String(fields.id), this.conversation(String(fields.conversationId))) })
     const members = rows.filter((row) => row.removedAt === null).map(member)
     const formerMembers = rows.filter((row) => row.removedAt !== null).map((row) => ({ ...member(row), status: 'idle' }))
-    return Discussion.parse({ ...row, requirements: row.requirements ?? DEFAULT_DISCUSSION_REQUIREMENTS,
+    const opening = this.db.prepare('SELECT id, attachments FROM discussion_posts WHERE discussion_id = ? AND initial = 1').get(id)
+    const openingAttachments = opening ? { postId: opening.id, ...JSON.parse(String(opening.attachments)) } : undefined
+    return Discussion.parse({ ...row, ...(openingAttachments ? { openingAttachments } : {}), requirements: row.requirements ?? DEFAULT_DISCUSSION_REQUIREMENTS,
       projectPaths: JSON.parse(String(row.projectPaths)), anonymous: Boolean(row.anonymous), members, formerMembers })
   }
 

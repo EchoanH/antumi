@@ -1,14 +1,15 @@
 import { useEffect, useId, useState } from 'react'
-import { applicableWriteback, EMPTY_WRITEBACK, NO_WRITEBACK_OPTIONS, translatedText, WRITEBACK_STAGES, type SourceWritebackConfig, type WritebackLane, type WritebackOptions, type WritebackRuleHints, type WritebackStage, type WritebackType } from '@antumi/protocol'
+import { applicableWriteback, EMPTY_WRITEBACK, NO_WRITEBACK_OPTIONS, translatedText, WRITEBACK_STAGES, type SourceWritebackConfig, type WritebackLane, type WritebackOptions, type WritebackPerson, type WritebackRuleHints, type WritebackStage, type WritebackType } from '@antumi/protocol'
 import { perform, useCore } from '../core-store'
 import { getLocale, t } from '../i18n'
 import { ChatPicker } from './ChatPicker'
-import { ChevronRightIcon, ListIcon } from './icons'
+import { rebaseWritebackDraft, type WritebackDraft } from '../source-writeback-draft'
+import { ChevronRightIcon, CloseIcon, ListIcon } from './icons'
 
 const CUSTOM = '\u0000custom'
 
 type Rules = Pick<SourceWritebackConfig, WritebackStage>
-type Saved = { rules: SourceWritebackConfig; lanes: WritebackLane[]; options: WritebackOptions }
+type Saved = WritebackDraft
 // A type a lane can be made for: one the plugin lists, or one seen in the inbox.
 export type LaneType = Pick<WritebackType, 'id' | 'label'> & Partial<Pick<WritebackType, 'mode' | 'rules' | 'translations'>>
 
@@ -68,7 +69,7 @@ function StageFields({ rules, hints, comments, onChange }: { rules: Rules; hints
       <div className="source-writeback-stage">{stage('review', t('SourceWriteback.onReview'), t('SourceWriteback.trigger.review'))}</div>
     </div>
     <details className="source-writeback-extra">
-      <summary>{t('SourceWriteback.closingOptions')}{(rules.done.status || rules.done.comment) ? ` · ${t('SourceWriteback.configured')}` : ''}</summary>
+      <summary><ChevronRightIcon />{t('SourceWriteback.closingOptions')}{(rules.done.status || rules.done.comment) ? <span className="source-writeback-extra-note">{t('SourceWriteback.configured')}</span> : null}</summary>
       <div className="source-writeback-fields">{stage('done', t('SourceWriteback.onDone'), t('SourceWriteback.trigger.done'))}</div>
     </details>
   </>
@@ -81,12 +82,21 @@ export function SourceWritebackSettings({ provider, instance, config, hints, com
 }) {
   const id = useId()
   const supported = useCore((state) => state.rpc?.features.includes('source-writeback-per-type') ?? false)
+  const questions = useCore((state) => state.rpc?.features.includes('source-tracker-questions') ?? false)
   const saved: Saved = { rules: { ...EMPTY_WRITEBACK, guidance: config?.guidance ?? '' }, lanes: [...(lanes ?? [])], options: options ?? NO_WRITEBACK_OPTIONS }
   const savedKey = JSON.stringify(saved)
   const [draft, setDraft] = useState(saved)
+  const [base, setBase] = useState(saved)
   const [busy, setBusy] = useState(false)
   const [generation, setGeneration] = useState(0)
-  useEffect(() => { setDraft(saved); setGeneration((known) => known + 1) }, [savedKey])
+  // Saved anew under an open draft (someone allowed from a comment, another window): kept, edits
+  // too; the types open afresh only where there were none.
+  useEffect(() => {
+    const clean = JSON.stringify(draft) === JSON.stringify(base)
+    setDraft(rebaseWritebackDraft(base, draft, saved))
+    setBase(saved)
+    if (clean) setGeneration((known) => known + 1)
+  }, [savedKey])
   const dirty = JSON.stringify(draft) !== savedKey
   const save = async () => {
     setBusy(true)
@@ -102,7 +112,8 @@ export function SourceWritebackSettings({ provider, instance, config, hints, com
   const entries: Pick<WritebackLane, 'typeId' | 'scopeId' | 'name'>[] = types.map((type) => ({ typeId: type.id, name: type.label }))
   for (const lane of draft.lanes) if (!entries.some((entry) => laneKey(entry) === laneKey(lane))) entries.push(lane)
   const setLane = (key: string, lane: WritebackLane | null) => setDraft((known) => ({ ...known, lanes: [...known.lanes.filter((each) => laneKey(each) !== key), ...(lane ? [lane] : [])] }))
-  const setOption = (option: keyof WritebackOptions, value: boolean) => setDraft((known) => ({ ...known, options: { ...known.options, [option]: value } }))
+  const setOption = (option: 'dryRun' | 'sharedCounts' | 'askOnIssue', value: boolean) => setDraft((known) => ({ ...known, options: { ...known.options, [option]: value } }))
+  const setResponders = (responders: WritebackPerson[]) => setDraft((known) => ({ ...known, options: { ...known.options, responders } }))
   const summary = (lane: WritebackLane | undefined, type: LaneType | undefined) => {
     if (!lane) return t(type?.mode === 'off' ? 'SourceWriteback.laneOff' : 'SourceWriteback.unconfigured')
     if (lane.mode === 'off') return t('SourceWriteback.laneOff')
@@ -154,11 +165,18 @@ export function SourceWritebackSettings({ provider, instance, config, hints, com
           </details>
         })}
         <details className="source-writeback-extra">
-          <summary>{t('SourceWriteback.advanced')}{draft.options.dryRun ? ` · ${t('SourceWriteback.planned')}` : ''}</summary>
+          <summary><ChevronRightIcon />{t('SourceWriteback.advanced')}{[draft.options.dryRun ? t('SourceWriteback.planned') : null, questions && comments && draft.options.askOnIssue ? t('SourceWriteback.asking') : null].filter((note) => note !== null).map((note) => <span key={note} className="source-writeback-extra-note">{note}</span>)}</summary>
           <div className="source-writeback-fields">
             <label className="source-writeback-comment-toggle"><input type="checkbox" checked={draft.options.dryRun} onChange={(event) => setOption('dryRun', event.target.checked)} />{t('SourceWriteback.dryRun')}</label>
-            <label className="source-writeback-comment-toggle"><input type="checkbox" checked={draft.options.sharedCounts} onChange={(event) => setOption('sharedCounts', event.target.checked)} />{t('SourceWriteback.sharedCounts')}</label>
-            <p className="settings-field-hint">{t('SourceWriteback.ownershipHint')}</p>
+            <div className="source-writeback-option">
+              <label className="source-writeback-comment-toggle"><input type="checkbox" checked={draft.options.sharedCounts} onChange={(event) => setOption('sharedCounts', event.target.checked)} />{t('SourceWriteback.sharedCounts')}</label>
+              <p className="settings-field-hint">{t('SourceWriteback.ownershipHint')}</p>
+            </div>
+            {questions && comments && <div className="source-writeback-option">
+              <label className="source-writeback-comment-toggle"><input type="checkbox" checked={draft.options.askOnIssue ?? false} onChange={(event) => setOption('askOnIssue', event.target.checked)} />{t('SourceWriteback.askOnIssue')}</label>
+              <p className="settings-field-hint">{t('SourceWriteback.askOnIssueHint')}</p>
+              <Responders people={draft.options.responders ?? []} onChange={setResponders} />
+            </div>}
             {comments && <div className="settings-field">
               <label className="settings-field-label" htmlFor={`${id}-guidance`}>{t('SourceWriteback.guidance')}</label>
               <textarea id={`${id}-guidance`} className="input settings-textarea" rows={2} maxLength={1000} value={draft.rules.guidance} placeholder={t('SourceWriteback.guidancePlaceholder')}
@@ -171,6 +189,38 @@ export function SourceWritebackSettings({ provider, instance, config, hints, com
       <div className="settings-form-footer"><button type="button" className="button" disabled={busy || !dirty} onClick={() => void save()}>{busy ? t('SourceWriteback.saving') : t('SourceWriteback.save')}</button></div>
     </>}
   </section>
+}
+
+// People besides the reporter whose replies to a question take the run on, by the tracker's id.
+function Responders({ people, onChange }: { people: readonly WritebackPerson[]; onChange: (people: WritebackPerson[]) => void }) {
+  const id = useId()
+  const [person, setPerson] = useState({ id: '', name: '' })
+  const add = () => {
+    const next = { id: person.id.trim(), name: person.name.trim() }
+    if (!next.id || people.some((each) => each.id === next.id)) return
+    onChange([...people, next])
+    setPerson({ id: '', name: '' })
+  }
+  return <div className="settings-field source-writeback-responders">
+    <span className="settings-field-label" id={`${id}-label`}>{t('SourceWriteback.responders')}</span>
+    {people.length > 0 && <ul aria-labelledby={`${id}-label`}>
+      {people.map((each) => <li key={each.id}>
+        <span>{each.name || each.id}</span>{each.name && <span className="source-writeback-responder-id">{each.id}</span>}
+        <button type="button" className="icon-button" aria-label={t('SourceWriteback.removeResponder', { name: each.name || each.id })} data-tooltip={t('SourceWriteback.removeResponder', { name: each.name || each.id })}
+          onClick={() => onChange(people.filter((other) => other.id !== each.id))}><CloseIcon /></button>
+      </li>)}
+    </ul>}
+    {people.length < 50 && <div className="source-writeback-responder-add">
+      <input className="input" value={person.name} maxLength={200} placeholder={t('SourceWriteback.responderName')} aria-label={t('SourceWriteback.responderName')} autoComplete="off" spellCheck={false}
+        onChange={(event) => { const value = event.target.value; setPerson((known) => ({ ...known, name: value })) }}
+        onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); add() } }} />
+      <input className="input" value={person.id} maxLength={500} placeholder={t('SourceWriteback.responderId')} aria-label={t('SourceWriteback.responderId')} autoComplete="off" spellCheck={false}
+        onChange={(event) => { const value = event.target.value; setPerson((known) => ({ ...known, id: value })) }}
+        onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); add() } }} />
+      <button type="button" className="button" disabled={!person.id.trim()} onClick={add}>{t('SourceWriteback.addResponder')}</button>
+    </div>}
+    <p className="settings-field-hint">{t('SourceWriteback.respondersHint')}</p>
+  </div>
 }
 
 // Stages whose saved name is none of the presets, so they open on the text box.

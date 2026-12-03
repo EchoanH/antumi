@@ -1,7 +1,9 @@
 import { rmSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { QuickRequests } from './quick-request'
+import type { ChatModel } from '@antumi/protocol'
+import { runDriverQuick } from './driver-quick'
+import { QuickRequests, type QuickProvider } from './quick-request'
 import { Rejection } from './rejection'
 
 // As on Windows while the agent's process tree still holds the folder it ran in.
@@ -9,6 +11,12 @@ vi.mock('node:fs/promises', async (original) => ({
   ...await original<typeof import('node:fs/promises')>(),
   rm: vi.fn(async () => { throw Object.assign(new Error("EBUSY: resource busy or locked, rmdir 'antumi-quick-x'"), { code: 'EBUSY' }) })
 }))
+vi.mock('./driver-quick', () => ({ runDriverQuick: vi.fn(async () => ({ text: 'from the driver', model: 'gemini-3.8-flash', failed: false })) }))
+
+const model = (id: string): ChatModel => ({ id, label: id.toUpperCase(), description: null, efforts: [], isDefault: false })
+const provider: QuickProvider = { endpoint: { wire: 'openai-chat', baseUrl: 'https://provider.test/v1/chat/completions', anthropic: null }, apiKey: 'key', model: 'small', routeKey: 'p' }
+const answered = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+const chatReply = (text: string) => answered({ choices: [{ message: { content: text } }] })
 
 describe('quick requests', () => {
   const dirs: string[] = []
@@ -33,5 +41,63 @@ describe('quick requests', () => {
     const asked = quick(() => JSON.stringify({ is_error: true, result: 'model unavailable' })).ask('claude', 'summarize a title')
     await expect(asked).rejects.toBeInstanceOf(Rejection)
     await expect(asked).rejects.toThrow('model unavailable')
+  })
+
+  it('waits for one of the shared slots unless asked to run in its own lane', async () => {
+    const pending: Array<() => void> = []
+    const fetch = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+      const body = String(init?.body)
+      if (body.includes('own lane')) return Promise.resolve(chatReply('lane'))
+      return new Promise<Response>((resolve) => { pending.push(() => resolve(chatReply('slot'))) })
+    })
+    const quick = new QuickRequests({ catalog: async () => null, fetch })
+    const held = [quick.ask('claude', 'first', undefined, undefined, provider), quick.ask('claude', 'second', undefined, undefined, provider)]
+    const waiting = quick.ask('claude', 'third', undefined, undefined, provider)
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    expect(await quick.ask('claude', 'own lane', undefined, undefined, provider, { ownLane: true })).toEqual({ text: 'lane', model: 'small' })
+    expect(fetch).toHaveBeenCalledTimes(3)
+    pending.splice(0).forEach((resolve) => resolve())
+    await Promise.all(held)
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    pending.splice(0).forEach((resolve) => resolve())
+    expect(await waiting).toEqual({ text: 'slot', model: 'small' })
+  })
+
+  it('gives up on a provider after the timeout asked for, and caps its answer only when asked', async () => {
+    const fetch = vi.fn((_url: string | URL | Request, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
+      if (String(init?.body).includes('quick')) { resolve(chatReply('ok')); return }
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+    }))
+    const quick = new QuickRequests({ catalog: async () => null, fetch })
+    await expect(quick.ask('claude', 'slow', undefined, undefined, provider, { timeoutMs: 50 })).rejects.toBeInstanceOf(Rejection)
+    await quick.ask('claude', 'quick', undefined, undefined, provider)
+    await quick.ask('claude', 'quick', undefined, undefined, provider, { maxTokens: 360 })
+    const sent = fetch.mock.calls.slice(1).map(([, init]) => JSON.parse(String(init?.body)).max_tokens)
+    expect(sent).toEqual([8192, 360])
+  })
+
+  it('answers over the chat driver only when allowed, on a cheap model or the pick, never the default', async () => {
+    const quick = (models: string[] | null) => new QuickRequests({ catalog: async () => models && { models: models.map(model) } })
+    await expect(quick(['gemini-3.1-pro', 'gemini-3.8-flash']).ask('antigravity', 'hi')).rejects.toMatchObject({ reason: 'quick-unsupported' })
+    expect(runDriverQuick).not.toHaveBeenCalled()
+
+    expect(await quick(['gemini-3.1-pro', 'gemini-3.8-flash']).ask('antigravity', 'hi', undefined, undefined, undefined, { allowDriver: true, timeoutMs: 45_000 }))
+      .toEqual({ text: 'from the driver', model: 'gemini-3.8-flash' })
+    expect(runDriverQuick).toHaveBeenLastCalledWith(expect.objectContaining({ agent: 'antigravity', model: 'gemini-3.8-flash', timeoutMs: 45_000 }))
+
+    await quick(['gemini-3.1-pro', 'gemini-3.8-flash']).ask('antigravity', 'hi', 'gemini-3.1-pro', undefined, undefined, { allowDriver: true })
+    expect(runDriverQuick).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'gemini-3.1-pro', timeoutMs: 120_000 }))
+    // Without a catalog the pick is tried as it is; with one that lists no cheap model, nothing runs.
+    await quick(null).ask('antigravity', 'hi', 'gemini-9-ultra', undefined, undefined, { allowDriver: true })
+    expect(runDriverQuick).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'gemini-9-ultra' }))
+    vi.mocked(runDriverQuick).mockClear()
+    await expect(quick(['gemini-3.1-pro']).ask('antigravity', 'hi', 'gone', undefined, undefined, { allowDriver: true })).rejects.toMatchObject({ reason: 'quick-unsupported' })
+    await expect(quick(null).ask('antigravity', 'hi', undefined, undefined, undefined, { allowDriver: true })).rejects.toMatchObject({ reason: 'quick-unsupported' })
+    expect(runDriverQuick).not.toHaveBeenCalled()
+  })
+
+  it('never takes the driver for an agent that declares none', async () => {
+    const quick = new QuickRequests({ catalog: async () => null })
+    await expect(quick.ask('gemini', 'hi', 'any', undefined, undefined, { allowDriver: true })).rejects.toMatchObject({ reason: 'quick-unsupported' })
   })
 })

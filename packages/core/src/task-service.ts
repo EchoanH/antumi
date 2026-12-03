@@ -197,12 +197,12 @@ export class TaskService {
   }
 
   private checkSourceInitial(task: Task, initial: { id: string; ref: string }, unattended: boolean): void {
-    if (this.delegationBusy?.(initial.id)) throw new Rejection('source-investigation-busy', '请等待排查委派结束')
+    if (this.delegationBusy?.(initial.id)) throw new Rejection('source-investigation-busy', '请等待分析委派结束')
     if (unattended && this.store.sourceInitialSetup(task.id) === 'running') {
       throw new Rejection('source-setup-interrupted', '工作区初始化中断，请打开任务检查后继续')
     }
     if (this.chats?.sourceDeliveryReceipt?.(initial.id, initial.ref, 'uncertain')) {
-      throw new Rejection('delivery-uncertain', '修复指令可能已经送达，请打开原会话确认')
+      throw new Rejection('delivery-uncertain', '执行指令可能已经送达，请打开原会话确认')
     }
     this.investigationTasks?.check(task, unattended)
   }
@@ -628,6 +628,18 @@ export class TaskService {
     return this.changed(this.save(task.id, { status }))
   }
 
+  // Core accepting a task in review whose work was finished elsewhere (its issue closed by someone
+  // else, its pull requests merged): not the user's say-so, so nothing that follows the user
+  // accepting a task (a source's rule for it) is noted to write back.
+  acceptFinished(id: string): Task {
+    const task = this.get(id)
+    if (task.status !== 'review') throw new Rejection('invalid-transition', `cannot accept a task that is ${task.status}`)
+    if (this.isLaunching(task.id)) throw new Rejection('run-in-progress')
+    if (this.squads?.busy(task.id)) throw new Rejection('squad-busy')
+    if (task.conversationId && this.delegationBusy?.(task.conversationId)) throw new Rejection('agent-call-writing', '请先等待委派工作结束')
+    return this.changed(this.save(task.id, { status: 'done' }, false))
+  }
+
   // For "wrong approach, start over", in place: the agent stops, the work so far goes on a branch of
   // its own (see restartBranches), and the task is pending again, its plan with the attempt. Its
   // chat stays, and the next start begins there afresh, told why and where the last go is.
@@ -690,7 +702,7 @@ export class TaskService {
     }
     const chats = this.requireChats()
     const task = this.get(id)
-    if (task.sourceInvestigationOnly) throw new Rejection('missing-repo', '请在原排查会话确认修复项目后启动')
+    if (task.sourceInvestigationOnly) throw new Rejection('missing-repo', '请在原分析会话确认要改的项目后启动')
     const initial = this.sourceInitial(task)
     const firstStart = initial && task.status === 'running' ? { ...task, status: 'pending' as const } : task
     const startable = initial ? { ...firstStart, conversationId: null } : firstStart
@@ -1271,9 +1283,11 @@ export class TaskService {
 
   // Every status change goes through here, so a run is counted however the task moved. Keeping
   // the record is secondary: failing to never fails the move itself.
-  private save(id: string, patch: TaskPatch): Task {
+  // journal: whether the change is noted for what follows a status change (false only for core's
+  // own acceptance, acceptFinished).
+  private save(id: string, patch: TaskPatch, journal = true): Task {
     const before = this.store.get(id)
-    const link = before && patch.status && patch.status !== before.status ? this.statusJournal?.(before, patch.status) ?? undefined : undefined
+    const link = journal && before && patch.status && patch.status !== before.status ? this.statusJournal?.(before, patch.status) ?? undefined : undefined
     const after = this.store.update(id, patch.status && patch.status !== 'pending' ? { ...patch, autoRun: false } : patch, link)
     if (this.runs && before) {
       try {

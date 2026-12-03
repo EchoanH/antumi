@@ -23,8 +23,9 @@ export function openSidebarConversations(): void {
   }))
 }
 
+// A task's chat is a chat too: its row is in the list, which stays beside it.
 export function useConversationsOpen(): boolean {
-  return useCore((s) => (s.section === 'conversations' || s.section === 'discussions')
+  return useCore((s) => (s.section === 'conversations' || s.section === 'discussions' || (s.section === 'tasks' && s.selectedId !== null && s.view === 'chat'))
     && !s.settingsOpen && !s.overviewOpen && !s.inboxOpen && !s.worktreesOpen && !s.routinesOpen)
 }
 
@@ -67,7 +68,7 @@ export function SidebarNavigation() {
       </button>
     </div>
     <div className="sidebar-navigation-footer">
-      <button type="button" className="inbox-entry" aria-label={listLabel} aria-expanded={!hidden} aria-controls="sidebar-conversation-panel" data-tooltip={listLabel} data-tooltip-side="right" onClick={() => hidden ? openSidebarConversations() : setPreference('sidebarHidden', true)}>
+      <button type="button" className="inbox-entry" aria-label={listLabel} aria-expanded={!hidden} aria-controls="sidebar-conversation-panel" data-tooltip={listLabel} data-tooltip-side="right" onClick={() => hidden && !open ? openSidebarConversations() : setPreference('sidebarHidden', !hidden)}>
         <ConversationListIcon shown={!hidden} /><span className="sidebar-navigation-label">{listLabel}</span>
       </button>
     </div>

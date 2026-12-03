@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import { AgentKind } from './agent'
+import { AttachmentId, MAX_CHAT_IMAGES } from './attachments'
+import { ChatImage } from './chat'
 import { ModelProviderId } from './model-provider-id'
 import { MAX_TASK_REPOS } from './task'
 
@@ -13,6 +15,28 @@ export const MAX_DISCUSSION_ROUNDS = 5
 export const DEFAULT_DISCUSSION_ROUNDS = 3
 export const MAX_DISCUSSION_REQUIREMENTS = 10000
 export const DEFAULT_DISCUSSION_REVISIONS = 2
+export const MAX_DISCUSSION_FILES = 10
+export const DISCUSSION_TEXT_EXTENSIONS = ['.txt', '.text', '.log', '.md', '.markdown'] as const
+export const DISCUSSION_TEXT_ID_PATTERN = /^[0-9a-f]{64}\.discussion-text$/
+
+export const DiscussionTextName = z.string().min(1).max(255)
+  .refine((name) => !/[\/\\\x00-\x1f\x7f]/.test(name) && DISCUSSION_TEXT_EXTENSIONS.some((extension) => name.toLowerCase().endsWith(extension)))
+export const DiscussionTextFile = z.object({ id: z.string().regex(DISCUSSION_TEXT_ID_PATTERN), name: DiscussionTextName })
+export type DiscussionTextFile = z.infer<typeof DiscussionTextFile>
+
+export const DiscussionAttachmentInput = z.object({
+  images: z.array(AttachmentId).max(MAX_CHAT_IMAGES).optional(),
+  files: z.array(DiscussionTextFile).max(MAX_DISCUSSION_FILES).optional()
+})
+export type DiscussionAttachmentInput = z.infer<typeof DiscussionAttachmentInput>
+
+export function hasDiscussionAttachments(input: DiscussionAttachmentInput): boolean {
+  return Boolean(input.images?.length || input.files?.length)
+}
+
+export const DiscussionMessageInput = DiscussionAttachmentInput.extend({ text: z.string().trim().max(20000) })
+export const hasDiscussionMessage = (input: DiscussionAttachmentInput & { text: string }): boolean =>
+  Boolean(input.text || hasDiscussionAttachments(input))
 
 // How a group chat goes. roundtable: every member answers each round, then the chair sums up.
 // review: the chair is the author and writes a draft, the others review it each on their own, and
@@ -83,6 +107,9 @@ export const Discussion = z.object({
   id: z.string().uuid(),
   title: z.string(),
   topic: z.string(),
+  openingAttachments: z.object({
+    postId: z.string().uuid(), images: z.array(ChatImage).optional(), files: z.array(DiscussionTextFile).optional()
+  }).optional(),
   format: DiscussionFormat.default('roundtable'),
   // Shared instructions for every turn; omitted by older cores, empty for no extra requirements.
   requirements: z.string().optional(),
@@ -126,6 +153,8 @@ export const DiscussionPost = z.object({
   memberId: z.string().uuid().nullable(),
   kind: DiscussionPostKind.catch('notice'),
   text: z.string(),
+  images: z.array(ChatImage).optional(),
+  files: z.array(DiscussionTextFile).optional(),
   // The members a user's post names, who alone answer it.
   mentions: z.array(z.string().uuid()),
   // A user's post that moves the group on to a new topic, discussed from its own first round.
@@ -145,9 +174,9 @@ export const DiscussionPost = z.object({
 })
 export type DiscussionPost = z.infer<typeof DiscussionPost>
 
-export const DiscussionCreate = z.object({
+export const DiscussionCreate = DiscussionAttachmentInput.extend({
   title: z.string().trim().max(200).optional(),
-  topic: z.string().trim().min(1).max(20000),
+  topic: z.string().trim().max(20000),
   requirements: z.string().trim().max(MAX_DISCUSSION_REQUIREMENTS).default(DEFAULT_DISCUSSION_REQUIREMENTS),
   projectPaths: z.array(z.string().trim().min(1)).max(MAX_TASK_REPOS),
   members: z.array(DiscussionMemberFields).min(MIN_DISCUSSION_MEMBERS).max(MAX_DISCUSSION_MEMBERS),
@@ -157,6 +186,7 @@ export const DiscussionCreate = z.object({
   anonymous: z.boolean().default(false),
   format: DiscussionFormat.default('roundtable')
 }).refine((fields) => fields.chair < fields.members.length, { message: 'the chair must be one of the members' })
+  .refine((fields) => hasDiscussionMessage({ ...fields, text: fields.topic }), { message: 'a topic or attachment is required' })
 export type DiscussionCreate = z.input<typeof DiscussionCreate>
 
 // pause: no new round after the turns out now; resume: go on from where it paused; nextRound: one

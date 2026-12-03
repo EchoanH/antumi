@@ -84,6 +84,17 @@ describe('small-model accounting', () => {
     expect(smallModelTotals(store.endedSince(0))).toMatchObject({ count: 2, measured: 1, priced: 1, estimated: 0, costUsd: 0.05, savedUsd: null })
   })
 
+  it('reads one kind\'s ended jobs, failed ones too', () => {
+    store.finish(begin('translation'), 'completed', metering)
+    store.begin({ kind: 'danmaku', id: 'running', agent: 'claude', model: 'haiku', conversationId: null, baseline })
+    store.finish(store.begin({ kind: 'danmaku', id: 'ok', agent: 'claude', model: 'haiku', conversationId: null, baseline }), 'completed', metering)
+    store.finish(store.begin({ kind: 'danmaku', id: 'failed', agent: 'codex', model: null, conversationId: null, baseline }), 'failed')
+    const jobs = store.endedOfKind('danmaku')
+    expect(jobs.map((job) => [job.id, job.state]).sort()).toEqual([['failed', 'failed'], ['ok', 'completed']])
+    expect(jobs.every((job) => !('prices' in job))).toBe(true)
+    expect(store.endedOfKind('danmaku', NOW + 1)).toEqual([])
+  })
+
   it('shares immutable price versions and reads compact statistics with unchanged totals', () => {
     const repeated = { ...metering, models: [...metering.models, ...metering.models] }
     store.finish(begin('translation'), 'completed', repeated)

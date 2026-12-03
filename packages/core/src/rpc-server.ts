@@ -18,6 +18,7 @@ import {
   type RpcParsedParams,
   type RpcResult
 } from '@antumi/protocol'
+import { MAX_FRAME_BYTES } from '@antumi/protocol/mobile'
 import { Rejection } from './rejection'
 
 export type Connection = {
@@ -120,7 +121,11 @@ export function startRpcServer(options: {
     }
     try {
       const result = await dispatch(method, params, connection)
-      return JSON.stringify({ jsonrpc: '2.0', id, result })
+      const frame = JSON.stringify({ jsonrpc: '2.0', id, result })
+      if (connection.mobile && Buffer.byteLength(frame) > MAX_FRAME_BYTES) {
+        return errorFrame(id, RPC_ERROR.rejected, 'Response is too large to view on this phone', 'mobile-response-too-large')
+      }
+      return frame
     } catch (error) {
       if (error instanceof ZodError) {
         return errorFrame(id, RPC_ERROR.invalidParams, error.message, 'invalid-params')
@@ -158,7 +163,9 @@ export function startRpcServer(options: {
       notify: (name, params) => {
         if (connection.mobile && !MOBILE_NOTIFICATIONS.has(name)) return
         if (connection.channelTools) return
-        send(JSON.stringify({ jsonrpc: '2.0', method: name, params }))
+        const frame = JSON.stringify({ jsonrpc: '2.0', method: name, params })
+        if (connection.mobile && Buffer.byteLength(frame) > MAX_FRAME_BYTES) return
+        send(frame)
       },
       onClose: (listener) => {
         closeListeners.add(listener)

@@ -84,7 +84,7 @@ export function sourceToolsOverCore(withCore: WithCore, conversationId: string, 
     {
       spec: {
         name: SOURCE_TASK_CREATE_TOOL,
-        description: '为这个事项提交执行方案。自动排查进行中且用户允许新建任务时，Antumi 会创建并启动任务并推进交付。自动建任务关闭时，排查确认可修复的 Bug 可以提交方案，等待用户在会话内确认。用户已接手后，按用户明确要求提交方案。一个事项只能建一个任务，PR 类事项不能建。' +
+        description: '为这个事项提交执行方案。自动分析进行中且用户允许新建任务时，Antumi 会创建并启动任务并推进交付。自动建任务关闭时，分析确认可修复的 Bug 可以提交方案，等待用户在会话内确认。用户已接手后，按用户明确要求提交方案。一个事项只能建一个任务，PR 类事项不能建。' +
           `先用 ${SOURCE_TASK_READ_TOOLS[0]} 选项目和执行 Agent，用 ${SOURCE_TASK_READ_TOOLS[1]} 选模型和推理强度；不填模型等表示用该 Agent 的默认值。权限按用户的无人值守设置，不能在这里指定。被退回时按错误修正后再调用。`,
         inputSchema: {
           ...Object.fromEntries(Object.entries(z.toJSONSchema(SourceTaskProposal)).filter(([key]) => key !== '$schema')),
@@ -102,9 +102,9 @@ export function sourceToolsOverCore(withCore: WithCore, conversationId: string, 
               ? await rpc.call('sources.proposeTask', params)
               : { kind: 'task' as const, task: await rpc.call('sources.createTask', params) }
             if (result.kind === 'draft') {
-              if (result.startsAfterReply) return text('已保存修复方案，用户已在本轮确认。请结束本轮，并告知用户 Antumi 会在本轮正常结束后尝试启动修复，可在原会话查看进度，无需再次确认。')
+              if (result.startsAfterReply) return text('已保存执行方案，用户已在本轮确认。请结束本轮，并告知用户 Antumi 会在本轮正常结束后尝试开始执行，可在原会话查看进度，无需再次确认。')
               return text(rpc.features.includes('source-start-repair')
-                ? '已保存待确认的修复方案。请给出排查结论，用户可在结论下点「开始修复」，直接在本会话继续。'
+                ? '已保存待确认的执行方案。请给出分析结论，用户可在结论下点「开始执行」，直接在本会话继续。'
                 : '已保存关联任务草稿。请告诉用户在会话顶部点「查看任务草稿」，确认后创建任务，再从任务页开始执行。')
             }
             return text(`已新建任务「${result.task.title}」（${result.task.id}），会在执行 Agent 有空位时开始。之后由 Antumi 推进：检查通过后交给用户验收。`)

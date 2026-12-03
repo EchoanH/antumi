@@ -109,6 +109,7 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'pull-request-base-missing': t('PullRequest.blocker.baseMissingShort'),
   'pull-requests-unavailable': t('PullRequest.unavailable'),
   'source-already-imported': t('labels.thisIssueHasAlreadyBeenImportedAsA'),
+  'attachment-not-text': t('DiscussionAttachments.invalidText'),
   'attachment-not-image': t('labels.onlyPngJpegGifAndWebpImagesAre'),
   'attachment-too-many-pixels': t('labels.imageDimensionsExceed40MillionPixelsOr16384'),
   'attachment-too-large': t('labels.imageExceeds10mb'),

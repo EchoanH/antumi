@@ -70,9 +70,20 @@ export const WritebackLane = z.object({
 })
 export type WritebackLane = z.infer<typeof WritebackLane>
 
+// Someone on the tracker by the id that stays theirs, with their name to show.
+export const WritebackPerson = z.object({ id: Id, name: z.string().max(200) })
+export type WritebackPerson = z.infer<typeof WritebackPerson>
+
 // dryRun: rules go through every step and record what they would write, without writing.
 // sharedCounts: an issue assigned to the user and others counts as the user's.
-export const WritebackOptions = z.object({ dryRun: z.boolean().default(false), sharedCounts: z.boolean().default(false) })
+// askOnIssue: an automatic run missing something asks on the issue, mentioning its reporter, and
+// goes on once someone it may hear from replies: the reporter, whoever it mentioned, or responders.
+// Both are left out by older cores and clients; left out of a save, they stay as they were.
+export const WritebackOptions = z.object({
+  dryRun: z.boolean().default(false), sharedCounts: z.boolean().default(false),
+  askOnIssue: z.boolean().optional(),
+  responders: z.array(WritebackPerson).max(50).optional()
+})
 export type WritebackOptions = z.infer<typeof WritebackOptions>
 export const NO_WRITEBACK_OPTIONS: WritebackOptions = WritebackOptions.parse({})
 

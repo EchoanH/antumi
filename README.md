@@ -66,7 +66,7 @@ https://github.com/user-attachments/assets/74747188-10e9-4d1d-b444-86c867f25c58
 
 </td>
 <td width="62%">
-<a href="docs/assets/features/investigate.webp"><img src="docs/assets/features/investigate.webp" alt="自动排查演示：GitHub 上来了一个新 bug，同步进收件箱后自动开始排查，Agent 读完代码给出原因和修改方案，回一句「按方案改」它接着改" width="100%" /></a>
+<a href="docs/assets/features/investigate.webp"><img src="docs/assets/features/investigate.webp" alt="事项自动化演示：GitHub 上来了一个新 bug，同步进收件箱后自动开始分析，Agent 读完代码给出原因和修改方案，回一句「按方案改」它接着改" width="100%" /></a>
 </td>
 </tr>
 <tr>

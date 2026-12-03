@@ -4,11 +4,16 @@ import { promisify } from 'node:util'
 import { z } from 'zod'
 import type { AgentCliInstallation, ChatCatalog } from '@antumi/protocol'
 import { launchFile } from '@antumi/protocol/node'
+import { probeChatCatalog } from '../../chat-catalog'
 import { findOnPath, parseVersion } from '../../environment-check'
 import { Rejection } from '../../rejection'
 import type { AgentDetection } from '../agent-adapter'
+import { AcpDriver } from '../acp/acp-driver'
+import { opencodeDialect } from './opencode-dialect'
 
 const execute = promisify(execFile)
+
+const CATALOG_TIMEOUT_MS = 60_000
 
 async function output(command: string, args: string[], cwd?: string, timeout = 10_000, maxBuffer = 1024 * 1024): Promise<string> {
   await refreshActiveAgentProxy()
@@ -67,9 +72,19 @@ export function parseOpenCodeModels(printed: string): ChatCatalog | null {
   }
 }
 
-// Asked of a private server (--standalone), so it leaves no shared one running.
 export async function opencodeCatalog(cwd: string): Promise<ChatCatalog | null> {
-  return parseOpenCodeModels(await output(await requireOpenCode(), ['api', '--standalone', 'GET', '/api/model', '--param', `location[directory]=${cwd}`], cwd, 30_000))
+  const command = await requireOpenCode()
+  // Use a private server so discovery does not start a shared service.
+  const printed = await output(command, ['api', '--standalone', 'GET', '/api/model', '--param', `location[directory]=${cwd}`], cwd, 30_000).catch(() => '')
+  const catalog = parseOpenCodeModels(printed)
+  if (catalog) return catalog
+  // The standalone snapshot can arrive before providers finish loading. ACP waits for them,
+  // and the in-memory database keeps its probe session out of the user's history.
+  return probeChatCatalog(
+    new AcpDriver(opencodeDialect, 'catalog', { cwd, extraDirs: [], resume: null }, true),
+    { command, args: ['acp'], env: { OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_DB: ':memory:' } },
+    cwd, CATALOG_TIMEOUT_MS, 'opencode'
+  )
 }
 
 const ApiError = z.looseObject({ message: z.string() })

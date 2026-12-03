@@ -1,6 +1,6 @@
 import { SupportActions } from './ContactAuthor'
 import { useEffect, useId, useRef, useState } from 'react'
-import { AgentKind, AutoInvestigationConfig, ChatPermissionMode, DEFAULT_INVESTIGATION_PROMPT, agentDescriptor, agentSupportsReadOnly, type AutoInvestigationInfo, type AutoInvestigationRun } from '@antumi/protocol'
+import { AgentKind, AutoInvestigationConfig, ChatPermissionMode, DEFAULT_INVESTIGATION_PROMPT, SOURCE_RUN_AWAITING_REPLY, SOURCE_RUN_STOPPED, agentDescriptor, agentSupportsReadOnly, type AutoInvestigationInfo, type AutoInvestigationRun } from '@antumi/protocol'
 import { t, getLocale } from '../i18n'
 import { perform, selectConversation, useCore } from '../core-store'
 import { useInstalledAgents } from '../installed-agents'
@@ -14,7 +14,9 @@ import { ProjectPicker } from './ProjectPicker'
 import { setPreference, usePreferences } from '../preferences'
 import { ProviderPicker } from './ProviderPicker'
 import { SettingsRow, Toggle } from './SettingsControls'
-import { SourceFixStatus } from './SourceFixStatus'
+import { AnalysisStop, SourceFixStatus } from './SourceFixStatus'
+import { AnalysisQuestion } from './SourceQuestion'
+import { sourceRunStopText } from '../source-run-stop'
 import { AgentIcon, BoltIcon, ChevronRightIcon, CloseIcon } from './icons'
 
 const REASONS = {
@@ -26,12 +28,15 @@ const REASONS = {
   'already-handled': 'AutoInvestigation.alreadyHandled', 'conversation-deleted': 'AutoInvestigation.deleted',
   'agent-exited': 'AutoInvestigation.exited', 'user-stopped': 'AutoInvestigation.stopped'
 } as const
-export function autoInvestigationReason(reason: string | null, message: string | null = null): string | null {
+export function autoInvestigationReason(reason: string | null, message: string | null = null, run?: Pick<AutoInvestigationRun, 'stop'>): string | null {
   if (!reason) return null
+  if (reason === SOURCE_RUN_STOPPED && run?.stop) return sourceRunStopText(run.stop, message)
   const key = Object.entries(REASONS).find(([code]) => code === reason)?.[1]
   return key ? t(key) : message || t('AutoInvestigation.checkSettings')
 }
-export const autoInvestigationStatus = (status: AutoInvestigationRun['status']) => t(`AutoInvestigation.${status}`)
+// A run waiting on a reply on its issue says so, not that it needs the user.
+export const autoInvestigationStatus = (status: AutoInvestigationRun['status'], reason: string | null = null) =>
+  status === 'waiting-user' && reason === SOURCE_RUN_AWAITING_REPLY ? t('AutoInvestigation.awaitingReply') : t(`AutoInvestigation.${status}`)
 
 export function AutoInvestigationSummary({ info }: { info: AutoInvestigationInfo }) {
   const { config, summary } = info
@@ -82,6 +87,10 @@ export function AutoInvestigationHistory({ provider, instance, onClose }: { prov
     })
     return () => { generation.current += 1; loading.current = false; unsubscribe?.(); element?.close() }
   }, [rpc, provider, instance])
+  const replace = (run: AutoInvestigationRun) => {
+    updates.current.set(run.id, run)
+    setItems((known) => known.map((entry) => entry.id === run.id ? run : entry))
+  }
   const act = async (item: AutoInvestigationRun, retry: boolean) => {
     const result = await perform((client) => retry ? client.call('sources.retryAutoInvestigation', { id: item.id }) : client.call('sources.cancelAutoInvestigation', { id: item.id }))
     if (result) setItems((known) => known.map((entry) => entry.id === result.id ? result : entry))
@@ -92,10 +101,12 @@ export function AutoInvestigationHistory({ provider, instance, onClose }: { prov
       {error && <p role="alert">{error}<SupportActions error={error} /> <button type="button" className="link-button" onClick={() => void load()}>{t('AutoInvestigation.retry')}</button></p>}
       {items.length === 0 && !busy && !error && <p className="muted">{t('AutoInvestigation.empty')}</p>}
       {items.map((item) => <article key={item.id} className="auto-investigation-record">
-        <div><a href={item.url} target="_blank" rel="noreferrer">{item.key}</a><span className="muted">{autoInvestigationStatus(item.status)}</span><time className="muted">{new Date(item.createdAt).toLocaleString(getLocale())}</time></div>
+        <div><a href={item.url} target="_blank" rel="noreferrer">{item.key}</a><span className="muted">{autoInvestigationStatus(item.status, item.reason)}</span><time className="muted">{new Date(item.createdAt).toLocaleString(getLocale())}</time></div>
         <strong>{item.title}</strong>
-        {item.fix && <SourceFixStatus info={item.fix} />}
-        {item.reason && <p className="muted">{autoInvestigationReason(item.reason, item.message)}</p>}
+        {item.fix && <SourceFixStatus info={item.fix} runId={item.id} onContinued={replace} />}
+        {item.reason === SOURCE_RUN_STOPPED && item.status === 'waiting-user' ? <AnalysisStop run={item} onContinued={replace} />
+          : item.reason === SOURCE_RUN_AWAITING_REPLY && item.status === 'waiting-user' ? <AnalysisQuestion run={item} />
+          : item.reason && <p className="muted">{autoInvestigationReason(item.reason, item.message, item)}</p>}
         <div className="toolbar">
           {item.conversationId && item.reason !== 'conversation-deleted' && <button type="button" className="button" onClick={() => { onClose(); selectConversation(item.conversationId!) }}>{t('AutoInvestigation.openConversation')}</button>}
           {item.canRetry && <button type="button" className="button" onClick={() => void act(item, true)}>{t('AutoInvestigation.retry')}</button>}

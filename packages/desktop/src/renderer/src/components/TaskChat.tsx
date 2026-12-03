@@ -22,7 +22,6 @@ import { TaskInspector } from './TaskInspector'
 import { TaskAlerts } from './TaskAlerts'
 import { TaskToolbar } from './TaskActions'
 import { Spinner } from './Spinner'
-import { BoardCrumb } from './TaskBoard'
 import { useTaskHandoff } from './TaskHandoff'
 import { useTodosShown } from '../conversation-todos'
 import { WorkingSummary } from './WorkingSummary'
@@ -155,7 +154,6 @@ export function TaskChat({ taskId }: { taskId: string }) {
   return (
     <section className="detail terminal-view" aria-label={t('TaskChat.chat', { value1: task.title })}>
       <header className="detail-header task-terminal-header">
-        <BoardCrumb />
         <StatusIcon status={task.status} waiting={waitingOn(task, tasks)} decorative />
         <div className="header-meta">
           <span className="terminal-view-title" title={task.title}>

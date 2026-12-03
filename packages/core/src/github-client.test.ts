@@ -148,20 +148,21 @@ describe('GitHubClient', () => {
 
   it('merges check runs and commit statuses into one list', async () => {
     const h = harness((call) => call.path.includes('/check-runs')
-      ? Response.json({ check_runs: [{ id: 1, name: 'test', status: 'completed', conclusion: 'failure', html_url: 'https://ci/1', completed_at: '2026-11-07T10:00:00Z' }, { id: 2, name: 'build', status: 'in_progress', conclusion: null, html_url: null, completed_at: null }] })
+      ? Response.json({ check_runs: [{ id: 1, name: 'test', status: 'completed', conclusion: 'failure', html_url: 'https://ci/1', completed_at: '2026-11-07T10:00:00Z' }, { id: 2, name: 'build', status: 'in_progress', conclusion: null, html_url: null, completed_at: null },
+        { id: 5, name: 'e2e', status: 'completed', conclusion: 'cancelled', html_url: null, completed_at: '2026-11-07T10:00:00Z' }] })
       : Response.json({ statuses: [{ id: 3, context: 'lint', state: 'success', target_url: null, updated_at: '2026-11-07T10:00:00Z' }] }))
     const checks = await h.client.checks(repo, 'a'.repeat(40))
-    expect(checks.map(({ id, state }) => [id, state])).toEqual([['run:1', 'failure'], ['run:2', 'running'], ['status:3', 'success']])
+    expect(checks.map(({ id, state, conclusion }) => [id, state, conclusion])).toEqual([['run:1', 'failure', 'failure'], ['run:2', 'running', undefined], ['run:5', 'failure', 'cancelled'], ['status:3', 'success', undefined]])
   })
 
   it('reads reviews and both kinds of comments', async () => {
     const h = harness((call) => call.path.includes('/reviews')
-      ? Response.json([{ id: 1, user: { login: 'ann' }, state: 'CHANGES_REQUESTED', body: 'Fix it', submitted_at: '2026-11-07T10:00:00Z' }, { id: 2, user: null, state: 'PENDING', body: null, submitted_at: null }])
+      ? Response.json([{ id: 1, user: { login: 'ann' }, state: 'CHANGES_REQUESTED', body: 'Fix it', submitted_at: '2026-11-07T10:00:00Z', author_association: 'MEMBER' }, { id: 2, user: null, state: 'PENDING', body: null, submitted_at: null }])
       : call.path.includes('/pulls/7/comments')
-        ? Response.json([{ id: 3, user: { login: 'ann' }, path: 'src/a.ts', line: 12, body: 'Rename', html_url: 'https://github.com/c/3', created_at: '2026-11-07T10:00:00Z' }])
+        ? Response.json([{ id: 3, user: { login: 'ann' }, path: 'src/a.ts', line: 12, body: 'Rename', html_url: 'https://github.com/c/3', created_at: '2026-11-07T10:00:00Z', pull_request_review_id: 1 }])
         : Response.json([{ id: 4, user: { login: 'bob' }, body: 'LGTM', html_url: 'https://github.com/c/4', created_at: '2026-11-07T11:00:00Z' }]))
-    expect(await h.client.reviews(repo, 7)).toEqual([{ id: 'review:1', author: 'ann', state: 'changes_requested', body: 'Fix it', submittedAt: Date.parse('2026-11-07T10:00:00Z') }])
-    expect((await h.client.comments(repo, 7)).map(({ id, path, line }) => [id, path, line])).toEqual([['diff:3', 'src/a.ts', 12], ['issue:4', null, null]])
+    expect(await h.client.reviews(repo, 7)).toEqual([{ id: 'review:1', author: 'ann', state: 'changes_requested', body: 'Fix it', submittedAt: Date.parse('2026-11-07T10:00:00Z'), association: 'MEMBER' }])
+    expect((await h.client.comments(repo, 7)).map(({ id, path, line, reviewId }) => [id, path, line, reviewId])).toEqual([['diff:3', 'src/a.ts', 12, 'review:1'], ['issue:4', null, null, undefined]])
   })
 
   it('reads the end of an Actions job log from GitHub log storage, without the token', async () => {

@@ -60,6 +60,17 @@ describe('durable delegation result delivery', () => {
     delivery.tick(); await delivery.close()
     expect(accepted.size).toBe(1)
   })
+  it('keeps results from a caller something else stopped until it is lifted', async () => {
+    let held = true
+    delivery.hold(() => held)
+    entries = [result('agent')]
+    delivery.tick()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(accepted.size).toBe(0)
+    held = false
+    delivery.tick()
+    await expect.poll(() => accepted.size).toBe(1)
+  })
   it('replays a frozen batch after restart before including newer results', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     entries = [result('squad')]; acknowledgeFails = true

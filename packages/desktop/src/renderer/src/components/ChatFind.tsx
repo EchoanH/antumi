@@ -1,19 +1,27 @@
 import { t, tr } from '../i18n'
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
-import { chatFindRanges, nextFindIndex } from '../chat-find'
+import { chatFindRanges, nextFindIndex, targetFindIndex, type FindTarget } from '../chat-find'
 import { isShortcut, recordingShortcut } from '../keyboard-shortcuts'
 import { paneOwnsShortcuts, useConversationPane } from './conversation-pane'
 import { ArrowDownIcon, CloseIcon, SearchIcon } from './icons'
 
 export type ChatHistoryResult = 'loaded' | 'done' | 'failed'
 
+// seek counts finds opened from outside the chat, by a search that found the words there: those
+// start at the message it found them in (target), else at the last match, as the search reports
+// the latest. A second one on the same words starts there again.
+type FindState = { id: string; open: boolean; query: string; seek: number; target: FindTarget | null }
+
 export function useChatFindState(id: string) {
-  const [state, setState] = useState({ id, open: false, query: '' })
-  const setOpen = useCallback((open: boolean) => setState((previous) => ({ id, open, query: previous.id === id && open ? previous.query : '' })), [id])
-  const setQuery = useCallback((query: string) => setState({ id, open: true, query }), [id])
+  const [state, setState] = useState<FindState>({ id, open: false, query: '', seek: 0, target: null })
+  const setOpen = useCallback((open: boolean) => setState((previous) => ({ id, open, query: previous.id === id && open ? previous.query : '', seek: 0, target: null })), [id])
+  const setQuery = useCallback((query: string) => setState({ id, open: true, query, seek: 0, target: null }), [id])
+  const seekFound = useCallback((query: string, target: FindTarget | null) => setState((previous) => ({ id, open: true, query, seek: previous.seek + 1, target })), [id])
   const open = state.id === id && state.open
   const query = state.id === id ? state.query : ''
-  return { open, query, searching: open && Boolean(query.trim()), setOpen, setQuery }
+  const seek = state.id === id ? state.seek : 0
+  const target = state.id === id ? state.target : null
+  return { open, query, seek, target, searching: open && Boolean(query.trim()), setOpen, setQuery, seekFound }
 }
 
 function ownsShortcut(scope: HTMLElement | null, target: EventTarget | null): boolean {
@@ -30,7 +38,7 @@ export function ChatFind({ state, scope, container, onOpen, loadOlder, hasOlder 
   loadOlder?: () => Promise<ChatHistoryResult>
   hasOlder?: boolean
 }) {
-  const { open, query, setOpen, setQuery } = state
+  const { open, query, seek, target, setOpen, setQuery } = state
   // Two chats side by side are both on screen; the keys go to the one in front.
   const owns = paneOwnsShortcuts(useConversationPane())
   const input = useRef<HTMLInputElement>(null)
@@ -69,7 +77,10 @@ export function ChatFind({ state, scope, container, onOpen, loadOlder, hasOlder 
     const bounds = range.getBoundingClientRect()
     list.scrollTo({ top: list.scrollTop + bounds.top - list.getBoundingClientRect().top - list.clientHeight / 2 + bounds.height / 2 })
   }, [container])
+  // A target still to reach: its turn may come in with older history after find has opened.
+  const seeking = useRef<FindTarget | null>(null)
   const next = useCallback((direction: number) => {
+    seeking.current = null
     current.current = nextFindIndex(current.current, direction, matches.current.length)
     setResult({ index: current.current, count: matches.current.length })
     mark()
@@ -120,22 +131,27 @@ export function ChatFind({ state, scope, container, onOpen, loadOlder, hasOlder 
     if (!open || !list || !query.trim()) return
     let frame = 0
     let first = true
+    seeking.current = seek ? target : null
     const refresh = () => {
       const active = matches.current[current.current]
       const ranges = chatFindRanges(list, query)
       const preserved = active ? ranges.findIndex((range) => range.startContainer === active.startContainer && range.startOffset === active.startOffset) : -1
-      current.current = preserved >= 0 ? preserved : Math.min(current.current, Math.max(0, ranges.length - 1))
+      const found = seeking.current ? targetFindIndex(ranges, [...list.querySelectorAll<HTMLElement>('[data-entry-key]')], seeking.current) : -1
+      if (found >= 0) seeking.current = null
+      current.current = found >= 0 ? found
+        : first && seek ? Math.max(0, ranges.length - 1)
+          : preserved >= 0 ? preserved : Math.min(current.current, Math.max(0, ranges.length - 1))
       matches.current = ranges
       setResult({ index: current.current, count: ranges.length })
       mark()
-      if (first && ranges.length) { first = false; scroll() }
+      if ((first || found >= 0) && ranges.length) { first = false; scroll() }
     }
     const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(refresh) }
     const observer = new MutationObserver(schedule)
     observer.observe(list, { childList: true, characterData: true, subtree: true })
     const debounce = setTimeout(schedule, 150)
     return () => { clearTimeout(debounce); cancelAnimationFrame(frame); observer.disconnect() }
-  }, [open, query, container, mark, scroll])
+  }, [open, query, seek, target, container, mark, scroll])
 
   useEffect(() => {
     return () => {

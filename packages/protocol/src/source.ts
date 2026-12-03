@@ -104,25 +104,94 @@ export type SourceFixConfig = z.infer<typeof SourceFixConfig>
 // open a task and report, so this says only what to do with each kind of issue.
 export const DEFAULT_INVESTIGATION_PROMPT = {
   'zh-CN': [
-    '先判断事项是 bug、新功能还是 PR：',
-    '- bug：确定根因后提交修复方案，按来源设置自动开始或等待用户确认；根因不确定时，说明排查结论和缺少的信息。',
-    '- 新功能：调研是否合理、能否实现，只给结论，不新建任务。',
+    '先判断事项是缺陷、需求（含新功能、平台上的任务）还是 PR：',
+    '- 缺陷：确定根因后提交修复方案，按来源设置自动开始或等待用户确认；根因不确定时，说明分析结论和缺少的信息。',
+    '- 需求：看是否合理、能否实现、要动哪些地方，给出结论和实现思路，不新建任务。',
     '- PR：review 后给出结论，不新建任务。',
+    '- 分不清类型的：只给结论，不新建任务。',
     '中途缺少关键信息时停下来问我。'
   ].join('\n'),
   en: [
-    'First decide whether the issue is a bug, a feature request or a pull request:',
+    'First decide whether the issue is a bug, a request (a feature, or a task on the tracker) or a pull request:',
     '- Bug: once the root cause is certain, submit a repair plan. Follow the source settings to start automatically or wait for approval. If the cause is uncertain, describe your findings and what is missing.',
-    '- Feature request: research whether it is sensible and feasible, and give a conclusion only; do not open a task.',
+    '- Request: look at whether it is sensible and feasible and what it would touch, and give a conclusion and an approach; do not open a task.',
     '- Pull request: review it and give a conclusion; do not open a task.',
+    '- Anything you cannot place: give a conclusion only; do not open a task.',
     'Stop and ask me when key information is missing.'
   ].join('\n')
 } satisfies Record<UiLocale, string>
+// Why core stopped a run whose issue changed under it: it waits as waiting-user until the user goes
+// on (sources.continueAutoInvestigation). cause is 'done' or 'reassigned' this far, a plain string
+// so a later one parses; a client shows the run's message for one it does not know. Older cores
+// leave it out.
+export const SourceRunStop = z.object({
+  cause: z.string().max(64),
+  // Whom it went to, by the names the tracker gives.
+  assignee: z.string().max(2000).optional(),
+  at: z.number()
+})
+export type SourceRunStop = z.infer<typeof SourceRunStop>
+// The reason of an analysis stopped so.
+export const SOURCE_RUN_STOPPED = 'issue-changed'
+
+// The reason of an analysis waiting on a reply to what it asked on the issue: it holds no slot, and
+// nothing but such a reply (or the user) takes it on.
+export const SOURCE_RUN_AWAITING_REPLY = 'tracker-reply'
+
+// What a run asked on its issue (docs/SOURCE-AUTO-INVESTIGATION.md, 在事项上提问): whom it mentioned,
+// where the comment is and how long it waits. state is asked, answered, expired or cancelled this
+// far, a plain string so a later one parses. Older cores leave it out.
+export const SourceRunQuestion = z.object({
+  state: z.string().max(64),
+  askedAt: z.number(),
+  deadline: z.number(),
+  mentions: z.array(z.object({ id: z.string().max(500), name: z.string().max(200) })).max(20),
+  // The comment on the tracker, once known; null while whether it went is still being found out.
+  url: z.string().max(4000).nullable(),
+  // A reply came whose author the plugin does not say, so it cannot wake the agent: the user sends
+  // it on from the issue's updates.
+  unattributed: z.boolean().optional(),
+  // Who answered, by the name the tracker gives.
+  answeredBy: z.string().max(500).optional()
+})
+export type SourceRunQuestion = z.infer<typeof SourceRunQuestion>
+
+// After the handover (docs/SOURCE-AUTO-INVESTIGATION.md, 交接之后). Older cores leave these out.
+export const SourceFixReturn = z.object({ from: z.string().max(100), to: z.string().max(100), at: z.number() })
+export type SourceFixReturn = z.infer<typeof SourceFixReturn>
+// cause: 'done' and 'merged' (accepted for the user), 'reassigned', 'cycle-limit', 'pull-limit' this
+// far; status and assignee, where the issue's status and assignees say what it came to.
+export const SourceFixSettled = z.object({
+  cause: z.string().max(64),
+  at: z.number(),
+  attention: z.boolean().optional(),
+  status: z.string().max(100).optional(),
+  assignee: z.string().max(2000).optional()
+})
+export type SourceFixSettled = z.infer<typeof SourceFixSettled>
+// kind: 'returned', 'returned-elsewhere', 'accepted', 'settled', 'handed-back' this far; message is core's text.
+export const SourceFixNotice = z.object({ kind: z.string().max(64), at: z.number(), message: z.string().max(2000) })
+export type SourceFixNotice = z.infer<typeof SourceFixNotice>
+
 export const SourceFixInfo = z.object({
   taskId: z.string().uuid().nullable(),
   state: z.enum(['queued', 'preparing', 'working', 'checking', 'opening-pr', 'ready', 'waiting-user', 'failed', 'skipped', 'handed-over']),
   urls: z.array(z.string().max(4000)).max(10),
-  message: z.string().nullable()
+  message: z.string().nullable(),
+  stop: SourceRunStop.optional(),
+  // The task's latest question on the issue; with waiting-user, it waits on the reply.
+  question: SourceRunQuestion.optional(),
+  // The round the task is in, from 1: sent back on its issue, it goes round again. Older cores leave it out.
+  cycle: z.number().int().positive().optional(),
+  // The latest time the issue was sent back, by the tracker's status names.
+  returned: SourceFixReturn.optional(),
+  // How often core handed a pull request's failed checks or requested changes back to the agent.
+  handbacks: z.number().int().nonnegative().optional(),
+  // Core no longer follows the task in review: why (a plain string, so a later cause parses), and
+  // whether that hands it to the user.
+  settled: SourceFixSettled.optional(),
+  // The latest thing core did or saw on its own that the user should hear of, told once by its at.
+  notice: SourceFixNotice.optional()
 })
 export type SourceFixInfo = z.infer<typeof SourceFixInfo>
 
@@ -151,9 +220,17 @@ export const AutoInvestigationRun = z.object({
   attempts: z.number().int().nonnegative(), retryAt: z.number().nullable(),
   createdAt: z.number(), updatedAt: z.number(), startedAt: z.number().nullable(),
   canRetry: z.boolean(),
-  fix: SourceFixInfo.optional()
+  fix: SourceFixInfo.optional(),
+  stop: SourceRunStop.optional(),
+  // The analysis's latest question on the issue; with reason SOURCE_RUN_AWAITING_REPLY, it waits on the reply.
+  question: SourceRunQuestion.optional()
 })
 export type AutoInvestigationRun = z.infer<typeof AutoInvestigationRun>
+// The stop a run waits on the user to go on from, in whichever stage it is in.
+export function sourceRunStop(run: AutoInvestigationRun): SourceRunStop | null {
+  if (run.status === 'waiting-user' && run.reason === SOURCE_RUN_STOPPED && run.stop) return run.stop
+  return run.fix?.state === 'waiting-user' && run.fix.stop ? run.fix.stop : null
+}
 export const AutoInvestigationSummary = z.object({
   baselineReady: z.boolean(), today: z.number().int(), queued: z.number().int(),
   reason: z.string().nullable(), message: z.string().nullable(), resetsAt: z.number(),

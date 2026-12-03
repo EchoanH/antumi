@@ -1273,3 +1273,13 @@ export function ProxyIcon() {
     </svg>
   )
 }
+
+// Staggered streaming bullet-screen bars for danmaku controls and settings.
+export function DanmakuIcon() {
+  return (
+    <svg {...stroked}>
+      <rect x="2.5" y="4" width="15" height="12" rx="2" />
+      <path d="M5.5 7.5h6M9.5 10h5M5.5 12.5h4.5" />
+    </svg>
+  )
+}

@@ -3,12 +3,14 @@ import { create } from 'zustand'
 import type { AgentProfileFields, AgentProfile } from '@antumi/protocol'
 import { agentProfileTemplateSeed, type AgentProfileTemplate } from '../agent-profile-templates'
 import { perform, selectSquad, useCore } from '../core-store'
+import { agentProfileCopySeed } from '../configuration-copy'
+import { profileCopyDraftKey, saveProfileDraft } from '../agent-profile-drafts'
 import { useInstalledAgents } from '../installed-agents'
 import { agentLabel } from '../labels'
 import { t } from '../i18n'
 import { timeAgo } from '../conversation-state'
 import { AgentAvatar } from './AgentAvatar'
-import { ArchiveIcon, ChannelPlatformIcon, PencilIcon, PinIcon, PlusIcon, RevertIcon } from './icons'
+import { ArchiveIcon, ChannelPlatformIcon, CopyIcon, PencilIcon, PinIcon, PlusIcon, RevertIcon } from './icons'
 import { AgentsPageHeader } from './AgentsPageHeader'
 import { SquadsView } from './Squads'
 import { Segmented } from './SettingsControls'
@@ -22,18 +24,18 @@ import { AgentProfileEditor, type ProfileEditorSection } from './AgentProfileEdi
 import './agent-profiles.css'
 
 // section: the one the editor opens on, where something led here about it (an agent's memory).
-const useProfileEditor = create<{ editorKey: string; view: 'list' | 'editor'; templatesOpen: boolean; profile: AgentProfile | null; seed: AgentProfileFields | null; template: AgentProfileTemplate | null; section?: ProfileEditorSection }>(() => ({ editorKey: crypto.randomUUID(), view: 'list', templatesOpen: false, profile: null, seed: null, template: null }))
+const useProfileEditor = create<{ editorKey: string; view: 'list' | 'editor'; templatesOpen: boolean; profile: AgentProfile | null; seed: AgentProfileFields | null; template: AgentProfileTemplate | null; copyFrom: string | null; section?: ProfileEditorSection }>(() => ({ editorKey: crypto.randomUUID(), view: 'list', templatesOpen: false, profile: null, seed: null, template: null, copyFrom: null }))
 export function openAgentProfile(id: string, section?: ProfileEditorSection): void {
   const profile = useCore.getState().agentProfiles[id]
   if (!profile) return
   selectSquad(null)
   useCore.setState({ agentProfilesTab: 'profiles' })
-  useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile, seed: null, template: null, section })
+  useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile, seed: null, template: null, copyFrom: null, section })
 }
 export function editAgentProfile(seed: AgentProfileFields): void {
   selectSquad(null)
   useCore.setState({ agentProfilesTab: 'profiles' })
-  useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile: null, seed, template: null, section: undefined })
+  useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile: null, seed, template: null, copyFrom: null, section: undefined })
 }
 export function AgentsView() {
   const supported = useCore((state) => state.rpc?.features.includes('agent-profiles') ?? false)
@@ -59,7 +61,7 @@ function ProfilesView() {
   const channels = useChannels()
   const [tab, setTab] = useState<'active' | 'archived'>('active')
   const tabsId = useId()
-  const { view, templatesOpen, profile, seed, template, editorKey, section } = useProfileEditor()
+  const { view, templatesOpen, profile, seed, template, editorKey, copyFrom, section } = useProfileEditor()
   const editing = view === 'editor'
   const all = Object.values(profiles).sort((a, b) => b.updatedAt - a.updatedAt)
   const archived = all.filter((item) => item.archivedAt !== null)
@@ -67,10 +69,26 @@ function ProfilesView() {
   const [busy, setBusy] = useState(false)
   const now = Date.now()
   const create = () => useProfileEditor.setState({ templatesOpen: true })
-  const blank = () => useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile: null, seed: null, template: null, section: undefined })
-  const pick = (template: AgentProfileTemplate) => useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile: null, seed: agentProfileTemplateSeed(template, installed), template, section: undefined })
-  const edit = (profile: AgentProfile) => useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile, seed: null, template: null, section: undefined })
-  const leave = () => useProfileEditor.setState({ view: 'list', templatesOpen: false })
+  const blank = () => useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile: null, seed: null, template: null, copyFrom: null, section: undefined })
+  const pick = (template: AgentProfileTemplate) => useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile: null, seed: agentProfileTemplateSeed(template, installed), template, copyFrom: null, section: undefined })
+  const edit = (profile: AgentProfile) => useProfileEditor.setState({ editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile, seed: null, template: null, copyFrom: null, section: undefined })
+  const copy = (source: AgentProfile) => useProfileEditor.setState({
+    editorKey: crypto.randomUUID(), view: 'editor', templatesOpen: false, profile: null,
+    seed: agentProfileCopySeed(source, all), template: null, copyFrom: source.id, section: undefined
+  })
+  const leave = () => {
+    if (copyFrom) {
+      saveProfileDraft(profileCopyDraftKey(copyFrom), null)
+      setTab(profiles[copyFrom]?.archivedAt != null ? 'archived' : 'active')
+    }
+    useProfileEditor.setState({ view: 'list', templatesOpen: false, copyFrom: null })
+  }
+  const showSaved = (saved: AgentProfile) => {
+    const current = useProfileEditor.getState()
+    if (current.view !== 'editor' || current.editorKey !== editorKey) return
+    setTab('active')
+    useProfileEditor.setState({ profile: saved, seed: null, template: null, copyFrom: null })
+  }
   const archive = async (item: AgentProfile) => {
     setBusy(true)
     const saved = await perform((rpc) => rpc.call('agentProfiles.archive', { id: item.id, archived: item.archivedAt === null }))
@@ -80,7 +98,7 @@ function ProfilesView() {
   return <section className="worktrees-page agents-page agent-profiles-page" data-editing={editing || undefined} aria-label={t('AgentProfiles.roles')}>
     <AgentsPageHeader title={editing ? t(profile ? 'AgentProfiles.configure' : 'AgentProfiles.create') : t('AgentProfiles.roles')} description={editing ? null : t('AgentProfiles.roleDescription')} back={editing ? { label: t('AgentProfiles.back'), onClick: leave } : undefined}
       actions={view === 'list' && <button type="button" className="button primary" onClick={create}><PlusIcon />{t('AgentProfiles.create')}</button>} />
-    {editing ? <AgentProfileEditor key={editorKey} profile={profile} seed={seed} template={template} initialSection={section} onSaved={(saved) => { const current = useProfileEditor.getState(); if (current.view !== 'editor' || current.editorKey !== editorKey) return; setTab('active'); useProfileEditor.setState({ profile: saved, seed: null, template: null }) }} /> : <section className="agent-profiles-section" aria-label={t('AgentProfiles.roles')}>
+    {editing ? <AgentProfileEditor key={editorKey} profile={profile} seed={seed} template={template} copyFrom={copyFrom} initialSection={section} onCancelCopy={leave} onSaved={showSaved} /> : <section className="agent-profiles-section" aria-label={t('AgentProfiles.roles')}>
       <div className="squads-tabs">
         <span id={tabsId} className="visually-hidden">{t('RoutinesSection.show')}</span>
         <Segmented labelId={tabsId} value={tab} options={[{ value: 'active', label: t('Squads.inUse', { value1: all.length - archived.length }) }, { value: 'archived', label: t('Squads.archived', { value1: archived.length }) }]} onChange={setTab} />
@@ -103,6 +121,7 @@ function ProfilesView() {
               <button type="button" className="tool-button" aria-label={t(pinned.includes(item.id) ? 'AgentProfiles.unpinFromSidebar' : 'AgentProfiles.pinToSidebar')} data-tooltip={t(pinned.includes(item.id) ? 'AgentProfiles.unpinFromSidebar' : 'AgentProfiles.pinToSidebar')} aria-pressed={pinned.includes(item.id)} onClick={() => pinAgent(item.id, !pinned.includes(item.id))}><PinIcon /></button>
             </>}
             <button type="button" className="tool-button" aria-label={t('AgentProfiles.edit')} data-tooltip={t('AgentProfiles.edit')} onClick={() => edit(item)}><PencilIcon /></button>
+            <button type="button" className="tool-button" aria-label={t('CopyButton.copy')} data-tooltip={t('CopyButton.copy')} onClick={() => copy(item)}><CopyIcon /></button>
             <button type="button" className="tool-button" aria-label={t(item.archivedAt === null ? 'AgentProfiles.archive' : 'AgentProfiles.restore')} data-tooltip={t(item.archivedAt === null ? 'AgentProfiles.archive' : 'AgentProfiles.restore')} disabled={busy} onClick={() => void archive(item)}>{item.archivedAt === null ? <ArchiveIcon /> : <RevertIcon />}</button>
           </footer>
         </article>

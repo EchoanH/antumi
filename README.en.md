@@ -62,7 +62,7 @@ A new task or bug in a source goes first to an agent you pick for a look. Whethe
 
 </td>
 <td width="62%">
-<a href="docs/assets/features/investigate.webp"><img src="docs/assets/features/investigate.webp" alt="Automatic investigation: a new bug is filed on GitHub, syncs into the inbox and is investigated on its own; the agent reads the code, reports the cause and a proposed fix, and makes the change once you tell it to" width="100%" /></a>
+<a href="docs/assets/features/investigate.webp"><img src="docs/assets/features/investigate.webp" alt="Issue automation: a new bug is filed on GitHub, syncs into the inbox and is analyzed on its own; the agent reads the code, reports the cause and a proposed fix, and makes the change once you tell it to" width="100%" /></a>
 </td>
 </tr>
 <tr>

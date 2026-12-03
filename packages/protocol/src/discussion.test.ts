@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { rpcMethods } from './rpc'
 import { DEFAULT_DISCUSSION_REQUIREMENTS, DiscussionCreate, DiscussionMember, MAX_DISCUSSION_REQUIREMENTS, checkAddDiscussionMember, checkDiscussionAction, checkEditDiscussionProjects, checkArchiveDiscussion, checkNewDiscussionTopic, checkRemoveDiscussionMember, checkDiscussionMention, currentTopic, memberLetter, reviewRound, reviewSteps } from './discussion'
 
 describe('discussion requirements', () => {
@@ -8,6 +9,20 @@ describe('discussion requirements', () => {
     expect(DiscussionCreate.parse(create).requirements).toBe(DEFAULT_DISCUSSION_REQUIREMENTS)
     expect(DiscussionCreate.parse({ ...create, requirements: '   ' }).requirements).toBe('')
     expect(DiscussionCreate.parse({ ...create, requirements: '  Use tables.  ' }).requirements).toBe('Use tables.')
+  })
+
+  it('accepts attachment-only sends and keeps text-only clients compatible', () => {
+    const id = crypto.randomUUID()
+    const images = [`${'a'.repeat(64)}.png`]
+    const files = [{ id: `${'b'.repeat(64)}.discussion-text`, name: '原稿.md' }]
+    expect(DiscussionCreate.safeParse({ ...create, topic: '', images, files }).success).toBe(true)
+    expect(DiscussionCreate.safeParse({ ...create, topic: '' }).success).toBe(false)
+    expect(rpcMethods['discussions.post'].params.parse({ id, text: 'older client' })).toEqual({ id, text: 'older client', mentions: [] })
+    expect(rpcMethods['discussions.post'].params.safeParse({ id, text: '', files }).success).toBe(true)
+    expect(rpcMethods['discussions.newTopic'].params.safeParse({ id, text: '', images }).success).toBe(true)
+    for (const name of ['../private.txt', 'file.pdf', 'file.docx']) {
+      expect(rpcMethods['discussions.post'].params.safeParse({ id, text: '', files: [{ ...files[0], name }] }).success).toBe(false)
+    }
   })
 
   it('rejects oversized or malformed requirements before starting agents', () => {

@@ -10,6 +10,7 @@ import { toolLabel } from '../chat-tools'
 import { useChatSurface } from './chat-surface'
 import { ArchivedBar } from './ArchivedBar'
 import { ChatComposer } from './ChatComposer'
+import type { RepairPermission } from './ChatOptionsBar'
 import { ManagedComposer } from './ManagedComposer'
 import { managedInput } from '../managed-input'
 import { archiveConversation } from './ConversationActions'
@@ -136,7 +137,7 @@ function PaneReply({ conversationId, pane }: { conversationId: string; pane: Con
 }
 
 // Everything that waits on the user sits here, above the composer, so it cannot scroll out of view.
-export function ChatDock({ conversation, state, pending, tools, finishedCalls, onPrevious, sent, onJump, onSendNow, compact = false, waiting: others = null }: {
+export function ChatDock({ conversation, state, pending, tools, finishedCalls, onPrevious, sent, onJump, onSendNow, repairPermission, compact = false, waiting: others = null }: {
   compact?: boolean
   // What agents working for this chat wait on, answered here (AgentRequests).
   waiting?: ReactNode
@@ -150,6 +151,7 @@ export function ChatDock({ conversation, state, pending, tools, finishedCalls, o
   sent: readonly SentMessage[]
   onJump: (key: string) => void
   onSendNow: () => void
+  repairPermission?: RepairPermission
 }) {
   const surface = useChatSurface()
   const inspectable = surface.changes !== null
@@ -185,7 +187,7 @@ export function ChatDock({ conversation, state, pending, tools, finishedCalls, o
       {archived && <ArchivedBar what={t('BrowserPanel.conversation')} onRestore={() => archiveConversation(conversation.id, false)} />}
       {/* The composer stays mounted while a request or the archive takes its place, so a draft is not lost. */}
       <div className="chat-dock-composer" hidden={waiting || archived || resting || Boolean(conversation.parentConversationId) || managed !== null}>
-        <ChatComposer compact={compact} conversation={conversation} state={state} onSendNow={onSendNow} />
+        <ChatComposer compact={compact} conversation={conversation} state={state} onSendNow={onSendNow} repairPermission={repairPermission} />
       </div>
       {managed && !waiting && !archived && !resting && <ManagedComposer conversation={conversation} way={managed} />}
       {conversation.parentConversationId && !waiting && <p className="muted"><button type="button" className="link-button" onClick={() => selectConversation(conversation.parentConversationId ?? null)}>{t('AgentProfiles.parent')}</button></p>}

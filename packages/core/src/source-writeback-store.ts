@@ -87,6 +87,10 @@ export class SourceWritebackStore {
     const row = IntentRow.parse(raw)
     return { ...SourceIntent.parse(JSON.parse(row.data)), id: row.id, taskId: row.task_id, nextAt: row.next_at }
   }
+  // Whether the task has an intent still to deliver; one given up on waits for the user, not for this.
+  pendingIntent(taskId: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM source_intents WHERE task_id=? AND next_at < ? LIMIT 1').get(taskId, SUSPENDED_AT)
+  }
   nextIntentAt(): number | null {
     const at = this.db.prepare('SELECT MIN(next_at) AS at FROM source_intents WHERE next_at < ?').get(SUSPENDED_AT)?.at
     return typeof at === 'number' ? at : null

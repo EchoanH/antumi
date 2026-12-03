@@ -1,3 +1,4 @@
+import { useDiscussionAttachments } from './DiscussionAttachments'
 import { localized, t, tr } from '../i18n'
 import { useEffect, useRef, useState } from 'react'
 import { DEFAULT_DISCUSSION_REQUIREMENTS, MAX_DISCUSSION_MEMBERS, MAX_DISCUSSION_ROUNDS, MIN_DISCUSSION_MEMBERS, type AgentKind, type Discussion, type DiscussionFormat } from '@antumi/protocol'
@@ -205,12 +206,14 @@ export function DiscussionDraft({ from }: { from: Discussion | null }) {
     setMembers(members.map((member, index) => ({ ...member, role: stances.roles[index] ?? '' })))
     setChair(stances.chair)
   }
-  // Images wait in one agent's draft: a group chat takes none.
+  // Switching draft type leaves the single chat's attachments in its draft.
   const [imagesLeft] = useState(() => composerDraft(null).images.length)
   // Names in use more than once would make @ ambiguous.
   const names = members.map((member) => (member.name ?? defaultMemberName(member.agent, member.model ?? null)).trim())
   const clash = names.find((name, index) => names.indexOf(name) !== index)
-  const canStart = !busy && topic.trim() !== '' && members.length >= MIN_DISCUSSION_MEMBERS && !clash && names.every(Boolean)
+  const attachments = useDiscussionAttachments(busy)
+  const canStart = !busy && !attachments.waiting && (!attachments.hasAttachments || attachments.enabled)
+    && (topic.trim() !== '' || attachments.hasAttachments) && members.length >= MIN_DISCUSSION_MEMBERS && !clash && names.every(Boolean)
 
   const update = (index: number, next: Draft) => setMembers(members.map((each, at) => (at === index ? next : each)))
   const add = () => setMembers([...members, { key: crypto.randomUUID(), agent: installed[members.length % Math.max(installed.length, 1)] ?? 'claude', name: null, role: '' }])
@@ -229,6 +232,7 @@ export function DiscussionDraft({ from }: { from: Discussion | null }) {
     setBusy(true)
     const created = await createDiscussion({
       topic: topic.trim(),
+      ...attachments.value,
       ...(requirementsSupported ? { requirements: requirements.trim() } : {}),
       projectPaths,
       members: members.map((member, index) => ({
@@ -360,7 +364,8 @@ export function DiscussionDraft({ from }: { from: Discussion | null }) {
             <div className="chat-dock-header chat-draft-projects">
               <ProjectPicker projects={projectPaths.map((path) => ({ path, worktreePath: null }))} onChange={setProjectPaths} locked={busy} />
             </div>
-            <div className="chat-input-card" data-working={busy || undefined}>
+            <div className="chat-input-card" data-working={busy || undefined} {...attachments.handlers}>
+              {attachments.preview}
               <textarea
                 className="chat-input"
                 rows={3}
@@ -378,6 +383,7 @@ export function DiscussionDraft({ from }: { from: Discussion | null }) {
                 }}
               />
               <div className="chat-options">
+                {attachments.picker}
                 <span className="discussion-draft-readonly" data-tooltip={t('DiscussionDraft.membersReadOnlyHint')}>{t('DiscussionDraft.membersReadOnly')}</span>
                 {!researching && <span className="chat-options-note muted">{reviewing ? t('DiscussionDraft.revisions', { value1: rounds }) : t('DiscussionDraft.rounds_823', { value1: rounds })}</span>}
                 <span className="chat-dock-spacer" />

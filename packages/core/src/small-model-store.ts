@@ -15,6 +15,7 @@ const Job = z.object({
   totalTokens: z.number().nonnegative().nullable(), cost: SmallModelCost.nullable()
 })
 export type SmallModelJob = z.infer<typeof Job>
+const JobWithoutPrices = Job.omit({ prices: true })
 const Summary = Job.pick({ kind: true, agent: true, model: true, endedAt: true, totalTokens: true }).extend({
   cost: z.object({ costUsd: z.number().nullable(), savedUsd: z.number().nullable() }).nullable(),
   metering: z.object({ models: z.array(z.object({ model: z.string().nullable(), input: z.number(), output: z.number() })) }).nullable()
@@ -58,7 +59,7 @@ export function estimateSmallModel(job: Pick<SmallModelJob, 'kind' | 'baseline' 
   const difference = baselineCost !== null && costUsd !== null ? baselineCost - costUsd : null
   const calls = usage ? usage.calls ?? 1 : null
   const context = job.baseline.context
-  const contextSaved = job.kind === 'translation' ? 0 : main && context !== null && calls !== null
+  const contextSaved = job.kind === 'translation' || job.kind === 'danmaku' ? 0 : main && context !== null && calls !== null
     ? context * calls * ratesAt(main, context).cacheRead / 1_000_000 : null
   const completed = job.state === 'completed'
   return {
@@ -139,6 +140,13 @@ export class SmallModelStore {
     return this.db.prepare('SELECT data,price_version FROM small_model_jobs WHERE ended_at >= ?').all(since).map((row) => ({
       ...Job.parse(JSON.parse(String(row.data))), prices: row.price_version === null ? [] : this.loadPrices(String(row.price_version))
     }))
+  }
+
+  // One kind's ended jobs, filtered before parsing and without their prices, which only a cost
+  // estimate reads.
+  endedOfKind(kind: SmallModelKind, since = 0): Omit<SmallModelJob, 'prices'>[] {
+    return this.db.prepare("SELECT data FROM small_model_jobs WHERE ended_at >= ? AND json_extract(data, '$.kind') = ?").all(since, kind)
+      .map((row) => JobWithoutPrices.parse(JSON.parse(String(row.data))))
   }
 
   statsSince(since: number): SmallModelSummary[] {

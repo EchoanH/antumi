@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { PROTOCOL_VERSION, RpcError, base64Url, coreUrl, decodePairingCode, rpcSchemas, type MobilePairingCode, type MobileStatus, type RpcMethod } from '@antumi/protocol'
-import { connectMobile, generateKeyPair, keyPairFromPrivate, MobileConnectError, type MobileConnection, type NoiseKeyPair } from '@antumi/protocol/mobile'
+import { connectMobile, generateKeyPair, keyPairFromPrivate, MAX_FRAME_BYTES, MobileConnectError, type MobileConnection, type NoiseKeyPair } from '@antumi/protocol/mobile'
 import { BridgeServer } from './bridge-server'
 import { Gateway, isPrivateAddress } from './gateway'
 import type { GatewayLauncher } from './mobile-service'
@@ -28,6 +28,11 @@ function handlers(mobile: () => MobileService, calls: string[]): RpcHandlers {
     },
     'conversations.list': () => [],
     'projects.recent': () => BIG,
+    'conversations.messages': ({ id }) => [{
+      sequence: 1, conversationId: id, stageId: '00000000-0000-4000-8000-000000000001',
+      role: 'assistant', agent: 'codex', createdAt: 0, eventKey: 'reply',
+      text: '你'.repeat(Math.ceil(MAX_FRAME_BYTES / 3)), complete: true
+    }],
     'conversations.interrupt': ({ id }) => {
       calls.push(`interrupt ${id}`)
       return { ok: true }
@@ -239,6 +244,13 @@ describe('the phone link', () => {
   it('carries a frame far over one Noise message both ways', async () => {
     const { connection } = await pair(generateKeyPair())
     expect(await connection.call('projects.recent', {})).toEqual(BIG)
+  })
+
+  it('keeps the gateway and phone connection open when an RPC result exceeds the frame limit', async () => {
+    const { connection } = await pair(generateKeyPair())
+    await expect(connection.call('conversations.messages', { id: '00000000-0000-4000-8000-000000000000' }))
+      .rejects.toMatchObject({ reason: 'mobile-response-too-large' })
+    expect(await connection.call('conversations.list', {})).toEqual([])
   })
 
   it('reconnects a paired phone, and refuses an unknown key or a computer with another key', async () => {

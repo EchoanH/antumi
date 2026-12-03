@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { nextFindIndex, textMatches } from './chat-find'
+import { nextFindIndex, targetFindIndex, textMatches } from './chat-find'
 
 describe('chat text matching', () => {
   it('matches literal text without interpreting a regular expression', () => {
@@ -30,5 +30,34 @@ describe('chat find navigation', () => {
     expect(nextFindIndex(0, -1, 3)).toBe(2)
     expect(nextFindIndex(0, 1, 1)).toBe(0)
     expect(nextFindIndex(0, -1, 0)).toBe(0)
+  })
+})
+
+describe('chat find start', () => {
+  // Entries hold the matches whose names they list; a match is named by its text node.
+  const entry = (dataset: { entryKey?: string; user?: string; itemKind?: string }, holds: string[]) => ({ dataset, contains: (node: string) => holds.includes(node) })
+  const chat = [
+    entry({ entryKey: 'item:s/u:1', user: '', itemKind: 'user' }, ['a']),
+    entry({ entryKey: 'item:s/r1', itemKind: 'assistant' }, ['b']),
+    entry({ entryKey: 'item:s/t1', itemKind: 'tool' }, ['c']),
+    entry({ entryKey: 'item:s/r2', itemKind: 'assistant' }, ['d', 'e']),
+    entry({ entryKey: 'item:s/u:2', user: '', itemKind: 'user' }, ['f']),
+    entry({ entryKey: 'item:s/r3', itemKind: 'assistant' }, ['g'])
+  ]
+  const ranges = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((startContainer) => ({ startContainer }))
+
+  it('starts in the user message it was found in', () => {
+    expect(targetFindIndex(ranges, chat, { entryKey: 'item:s/u:2', role: 'user' })).toBe(5)
+  })
+
+  it('starts in the last of the turn\'s replies that holds a match', () => {
+    expect(targetFindIndex(ranges, chat, { entryKey: 'item:s/u:1', role: 'assistant' })).toBe(3)
+    expect(targetFindIndex(ranges.filter((range) => range.startContainer !== 'd' && range.startContainer !== 'e'), chat, { entryKey: 'item:s/u:1', role: 'assistant' })).toBe(1)
+    expect(targetFindIndex(ranges, chat, { entryKey: 'item:s/u:2', role: 'assistant' })).toBe(6)
+  })
+
+  it('waits while the turn is not in the chat or holds no match', () => {
+    expect(targetFindIndex(ranges, chat, { entryKey: 'item:s/u:9', role: 'user' })).toBe(-1)
+    expect(targetFindIndex([{ startContainer: 'c' }], chat, { entryKey: 'item:s/u:1', role: 'assistant' })).toBe(-1)
   })
 })

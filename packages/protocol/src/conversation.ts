@@ -193,7 +193,11 @@ export const ConversationMessage = z.object({
 export type ConversationMessage = z.infer<typeof ConversationMessage>
 
 // A conversation whose messages contain a search query, with the text around the latest match.
-export const ConversationSearchHit = z.object({ conversationId: z.string().uuid(), snippet: z.string() })
+// message is where that match is: the turn the user's message `u:<ref>` in the stage opened, in
+// the user's words or the agent's reply. Older cores send none.
+export const ConversationSearchMessage = z.object({ stageId: z.string(), ref: z.string(), role: z.enum(['user', 'assistant']) })
+export type ConversationSearchMessage = z.infer<typeof ConversationSearchMessage>
+export const ConversationSearchHit = z.object({ conversationId: z.string().uuid(), snippet: z.string(), message: ConversationSearchMessage.optional() })
 export type ConversationSearchHit = z.infer<typeof ConversationSearchHit>
 
 // What a project folder has checked out: a branch, or a short commit id when HEAD is detached.

@@ -1,6 +1,6 @@
 import { t } from './i18n'
 import { useEffect, useState } from 'react'
-import { ATTACHMENT_CHUNK_BYTES, IMAGE_MIME_TYPES, MAX_ATTACHMENT_BYTES, MAX_IMAGE_NAME_LENGTH, type TaskImage } from '@antumi/protocol'
+import { ATTACHMENT_CHUNK_BYTES, IMAGE_MIME_TYPES, MAX_ATTACHMENT_BYTES, MAX_IMAGE_NAME_LENGTH, type RpcConnection, type TaskImage } from '@antumi/protocol'
 import { base64ToBytes, bytesToBase64 } from './base64'
 import { perform, useCore } from './core-store'
 import { ImageCache } from './image-cache'
@@ -86,11 +86,7 @@ export async function uploadImageFiles(files: readonly File[]): Promise<TaskImag
     }
     const bytes = new Uint8Array(await file.arrayBuffer())
     const info = await perform(async (rpc) => {
-      const { uploadId } = await rpc.call('attachments.begin', { size: bytes.byteLength })
-      for (let offset = 0; offset < bytes.byteLength; offset += ATTACHMENT_CHUNK_BYTES) {
-        const data = bytesToBase64(bytes.subarray(offset, offset + ATTACHMENT_CHUNK_BYTES))
-        await rpc.call('attachments.append', { uploadId, offset, data })
-      }
+      const uploadId = await uploadAttachment(rpc, bytes)
       return rpc.call('attachments.commit', { uploadId })
     })
     if (info) {
@@ -98,4 +94,12 @@ export async function uploadImageFiles(files: readonly File[]): Promise<TaskImag
     }
   }
   return uploaded
+}
+
+export async function uploadAttachment(rpc: Pick<RpcConnection, 'call'>, bytes: Uint8Array): Promise<string> {
+  const { uploadId } = await rpc.call('attachments.begin', { size: bytes.byteLength })
+  for (let offset = 0; offset < bytes.byteLength; offset += ATTACHMENT_CHUNK_BYTES) {
+    await rpc.call('attachments.append', { uploadId, offset, data: bytesToBase64(bytes.subarray(offset, offset + ATTACHMENT_CHUNK_BYTES)) })
+  }
+  return uploadId
 }

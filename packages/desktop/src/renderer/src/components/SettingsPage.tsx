@@ -1,7 +1,7 @@
 import { UsageSettings } from './UsageSettings'
 import { getLocale, localized, messageSearchText, t, tr, useLocale } from '../i18n'
 import type { BrowserSite, BrowserStatus, WireUsage } from '@antumi/protocol'
-import { useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react'
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react'
 import { ProviderPicker } from './ProviderPicker'
 import { useProviderCatalog } from '../agent-models'
 import { AGENT_KINDS, agentDescriptor, LANGUAGE_NAMES, PROTOCOL_VERSION, quickModel, TRANSLATE_LANGUAGES, UNATTENDED_MODES, type AgentKind, type SourceDescriptor, type UnattendedMode } from '@antumi/protocol'
@@ -55,6 +55,7 @@ import {
   RobotIcon,
   PulseIcon,
   ProxyIcon,
+  DanmakuIcon,
   TerminalIcon, PhoneIcon, ArchiveIcon, LaptopIcon, MonitorIcon } from './icons'
 import { ChatCommandSettings } from './ChatCommandSettings'
 import { KnowledgeBaseSettings } from './KnowledgeBaseSettings'
@@ -651,6 +652,16 @@ type Section = {
   grouped?: true
 }
 
+// Off for most, and its settings bring the stage, the lines and their styles: loaded when opened.
+const LazyDanmakuSettings = lazy(() => import('./DanmakuSettings').then((module) => ({ default: module.DanmakuSettings })))
+function DanmakuSettings() {
+  return (
+    <Suspense fallback={null}>
+      <LazyDanmakuSettings />
+    </Suspense>
+  )
+}
+
 const SECTIONS: readonly Section[] = localized(() => ([
   {
     id: 'appearance',
@@ -670,6 +681,16 @@ const SECTIONS: readonly Section[] = localized(() => ([
     keywords: ['pet', 'pets', 'mascot', 'companion', 'hud', 'dnd', 'mini', 'desktop', 'moss', 'zip', 'clay', '宠物', '桌面宠物', '伴侣', '蚂蚁', '吉祥物', '毛毡', '软陶', '漫画', '状态面板', '权限气泡', '勿扰', '迷你模式', '贴边', '透明度', '音效', '位置记忆', 'custom', 'sprite', '自定义', '素材', '规范', t('Pet.size'), t('Pet.opacity'), t('Pet.mode'), t('Pet.activity'), t('Pet.dnd'), t('Pet.hudToggle'), t('Pet.permissionBubbleToggle'), t('Pet.edgeSnap'), t('Pet.notifySound'), t('Pet.createYourOwn')],
     Icon: SparkIcon,
     Body: PetSettings,
+    grouped: true
+  },
+  {
+    id: 'danmaku',
+    group: t('SettingsPage.interface'),
+    title: t('Danmaku.title'),
+    description: t('Danmaku.description'),
+    keywords: ['danmaku', 'bullet', 'commentary', 'roast', 'encourage', 'skin', '弹幕', '毒舌', '激励', '抽象', '吐槽', '自定义人设', '混合', '皮肤', t('Danmaku.title'), t('Danmaku.scope'), t('Danmaku.areaPercent'), t('Danmaku.maxVisible')],
+    Icon: DanmakuIcon,
+    Body: DanmakuSettings,
     grouped: true
   },
   {

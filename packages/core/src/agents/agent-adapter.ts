@@ -242,4 +242,13 @@ export interface AgentAdapter {
     command(prompt: string, model: string | null, outputFile: string): QuickCommand | Promise<QuickCommand>
     parse(printed: string, model: string | null): QuickAnswer
   }
+  // For an agent with no quick command: a one-off request may run as one turn over its chat driver
+  // (driver-quick.ts). Declared only where the session that turn leaves in the agent's own history
+  // can be removed after (cleanup), so it never shows among the user's conversations. models: its
+  // cheap models, as quickModels; such a request runs on one of them or the user's pick, never on
+  // the agent's default.
+  readonly driverQuick?: {
+    readonly models: readonly RegExp[]
+    cleanup(sessionId: string, options: { backend?: string | null; home?: string }): Promise<void>
+  }
 }

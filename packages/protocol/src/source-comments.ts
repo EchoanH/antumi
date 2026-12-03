@@ -12,7 +12,11 @@ export const SourceComment = z.object({
   id: z.string().min(1).max(500), author: z.string().max(500),
   createdAt: z.number().int().nonnegative(), updatedAt: z.number().int().nonnegative().nullable(),
   url: WebUrl, markdown: z.string().max(50_000), truncated: z.boolean().default(false),
-  images: z.array(SourceCommentImage).max(MAX_TASK_IMAGES).optional()
+  images: z.array(SourceCommentImage).max(MAX_TASK_IMAGES).optional(),
+  // Who wrote it, by the same stable id the plugin gives viewer and assignees, and whether a bot or
+  // an app did. Only a reply with an author id can wake an agent waiting on the issue (SDK 0.8.0).
+  authorId: z.string().min(1).max(500).optional(),
+  bot: z.boolean().optional()
 })
 export type SourceComment = z.infer<typeof SourceComment>
 // Include every identity at the boundary: trackers commonly round timestamps to a second.

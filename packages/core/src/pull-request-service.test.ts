@@ -220,6 +220,76 @@ describe('PullRequestService', () => {
     expect((await service.check(task.id))[0]).toMatchObject({ blocker: 'existing-pr', existing: expect.objectContaining({ number: 9 }) })
   })
 
+  // GitHub as the push sees it: #9 in the given state (or failing to answer), and a new pull request
+  // opened as #10.
+  const host = (state: 'open' | 'merged' | 'closed' | 'down') => (call: Call) => {
+    if (call.method === 'POST') return Response.json(pull({ number: call.path.endsWith('/pulls') && calls.filter((each) => each.method === 'POST').length > 1 ? 10 : 9, html_url: 'https://github.com/flyhero/antumi/pull/9' }))
+    if (call.path.endsWith('/pulls/9')) return state === 'down' ? new Response('{}', { status: 502 }) : Response.json(pull({ number: 9, state: state === 'merged' ? 'closed' : state, merged_at: state === 'merged' ? '2026-11-08T10:00:00Z' : null }))
+    if (call.path.includes('/check-runs')) return Response.json({ check_runs: [] })
+    if (call.path.includes('/status')) return Response.json({ statuses: [] })
+    return Response.json([])
+  }
+  const opening = { title: 'Add PRs', body: 'Why.', draft: false }
+
+  it('pushes new commits to the pull request a task already has, and nothing where nothing is new', async () => {
+    reply = host('open')
+    await service.create({ taskId: task.id, repoPath: repo, base: 'main', title: 'Add PRs', body: '', draft: false, from: 'antumi/abc' })
+    const execute = vi.spyOn(GitService.prototype, 'execute')
+    expect((await service.push(task.id, repo)).number).toBe(9)
+    expect(execute).not.toHaveBeenCalled()
+    const reworked = commit(worktree, 'rework.txt', 'rework')
+    const verify = vi.fn(async () => {})
+    expect((await service.push(task.id, repo, { verify })).number).toBe(9)
+    expect(verify).toHaveBeenCalledOnce()
+    expect(git(remote, 'rev-parse', 'refs/heads/antumi/abc')).toBe(reworked)
+    execute.mockRestore()
+  })
+
+  it('asks GitHub before pushing, and pushes nothing while it cannot say', async () => {
+    reply = host('open')
+    await service.create({ taskId: task.id, repoPath: repo, base: 'main', title: 'Add PRs', body: '', draft: false, from: 'antumi/abc' })
+    commit(worktree, 'rework.txt', 'rework')
+    reply = host('down')
+    await expect(service.push(task.id, repo, { opening })).rejects.toMatchObject({ reason: 'pull-request-status-unknown' })
+    expect(git(remote, 'rev-parse', 'refs/heads/antumi/abc')).not.toBe(git(worktree, 'rev-parse', 'HEAD'))
+    expect(store.get(task.id, repo)?.number).toBe(9)
+  })
+
+  it('opens a new pull request from the branch for commits past one merged since the last poll', async () => {
+    await expect(service.push(task.id, repo)).rejects.toMatchObject({ reason: 'pull-request-not-found' })
+    reply = host('open')
+    await service.create({ taskId: task.id, repoPath: repo, base: 'main', title: 'Add PRs', body: '', draft: false, from: 'antumi/abc' })
+    // The store still says open; GitHub has merged it.
+    reply = host('merged')
+    const reworked = commit(worktree, 'rework.txt', 'rework')
+    await expect(service.push(task.id, repo)).rejects.toMatchObject({ reason: 'pull-request-merged' })
+    const link = await service.push(task.id, repo, { opening })
+    expect(link.number).toBe(10)
+    expect(git(remote, 'rev-parse', 'refs/heads/antumi/abc')).toBe(reworked)
+    expect(calls.filter((call) => call.method === 'POST').at(-1)).toMatchObject({ body: { title: 'Add PRs', body: 'Why.', head: 'antumi/abc', base: 'main', draft: false } })
+    expect(store.get(task.id, repo)?.number).toBe(10)
+    expect(store.suppressed(task.id, repo)).toEqual([9])
+  })
+
+  it('opens a new pull request for commits past one closed since the last poll', async () => {
+    reply = host('open')
+    await service.create({ taskId: task.id, repoPath: repo, base: 'main', title: 'Add PRs', body: '', draft: false, from: 'antumi/abc' })
+    reply = host('closed')
+    const reworked = commit(worktree, 'rework.txt', 'rework')
+    expect((await service.push(task.id, repo, { opening })).number).toBe(10)
+    expect(git(remote, 'rev-parse', 'refs/heads/antumi/abc')).toBe(reworked)
+    expect(store.get(task.id, repo)?.number).toBe(10)
+  })
+
+  it('says why when no pull request can be opened past a merged one', async () => {
+    reply = host('open')
+    await service.create({ taskId: task.id, repoPath: repo, base: 'main', title: 'Add PRs', body: '', draft: false, from: 'antumi/abc' })
+    const merged = host('merged')
+    reply = (call) => call.method === 'POST' ? Response.json({ message: 'Validation Failed' }, { status: 422 }) : merged(call)
+    commit(worktree, 'rework.txt', 'rework')
+    await expect(service.push(task.id, repo, { opening })).rejects.toMatchObject({ reason: 'pull-request-merged', message: expect.stringContaining('没能另开 PR') })
+  })
+
   it('knows the project by its worktree, as an agent names the folder it works in', async () => {
     expect((await service.check(task.id, worktree))[0]?.repoPath).toBe(repo)
     // The real path, as the agent sees it, of a worktree core knows by another.

@@ -4,7 +4,8 @@ import type { StateCreator } from 'zustand'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRpcClient, Task, type Conversation, type RpcConnection, type SourceUpdateSummary } from '@antumi/protocol'
 import { showSourceUpdates, useCore } from '../core-store'
-import { SourceCommentBadge, SourceUpdatesButton, SourceUpdatesPanel } from './SourceUpdatesPanel'
+import { useConfirmDialog } from '../confirm-dialog'
+import { AllowReplies, allowReplies, SourceCommentBadge, SourceUpdatesButton, SourceUpdatesPanel } from './SourceUpdatesPanel'
 import { ConversationInspector } from './ConversationInspector'
 import { TaskInspector } from './TaskInspector'
 import { useConversationPanel } from './ConversationView'
@@ -39,7 +40,7 @@ describe('issue update entry', () => {
     const html = render()
     expect(html).toContain('2 条新评论')
     expect(html).toContain('3 条尚未交给 Agent')
-    expect(html).toContain('带新评论继续排查')
+    expect(html).toContain('带新评论继续分析')
     expect(renderToStaticMarkup(createElement(SourceCommentBadge, { target }))).toContain('2 条新评论')
   })
   it('hides the feature on an older core', () => {
@@ -117,5 +118,45 @@ describe('source inspector availability', () => {
       expect(html).toContain('YAAS-1')
       expect(html).toContain('关注新评论')
     }
+  })
+})
+
+describe('letting a comment\'s author wake the agent', () => {
+  const source = { provider: 'github', instance: 'default' }
+  const comment = { author: 'Lead', authorId: 'u-42' }
+  const allow = (patch: Partial<{ author: string; authorId: string; bot: boolean }> = {}) => renderToStaticMarkup(createElement(AllowReplies, { source, comment: { ...comment, ...patch } }))
+  function sources(askOnIssue: boolean, responders: { id: string; name: string }[] = []) {
+    useCore.setState({ sources: [{ provider: 'github', name: 'GitHub', settings: [], instances: [{ instance: 'default', enabled: true, settings: {}, credential: { configured: true, source: 'store', account: null },
+      writebackOptions: { dryRun: false, sharedCounts: false, askOnIssue, responders } }] }] })
+  }
+  it('is offered where the source asks on issues and the plugin names the author', () => {
+    connect(['source-comments-v1', 'source-tracker-questions'])
+    sources(true)
+    expect(allow()).toContain('>允许此人的回复唤醒 Agent</button>')
+    expect(allow({ authorId: undefined })).toBe('')
+    expect(allow({ bot: true })).toBe('')
+    sources(true, [{ id: 'u-42', name: 'Lead' }])
+    expect(allow()).toContain('此人的回复能唤醒 Agent')
+    sources(false)
+    expect(allow()).toBe('')
+    connect(['source-comments-v1'])
+    sources(true)
+    expect(allow()).toBe('')
+  })
+
+  it('asks first, saying it holds for every issue of the source, and allows only once confirmed', async () => {
+    const frames: string[] = []
+    const rpc: RpcConnection = { ...createRpcClient((frame) => { frames.push(frame) }), features: ['source-tracker-questions'], close: () => {}, closed: new Promise(() => {}) }
+    useCore.setState({ rpc })
+    const declined = allowReplies(source, { id: 'u-42', name: 'Lead' })
+    expect(useConfirmDialog.getState().asking).toMatchObject({ confirm: '允许' })
+    expect(useConfirmDialog.getState().asking?.message).toContain('对这个来源的所有事项长期有效')
+    useConfirmDialog.getState().asking?.answer(false)
+    await declined
+    expect(frames).toEqual([])
+    void allowReplies(source, { id: 'u-42', name: 'Lead' })
+    useConfirmDialog.getState().asking?.answer(true)
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+    expect(frames.map((frame) => JSON.parse(frame))).toMatchObject([{ method: 'sources.allowReplies', params: { provider: 'github', instance: 'default', person: { id: 'u-42', name: 'Lead' } } }])
   })
 })

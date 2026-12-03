@@ -2,7 +2,14 @@ import { WechatRemoteService } from './wechat-remote'
 import { WechatRemoteStore } from './wechat-remote-store'
 import { AgentProxyService, setActiveAgentProxy } from './agent-proxy'
 import { SourceFixService } from './source-fix-service'
+import { deliverSourceFix } from './source-fix-delivery'
+import { sourceFixReopener } from './source-fix-reopen'
 import { SourceFixStore } from './source-fix-store'
+import { SourceRunChecks, sendSourceRunMessage, sourceRunSent } from './source-run-reconcile'
+import { stopTurn } from './turn-stop'
+import { SourceRunEvents } from './source-run-events'
+import { SourceQuestionLoop } from './source-question-loop'
+import { SourceQuestionStore } from './source-question-store'
 import { git as readGit, gitOrNull } from './git-changes'
 import { githubRemote } from './github-remote'
 import type { WorkFailureNotice } from '@antumi/protocol'
@@ -49,6 +56,7 @@ import { ProjectStar } from './project-star'
 import { PullRequestStore } from './pull-request-store'
 import type { PullRequestService } from './pull-request-service'
 import { PetLibrary } from './pet-library'
+import { DanmakuCorpusStore } from './danmaku-corpus'
 import { createRpcHandlers } from './rpc-handlers'
 import { SessionImports } from './session-imports'
 import { SquadService } from './squad-service'
@@ -104,6 +112,7 @@ import { timestampConsole } from './log-timestamps'
 import { useSystemProxy } from './system-proxy'
 import { MobileStore } from './mobile-store'
 import { MobileService } from './mobile-service'
+import { mobileChatUpdates } from './mobile-chat-page'
 import { harmonyPushSender, readHarmonyPushAccount } from './harmony-push'
 import { gitTopLevel } from './workspace'
 import { ChannelStore } from './channel-store'
@@ -151,6 +160,13 @@ let squadCalls: SquadCallService | undefined
 let delegationDelivery: DelegationDeliveryService | undefined
 let sourceFixes: SourceFixService | undefined
 let sourceInvestigations: SourceInvestigationService | undefined
+// A source run core stopped for its issue's change, in either stage: nothing core does on its own
+// (a usage limit's resume, a delegation's result) wakes its agent until the user goes on.
+function sourceRunHalted(conversationId: string): boolean {
+  if (sourceInvestigations?.halted(conversationId)) return true
+  const taskId = conversationsStore.get(conversationId)?.taskId
+  return !!taskId && !!sourceFixes?.halted(taskId)
+}
 let sourceUpdates: SourceUpdates | undefined
 // Changes that come together are answered once: each answer reads every watched issue.
 let sourceOwnersDue = false
@@ -174,8 +190,16 @@ let awake: ComputerAwakeService | null = null
 const pullRequests: { current: PullRequestService | null } = { current: null }
 const refreshAwake = () => awake?.refresh(conversations.workingCount(), schedules.openCount())
 
-const notifyChatItems = (conversationId: string, items: ChatItem[], replaceStage?: string) =>
-  [...(server?.connections ?? [])].filter((c) => c.watching.has(conversationId)).forEach((c) => c.notify('conversations.chatItems', { conversationId, items, ...(replaceStage ? { replaceStage } : {}) }))
+const notifyChatItems = (conversationId: string, items: ChatItem[], replaceStage?: string) => {
+  let mobileUpdates: ChatItem[][] | undefined
+  for (const connection of server?.connections ?? []) {
+    if (!connection.watching.has(conversationId)) continue
+    const batches = connection.mobile ? (mobileUpdates ??= [...mobileChatUpdates(items, replaceStage)]) : [items]
+    for (const batch of batches) {
+      connection.notify('conversations.chatItems', { conversationId, items: batch, ...(replaceStage ? { replaceStage } : {}) })
+    }
+  }
+}
 
 const wire = new WireLog(paths.sessions, (conversationId, stageId, entries) =>
   [...(server?.connections ?? [])].filter((c) => c.wiring.has(conversationId)).forEach((c) => c.notify('debug.wireEntries', { conversationId, stageId, entries }))
@@ -254,7 +278,7 @@ const conversations = new ConversationService(
       // A question from a chat platform is answered or it is not: nothing goes on with it later.
       const forChannel = Boolean(conversationsStore.get(event.conversationId)?.channel)
       if (forChannel) channels?.conversationItems(event.conversationId, event.items)
-      else if (!sourceInvestigations?.managed(event.conversationId)) limits.observe(event.conversationId, event.items)
+      else if (!sourceInvestigations?.managed(event.conversationId)) { if (!sourceRunHalted(event.conversationId)) limits.observe(event.conversationId, event.items) }
       else if (event.items.some((item) => item.kind === 'usageLimit')) sourceInvestigations.waiting(event.conversationId, 'quota-exhausted')
       schedules.observe(event.conversationId, event.items)
       turns.observe(event.conversationId, event.items)
@@ -403,6 +427,15 @@ sourceUpdates = new SourceUpdates(sourceUpdateStore, sources, {
   },
   snapshot: (target, snapshot) => { if (target.kind === 'task') service.setSnapshot(target.id, snapshot, true) },
   receipt: (delivery) => conversations.sourceDeliveryReceipt(delivery.conversationId, delivery.ref, delivery.state),
+  release: async (delivery) => {
+    try { await conversations.sendQueued(delivery.conversationId, delivery.ref) }
+    catch (error) {
+      // Gone from the queue meanwhile: sent again under the same ref on the next try.
+      if (error instanceof Rejection && error.reason === 'chat-nothing-queued') return { state: 'cancelled', error: error.message }
+      throw error
+    }
+    return conversations.sourceDeliveryReceipt(delivery.conversationId, delivery.ref, 'submitted') ?? { state: 'uncertain' }
+  },
   send: async (owner, delivery) => {
     const id = delivery.conversationId
     let text = delivery.text
@@ -549,6 +582,7 @@ const pets = new PetLibrary(path.join(paths.home, 'pets'), {
   changed: (state) => server?.broadcast('pets.changed', state)
 })
 await pets.load()
+const danmakuCorpus = new DanmakuCorpusStore(path.join(paths.home, 'danmaku'))
 
 const usageSources: Partial<Record<AgentKind, UsageSource>> = {}
 const resetCreditUses: Partial<Record<AgentKind, ResetCreditUse>> = {}
@@ -654,6 +688,8 @@ const routines = new RoutineService(paths.database, {
 // Group chats run their members as conversations; built after them, called only once one changes.
 const discussions = new DiscussionService(paths.database, {
   conversations,
+  attachments,
+  sweeper: attachmentSweeper,
   events: {
     changed: (discussion) => server?.broadcast('discussions.changed', { discussion }),
     deleted: (id) => server?.broadcast('discussions.deleted', { id }),
@@ -846,6 +882,7 @@ const teamCalls = squadCalls
 service.setWorkspaceStarts((id) => teamCalls.starts(id))
 squads.registerRunPolicy({ snapshot: (id) => teamCalls.snapshot(id), brief: (id) => teamCalls.brief(id), beforeStart: (id) => teamCalls.beforeStart(id), beforeFinish: (run) => teamCalls.beforeFinish(run), memberAllowed: (member) => teamCalls.memberAllowed(member) })
 const delivery = new DelegationDeliveryService(paths.database, conversations, (id) => conversations.refreshDelegation(id))
+delivery.hold(sourceRunHalted)
 delivery.register(profiles.deliverySource())
 delivery.register(teamCalls.deliverySource())
 conversations.setDelegationDelivery(delivery)
@@ -957,7 +994,52 @@ daemon.onConnect(() => {
     .catch((error) => console.error('[antumi-core] reconcile failed', error))
 })
 
+const sourceName = (provider: string) => sources.list().find((source) => source.provider === provider)?.name ?? provider
+// What an automatic run's issue is now, read for both stages through the same limit.
+const sourceRunChecks = new SourceRunChecks(async ({ provider, instance, key, url }) =>
+  await sources.writer({ provider, instance, key, url, name: sourceName(provider) })?.transitions() ?? null)
+const sourceRunEvents = new SourceRunEvents(paths.database)
+// A go-ahead core sent under a ref, or one on its way: never sent twice.
+const sourceRunDelivered = (conversationId: string, ref: string) => sourceRunSent(conversations.sourceDeliveryReceipt(conversationId, ref, 'uncertain')?.state)
+// Core's own stop of a source run whose issue changed: the turn, what it delegated, and a usage
+// limit's resume from before, as the user's stop does, but no takeover. Done once the turn has
+// ended, so what is sent next starts a turn of its own.
+const stopSourceRunTurn = async (conversationId: string) => {
+  const since = limits.mark()
+  await stopTurn({ conversations, profiles, squads }, conversationId)
+  await conversations.settled(conversationId)
+  limits.cancelFor(conversationId, since)
+}
+// What an automatic run asks on its issue, in either stage, and the reply that takes it on.
+const sourceQuestions = new SourceQuestionLoop(new SourceQuestionStore(paths.database), {
+  options: (provider, instance) => sources.writebackFor(provider, instance, {}).options,
+  ask: (target, request) => writeback.ask(target, request),
+  write: (id) => writeback.write(id),
+  found: (writeId, comment) => { writeback.questionFound(writeId, comment) },
+  repost: (writeId) => writeback.repostQuestion(writeId),
+  comments: (target) => sourceUpdates?.comments(target) ?? [],
+  own: (source) => writeback.ownComments(source),
+  send: (target, requestId, through, options) => {
+    if (!sourceUpdates) throw new Rejection('source-comments-unavailable')
+    return sourceUpdates.send(target, requestId, through, options)
+  },
+  delivered: (target, commentId) => sourceUpdates?.delivered(target, commentId) ?? false,
+  events: sourceRunEvents,
+  changed: () => { sourceInvestigations?.changed(); void sourceFixes?.tick() }
+})
+sourceUpdates.setQuestions(sourceQuestions)
+sourceQuestions.start()
 sourceInvestigations = new SourceInvestigationService(new SourceInvestigationStore(paths.database), {
+  checks: sourceRunChecks,
+  events: sourceRunEvents,
+  stopTurn: stopSourceRunTurn,
+  send: (id, text, ref) => sendSourceRunMessage(conversations, id, text, ref),
+  sent: sourceRunDelivered,
+  resume: async (id) => { await conversations.continue(id) },
+  continueFix: (id) => { if (!sourceFixes) throw new Rejection('invalid-configuration', '自动执行尚未就绪'); return sourceFixes.proceed(id) },
+  analysisContinued: (id, startFacts) => sourceFixes?.analysisContinued(id, startFacts),
+  questions: sourceQuestions,
+  report: (id) => writeback.draft({ kind: 'conversation', id }),
   snapshot: (provider, instance) => sources.automaticSnapshot(provider, instance),
   validate: async (config) => {
     if (!config.agent) throw new Error('请选择 Agent')
@@ -995,7 +1077,7 @@ sourceInvestigations = new SourceInvestigationService(new SourceInvestigationSto
   retry: async (run) => {
     const config = run.config
     const conversation = conversations.get(run.id)
-    if (!config?.agent || !conversation.source) throw new Error('排查配置或来源已丢失')
+    if (!config?.agent || !conversation.source) throw new Error('分析配置或来源已丢失')
     const permissionMode = investigationPermission(config.agent, config.permissionMode)
     await conversations.openInvestigation(config.agent, config.projectPaths, permissionMode === 'bypass', {
       permissionMode, readOnly: false,
@@ -1018,18 +1100,20 @@ sourceInvestigations = new SourceInvestigationService(new SourceInvestigationSto
     server?.broadcast('sources.autoInvestigationChanged', { provider, instance, info, run })
     sources.automaticChanged(provider, instance)
     queueMicrotask(() => void sourceFixes?.tick())
+    // Results held while it was stopped go once it runs again.
+    delegationDelivery?.tick()
   }
 })
 sources.automatic = sourceInvestigations
 conversations.setAutomaticInvestigation(sourceInvestigations)
 
 const sourceFixRevision = async (task: Task): Promise<string> => JSON.stringify(await Promise.all(task.repos.filter((repo) => !repo.reference).map(async (repo) => {
-  if (!repo.worktreePath || !repo.branch) throw new Error('自动修复必须在任务的独立 worktree 中交付')
+  if (!repo.worktreePath || !repo.branch) throw new Error('自动执行的任务必须在独立 worktree 中交付')
   const branch = await gitOrNull(repo.worktreePath, ['branch', '--show-current'])
   if (branch !== repo.branch) throw new Error('任务分支已被切换，请人工确认')
   const head = await readGit(repo.worktreePath, ['rev-parse', 'HEAD'])
   const dirty = await readGit(repo.worktreePath, ['status', '--porcelain'])
-  if (dirty.trim()) throw new Error('修复仍有未提交的改动，请打开任务提交后再交付')
+  if (dirty.trim()) throw new Error('任务仍有未提交的改动，请打开任务提交后再交付')
   return { path: repo.path, branch, head }
 })))
 
@@ -1062,7 +1146,7 @@ async function validateSourceTaskProposal(proposal: SourceTaskProposal, run: Inv
 
 sourceFixes = new SourceFixService(new SourceFixStore(paths.database), {
   candidates: () => sourceInvestigations?.fixCandidates() ?? [],
-  allowed: (run) => !!sourceInvestigations?.fixAllowed(run),
+  allowed: (run) => sourceInvestigations?.fixAllowed(run) ?? false,
   taskReport: (task) => writeback.view({ kind: 'task', id: task.id }).report,
   task: (id) => { try { return service.get(id) } catch { return null } },
   conversation: (task) => { try { return task.conversationId ? conversations.get(task.conversationId) : null } catch { return null } },
@@ -1073,7 +1157,30 @@ sourceFixes = new SourceFixService(new SourceFixStore(paths.database), {
     return task?.sourceInvestigationOnly ? task : null
   },
   validate: validateSourceTaskProposal,
-  prepare: (run) => sources.fixContext({ provider: run.provider, instance: run.instance, key: run.key, url: run.url, name: sources.list().find((source) => source.provider === run.provider)?.name ?? run.provider }),
+  prepare: (run) => sources.fixContext({ provider: run.provider, instance: run.instance, key: run.key, url: run.url, name: sourceName(run.provider) }),
+  events: sourceRunEvents,
+  checks: sourceRunChecks,
+  stopTurn: async (task) => { if (task.conversationId) await stopSourceRunTurn(task.conversationId) },
+  sent: (task, ref) => !!task.conversationId && sourceRunDelivered(task.conversationId, ref),
+  resume: async (task) => { await service.resumeChat(task.id) },
+  questions: sourceQuestions,
+  writebackSettled: (task) => writeback.settled(task.id),
+  statusWrite: (task) => writeback.lastStatusWrite(task.id),
+  pulls: (task) => pullRequestStore.list(task.id),
+  accept: (task) => { service.acceptFinished(task.id) },
+  trackable: (run) => !!sources.writer({ provider: run.provider, instance: run.instance, key: run.key, url: run.url, name: sourceName(run.provider) }),
+  writebackOptions: (run) => {
+    const { dryRun, sharedCounts } = sources.writebackFor(run.provider, run.instance, {}).options
+    return { dryRun, sharedCounts }
+  },
+  reopen: sourceFixReopener({
+    session: (conversationId) => conversations.get(conversationId).sessionId,
+    delivered: sourceRunDelivered,
+    resume: async (taskId) => { await service.resumeChat(taskId) },
+    say: (conversationId, text, ref) => sendSourceRunMessage(conversations, conversationId, text, ref),
+    prs: () => pullRequests.current,
+    updates: () => sourceUpdates ?? null
+  }),
   create: async (_run, context, proposal, link) => {
     return service.createLinkedTask({
       title: proposal.title, agent: proposal.agent, squadId: null,
@@ -1098,39 +1205,21 @@ sourceFixes = new SourceFixService(new SourceFixStore(paths.database), {
   },
   revision: sourceFixRevision,
   check: (task) => task.conversationId ? worktreeSetup.check(task.conversationId, task.repos.filter((repo) => !repo.reference).map((repo) => ({ path: repo.path, dir: repo.worktreePath ?? repo.path }))) : Promise.resolve(null),
-  repair: async (task, text, ref) => { if (task.conversationId) await conversations.send(task.conversationId, text, [], true, false, ref) },
+  repair: async (task, text, ref) => { if (task.conversationId) await sendSourceRunMessage(conversations, task.conversationId, text, ref) },
   deliver: async (task) => {
     const prs = pullRequests.current
     if (!prs) throw new Error('PR 服务尚未连接')
-    const checks = await prs.check(task.id)
     const report = writeback.view({ kind: 'task', id: task.id }).report
     const roots = task.repos.flatMap((repo) => [repo.path, ...(repo.worktreePath ? [repo.worktreePath] : [])]).map((root) => ({ name: path.basename(root), root }))
     const body = redact(withoutMachinePaths([report?.text ?? task.title, report?.verification, task.source ? `来源：${task.source.url}` : ''].filter(Boolean).join('\n\n'), os.homedir(), roots)).text
-    const verify = async () => {
-      const expected = sourceFixes?.deliveryRevision(task.id)
-      if (!expected || await sourceFixRevision(task) !== expected) throw new Rejection('source-fix-changed', '修复已被接手或检查后的代码发生变化')
-    }
-    await verify()
-    const urls: string[] = []
-    const local: string[] = []
-    // Validate every repository before the first external write.
-    for (const check of checks) if (check.blocker && !['existing-pr', 'no-commits', 'not-github'].includes(check.blocker)) throw new Error(`无法自动创建 PR：${check.blocker}`)
-    for (const check of checks) {
-      if (check.existing) { urls.push(check.existing.url); continue }
-      if (check.blocker === 'no-commits') continue
-      // No pull request where it is not on GitHub: the commits stay on the task's branch for the user.
-      if (check.blocker === 'not-github') {
-        const repo = task.repos.find((each) => each.path === check.repoPath)
-        const since = repo?.worktreePath && repo.start?.commit ? await gitOrNull(repo.worktreePath, ['rev-list', '--count', `${repo.start.commit}..HEAD`]) : null
-        if (repo?.branch && (since === null || Number(since) > 0)) local.push(`${path.basename(repo.path)} 的 ${repo.branch}`)
-        continue
-      }
-      if (!check.base || !check.headBranch) throw new Error('PR 的目标分支或任务分支缺失')
-      const link = await prs.create({ taskId: task.id, repoPath: check.repoPath, base: check.base, from: check.headBranch, title: task.title.slice(0, 256), body, draft: check.draftDefault ?? false }, { verify })
-      urls.push(link.url)
-    }
-    if (!urls.length && !local.length) throw new Error('任务没有可交付的提交')
-    return { urls, local }
+    return deliverSourceFix(task, {
+      prs, body,
+      verify: async () => {
+        const expected = sourceFixes?.deliveryRevision(task.id)
+        if (!expected || await sourceFixRevision(task) !== expected) throw new Rejection('source-fix-changed', '任务已被接手或检查后的代码发生变化')
+      },
+      since: async (repo) => repo.worktreePath && repo.start?.commit ? gitOrNull(repo.worktreePath, ['rev-list', '--count', `${repo.start.commit}..HEAD`]) : null
+    })
   },
   finish: (task, { urls, local }) => {
     const report = writeback.view({ kind: 'task', id: task.id }).report
@@ -1146,7 +1235,7 @@ sourceFixes = new SourceFixService(new SourceFixStore(paths.database), {
     sources.fixLinked(task)
     try { sourceUpdates?.watching({ kind: 'conversation', id: run.id }, false) } catch { /* The hub may have been archived or deleted. */ }
   },
-  changed: (id, fix) => { sourceInvestigations?.fixChanged(id, fix); writeback.taskMoved() }
+  changed: (id, fix) => { sourceInvestigations?.fixChanged(id, fix); writeback.taskMoved(); delegationDelivery?.tick() }
 })
 
 service.setInvestigationTasks({
@@ -1159,16 +1248,16 @@ service.setInvestigationTasks({
     if (!id) return
     const run = sourceInvestigations?.pending(id)
     if (unattended && sourceFixes?.taskRun(task.id) && !sourceFixes.canStart(task.id)) {
-      throw new Rejection('source-fix-taken-over', '自动修复已停止')
+      throw new Rejection('source-fix-taken-over', '自动执行已停止')
     }
     if (terminals.list().some((terminal) => terminal.conversationId === id && terminal.purpose === 'setup' && !terminal.exited)) {
       throw new Rejection('source-investigation-busy', '请等待工作区初始化结束')
     }
     if (task.conversationId) return
-    if (!run || run.conversationId !== id) throw new Rejection('source-chat-taken', '原排查会话不可用')
+    if (!run || run.conversationId !== id) throw new Rejection('source-chat-taken', '原分析会话不可用')
     if ((unattended && run.status !== 'completed') || sourceInvestigations?.downloadingImages(id)
       || sourceUpdates?.sending({ kind: 'conversation', id })) {
-      throw new Rejection('source-investigation-busy', '请等待排查会话完成当前工作')
+      throw new Rejection('source-investigation-busy', '请等待分析会话完成当前工作')
     }
   },
   transfer: (task, toTask) => {
@@ -1215,7 +1304,7 @@ server = await startRpcServer({
     uploads: new AttachmentUploads(attachments),
     sweeper: attachmentSweeper
   }, terminals, worktrees, browser, awake, terminalCommands, limits, runs, turns, chatSettings, environment, schedules, chatCommands, routines, discussions, wire, () => { server?.broadcast('git.changed', {}); profiles.tick() }, squads, todos, plugins, skills, mcpServers, smallModels, projectConfigs, modelProviders, sessionImports, accounts, cliMaintenance, analytics, automation, pets, new ProjectStar(sources), profiles, bookmarks, browserHistory, sourceUpdates,
-    { store: pullRequestStore, changed: (taskId, links) => server?.broadcast('pullRequests.changed', { taskId, links }), ready: (service) => { pullRequests.current = service } }, browserSites, mobile, channels, squadCalls, writeback, agentProxy, wechat, memories)
+    { store: pullRequestStore, changed: (taskId, links) => server?.broadcast('pullRequests.changed', { taskId, links }), ready: (service) => { pullRequests.current = service } }, browserSites, mobile, channels, squadCalls, writeback, agentProxy, wechat, memories, danmakuCorpus)
 })
 await writeCoreEndpoint({ port: server.port, token, pid: process.pid, protocolVersion: PROTOCOL_VERSION, version: packageJson.version })
 mobile.seed(conversations.list(true, true, true))
@@ -1276,6 +1365,7 @@ async function shutdown(): Promise<void> {
   await squads.close()
   discussions.close()
   sourceUpdates?.stop()
+  sourceQuestions.stop()
   pullRequests.current?.stop()
   sourceInvestigations?.suspend()
   sources.stop()
@@ -1291,6 +1381,7 @@ async function shutdown(): Promise<void> {
   await server?.close()
   await sourceFixes?.close()
   await sourceInvestigations?.stop()
+  sourceRunEvents.close()
   await removeCoreEndpoint(process.pid)
   writeback.close()
   channelReports.close()

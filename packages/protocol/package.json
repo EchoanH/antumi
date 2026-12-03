@@ -1,6 +1,6 @@
 {
   "name": "@antumi/protocol",
-  "version": "0.22.3-beta.2",
+  "version": "0.22.3",
   "private": true,
   "type": "module",
   "exports": {

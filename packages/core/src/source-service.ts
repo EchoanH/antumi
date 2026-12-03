@@ -2,7 +2,7 @@ import type { SourceInvestigationService, InvestigationSnapshot } from './source
 import type { InvestigationRun } from './source-investigation-store'
 import { investigationRef } from './source-investigation-service'
 import { createHash } from 'node:crypto'
-import type { SourceUpdateTarget, SourceCommentImage, SourceCommentOptions } from '@antumi/protocol'
+import type { SourceUpdateTarget, SourceCommentImage, SourceCommentOptions, SourceUser } from '@antumi/protocol'
 import type { ChatReference } from '@antumi/protocol'
 import {
   agentDescriptor,
@@ -35,6 +35,7 @@ import {
   type SourceTransitions as Transitions,
   type WritebackLane,
   type WritebackOptions,
+  type WritebackPerson,
   type WritebackStage,
   type Task,
   type TaskImage,
@@ -498,7 +499,7 @@ export class SourceService {
     const checkBinding = () => {
       unchanged()
       if (this.sourceBinding(provider, instance, this.requireReady(provider, instance)) !== run.binding) {
-        throw new Rejection('source-changed', '排查事项的来源账号或站点已改变')
+        throw new Rejection('source-changed', '事项的来源账号或站点已改变')
       }
     }
     checkBinding()
@@ -559,7 +560,7 @@ export class SourceService {
         if (!automaticId && pending?.conversationId && ['preparing', 'running'].includes(pending.status)) {
           try { return this.requireConversations().get(pending.conversationId) } catch { /* Not created yet. */ }
         }
-        if (automaticId && this.requireConversations().investigations(id, instance).has(key)) throw new Rejection('source-already-investigated', '问题已有排查会话')
+        if (automaticId && this.requireConversations().investigations(id, instance).has(key)) throw new Rejection('source-already-investigated', '事项已有分析会话')
         return this.investigateInner(id, instance, key, options, automaticId)
       })
       this.investigationLocks.set(lockKey, run)
@@ -602,7 +603,7 @@ export class SourceService {
   // Fetches an issue conversation's issue again, after a failure or a restart cut it off.
   async retryInvestigation(conversationId: string, automatic = false): Promise<Conversation> {
     const task = this.tasks.taskForInvestigation?.(conversationId)
-    if (task && !task.sourceInvestigationOnly) throw new Rejection('source-chat-taken', '这条排查会话已进入修复')
+    if (task && !task.sourceInvestigationOnly) throw new Rejection('source-chat-taken', '这条分析会话已进入执行')
     if (!automatic && this.automatic?.pending(conversationId) && this.automatic.pending(conversationId)?.status !== 'handed-over') {
       const run = this.automatic.pending(conversationId)
       if (run && (run.status === 'cancelled' || run.status === 'skipped' || !this.automatic.info(run.provider, run.instance).config.enabled)) this.automatic.takeover(conversationId)
@@ -651,7 +652,7 @@ export class SourceService {
       }
       const { issue, snapshot } = fetched
       const auto = this.automatic?.pending(conversationId)
-      if (auto && !manual && !this.automatic?.owns(conversationId)) throw new Rejection('investigation-cancelled', '自动排查已交接或取消')
+      if (auto && !manual && !this.automatic?.owns(conversationId)) throw new Rejection('investigation-cancelled', '自动分析已交接或取消')
       if (auto) { this.automatic?.canonical(conversationId, issue.key); this.automatic?.images(conversationId, later !== null) }
       const pending = this.investigating.get(conversationId)
       const title = issue.title.trim() || issue.key
@@ -667,7 +668,7 @@ export class SourceService {
         title,
         brief: investigationBrief(source, snapshot, images, later ? text.deferred : 0, Boolean(auto && this.automatic?.owns(conversationId))),
         readable: images.flatMap((image) => (image.path ? [image.path] : []))
-      }, auto ? automaticInstructions(auto.config?.note ?? '', !manual && (this.automatic?.allowsTasks(source.provider, source.instance) ?? false)) : pending?.note || `排查 ${source.name} ${source.key}：${title}`, pending?.references, pending?.images, auto ? investigationRef(auto.id) : undefined)
+      }, auto ? automaticInstructions(auto.config?.note ?? '', !manual && (this.automatic?.allowsTasks(source.provider, source.instance) ?? false)) : pending?.note || `分析 ${source.name} ${source.key}：${title}`, pending?.references, pending?.images, auto ? investigationRef(auto.id) : undefined)
       if (auto) this.automatic?.submitted(auto.id)
       this.investigating.delete(conversationId)
       this.emitInbox(source.provider, source.instance)
@@ -939,7 +940,7 @@ export class SourceService {
     const run = this.automatic?.pending(conversationId)
     const current = this.automaticSnapshot(id, instance)
     if (!run || !this.automatic?.owns(conversationId) || !current?.healthy || current.binding !== run.binding || current.scope !== run.scope) {
-      throw new Rejection('source-changed', '来源已改变，自动排查已停止')
+      throw new Rejection('source-changed', '来源已改变，自动分析已停止')
     }
   }
 
@@ -993,9 +994,28 @@ export class SourceService {
       ...previous, provider: id, instance, enabled: configured.enabled, settings: { ...configured.settings },
       writeback: { ...EMPTY_WRITEBACK, guidance: writeback.guidance },
       ...(lanes ? { writebackLanes: [...lanes] } : {}),
-      ...(options ? { writebackOptions: options } : {})
+      // A client from before asking on the issue sends options without its fields: they stay.
+      ...(options ? { writebackOptions: { ...previous?.writebackOptions, ...options } } : {})
     })
     this.events.listChanged(this.list())
+    return this.descriptor(id)
+  }
+
+  // Someone whose replies may take a run on, added as one of their comments shows them.
+  async allowReplies(id: string, instance: string, person: WritebackPerson): Promise<SourceDescriptor> {
+    const provider = this.provider(id)
+    if (!this.writes(provider)) throw new Rejection('source-writeback-unsupported')
+    const configured = this.configured(provider, instance)
+    if (!configured) throw new Rejection('source-not-configured', `${id} is not set up`)
+    const previous = this.config.get(id, instance)
+    const options = previous?.writebackOptions ?? NO_WRITEBACK_OPTIONS
+    const responders = options.responders ?? []
+    if (!responders.some((each) => each.id === person.id)) {
+      if (responders.length >= 50) throw new Rejection('invalid-params', '能唤醒 Agent 的人最多 50 个')
+      await this.config.save({ ...previous, provider: id, instance, enabled: configured.enabled, settings: { ...configured.settings },
+        writebackOptions: { ...options, responders: [...responders, person] } })
+      this.events.listChanged(this.list())
+    }
     return this.descriptor(id)
   }
 
@@ -1024,13 +1044,16 @@ export class SourceService {
         if (!parsed.success) throw new Rejection('source-request-failed', `${provider.name} answered with something core cannot accept`)
         return parsed.data
       })
+    const mentions = provider.commentMentions === 1
     return {
       comments: !!provider.comment,
+      // Whether the plugin writes mentions itself; otherwise they go before the text as @name.
+      mentions,
       transitions: () => run((signal) => provider.transitions!(settings, credential, source.key, signal), SourceTransitions),
       transition: (id: string) => run((signal) => provider.transition!(settings, credential, source.key, id, signal), SourceStatusResult),
-      comment: (markdown: string, writeId: string) => !provider.comment
+      comment: (markdown: string, writeId: string, people: readonly SourceUser[] = []) => !provider.comment
         ? Promise.reject(new Rejection('source-writeback-no-comments', `${provider.name} 不支持发评论`))
-        : run((signal) => provider.comment!(settings, credential, source.key, { markdown: markdown.slice(0, MAX_WRITEBACK_COMMENT), writeId }, signal), SourceCommentResult)
+        : run((signal) => provider.comment!(settings, credential, source.key, { markdown: markdown.slice(0, MAX_WRITEBACK_COMMENT), writeId, ...(mentions && people.length ? { mentions: people } : {}) }, signal), SourceCommentResult)
     }
   }
 

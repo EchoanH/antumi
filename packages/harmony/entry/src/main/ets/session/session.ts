@@ -402,7 +402,6 @@ export class Session {
     }))
     this.welcome = welcome
     this.status = 'online'
-    this.changed()
     // A link given up on (a forgotten computer's, kept a moment to take its push back) still
     // delivers; what it says must not land in another computer's lists or cache.
     const on = (method: string, handler: (params: JsonValue) => void): void => {
@@ -499,6 +498,8 @@ export class Session {
       this.changed()
       this.retryLater(computer.key)
     })
+    this.changed()
+    link.startReceiving()
     await this.refresh()
     void this.handInPushToken(rpc)
   }

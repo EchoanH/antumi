@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { MeasureOptions, MeasureUtils } from '@kit.ArkUI';
-import { Block, ListItem, Run, parseMarkdown, plainText } from '../model/markdown';
+import { Block, ListItem, Run, parseMarkdown, plainText, safeMarkdownLink } from '../model/markdown';
 import { TABLE_CELL_PADDING, fitColumns } from '../model/table-columns';
 import { MARKDOWN_KEY, MarkdownLook, PALETTE_KEY, Radius, Space, currentColors, currentMarkdown } from './Theme';
 import { PaletteColors } from '../model/palettes';
@@ -116,8 +116,10 @@ export struct MarkdownView {
   }
 
   private openLink(link: string): void {
+    const target = safeMarkdownLink(link);
+    if (target === null) return;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    context.openLink(link).catch((error: Error) => console.error(`[antumi] open link failed: ${error.message}`));
+    context.openLink(target).catch((error: Error) => console.error(`[antumi] open link failed: ${error.message}`));
   }
 
   @Builder

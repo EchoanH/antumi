@@ -1,6 +1,6 @@
 import { localized, t } from './i18n'
 import { create } from 'zustand'
-import { researchRound, reviewRound, type AgentKind, type Discussion, type DiscussionAction, type DiscussionCreate, type DiscussionFormat, type DiscussionMemberFields, type DiscussionMemberStatus, type DiscussionPost, type DiscussionState } from '@antumi/protocol'
+import { researchRound, reviewRound, type AgentKind, type Discussion, type DiscussionAction, type DiscussionAttachmentInput, type DiscussionCreate, type DiscussionFormat, type DiscussionMemberFields, type DiscussionMemberStatus, type DiscussionPost, type DiscussionState } from '@antumi/protocol'
 import { perform } from './core-store'
 import { agentLabel } from './labels'
 
@@ -56,12 +56,12 @@ export function setDiscussionProjects(id: string, projectPaths: readonly string[
   return perform((rpc) => rpc.call('discussions.setProjects', { id, projectPaths: [...projectPaths] }))
 }
 
-export function postToDiscussion(id: string, text: string, mentions: readonly string[]): Promise<DiscussionPost | null> {
-  return perform((rpc) => rpc.call('discussions.post', { id, text, mentions: [...mentions] }))
+export function postToDiscussion(id: string, text: string, mentions: readonly string[], attachments: DiscussionAttachmentInput = {}): Promise<DiscussionPost | null> {
+  return perform((rpc) => rpc.call('discussions.post', { id, text, mentions: [...mentions], ...attachments }))
 }
 
-export function newDiscussionTopic(id: string, text: string): Promise<DiscussionPost | null> {
-  return perform((rpc) => rpc.call('discussions.newTopic', { id, text }))
+export function newDiscussionTopic(id: string, text: string, attachments: DiscussionAttachmentInput = {}): Promise<DiscussionPost | null> {
+  return perform((rpc) => rpc.call('discussions.newTopic', { id, text, ...attachments }))
 }
 
 export function controlDiscussion(id: string, action: DiscussionAction): Promise<Discussion | null> {

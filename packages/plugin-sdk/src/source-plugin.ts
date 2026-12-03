@@ -1,7 +1,7 @@
 import type { LoginNotice, LoginPrompt, SourceIssue } from '../../protocol/src/source.js'
 import type { SourceCommentOptions, SourceCommentPage } from '../../protocol/src/source-comments.js'
 import type { PluginCredential, PluginResult } from '../../protocol/src/plugin.js'
-import type { SourceCommentResult, SourceStatusResult, SourceTransitions } from '../../protocol/src/source-writeback.js'
+import type { SourceCommentResult, SourceStatusResult, SourceTransitions, SourceUser } from '../../protocol/src/source-writeback.js'
 
 export type SourceSettings = Readonly<Record<string, string>>
 export type SourceCredential = PluginCredential
@@ -24,9 +24,11 @@ export type SourcePlugin = {
   // through its API declares writebackComment: false and leaves comment out.
   // From SDK 0.7.0 the answer may also say who the issue is with and what it is (viewer, assignees,
   // reporter, type, scope, statusId): Antumi writes back by rule only to an issue that is the user's.
+  // From SDK 0.8.0 a source declaring commentMentions: 1 gets whom to mention with a comment, by the
+  // ids it reports for viewer and assignees, and writes them as the tracker's own mentions.
   transitions?(settings: SourceSettings, credential: SourceCredential, key: string, signal: AbortSignal): Promise<SourceTransitions>
   transition?(settings: SourceSettings, credential: SourceCredential, key: string, id: string, signal: AbortSignal): Promise<SourceStatusResult>
-  comment?(settings: SourceSettings, credential: SourceCredential, key: string, comment: { markdown: string; writeId: string }, signal: AbortSignal): Promise<SourceCommentResult>
+  comment?(settings: SourceSettings, credential: SourceCredential, key: string, comment: { markdown: string; writeId: string; mentions?: readonly SourceUser[] }, signal: AbortSignal): Promise<SourceCommentResult>
   normalizeSettings(values: SourceSettings): Record<string, string> | Promise<Record<string, string>>
   normalizeKey?(key: string): string | Promise<string>
   envCredential?(env: Readonly<Record<string, string | undefined>>): SourceCredential | null

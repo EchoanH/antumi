@@ -3,10 +3,11 @@ import { PullRequestChip } from './PullRequestChip'
 import { livePullRequests, usePullRequests } from '../pull-requests'
 import { localized, t, tr } from '../i18n'
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
-import { sourceLabel, type Conversation, type Discussion, type Task } from '@antumi/protocol'
+import { sourceLabel, type Conversation, type ConversationSearchHit, type Discussion, type Task } from '@antumi/protocol'
 import { openBeside, selectConversation, selectDiscussion, selectTask, useCore, useDiscussionsSupported, useSplitPanes, useTaskRowsSupported } from '../core-store'
 import { arrangeItems, conversationItem, discussionItem, GROUP_LIMIT, itemArchived, itemConversation, itemMatches, itemShown, shownRows, sortItems, taskItem, type ItemGroup, type ListItem } from '../conversation-list-items'
 import { isListedConversation } from '../search-palette'
+import { requestChatFind } from '../chat-find-requests'
 import { attentionSummaryMode } from '../attention-summaries'
 import { saveTaskText } from '../unsaved-edits'
 import { STATUS_LABEL } from '../labels'
@@ -55,19 +56,19 @@ function groupMark(group: ItemGroup, by: GroupBy) {
 
 const SEARCH_DELAY_MS = 200
 
-// Snippets by conversation id, kept with the query they answer so a slow reply for an older
+// Hits by conversation id, kept with the query they answer so a slow reply for an older
 // query cannot label rows for a newer one.
-type MessageHits = { query: string; snippets: Map<string, string> }
+type MessageHits = { query: string; hits: Map<string, ConversationSearchHit> }
 
 // Asks core once typing pauses. An older core without the method answers with no hits,
 // which leaves title and project matches.
 function useMessageHits(query: string, includeTasks: boolean): MessageHits {
   const rpc = useCore((s) => s.rpc)
-  const [hits, setHits] = useState<MessageHits>({ query: '', snippets: new Map() })
+  const [hits, setHits] = useState<MessageHits>({ query: '', hits: new Map() })
   useEffect(() => {
     if (!query) return
     if (!rpc) {
-      setHits({ query, snippets: new Map() })
+      setHits({ query, hits: new Map() })
       return
     }
     let current = true
@@ -75,7 +76,7 @@ function useMessageHits(query: string, includeTasks: boolean): MessageHits {
       void rpc.call('conversations.search', { query: query.slice(0, 200), ...(includeTasks ? { includeTasks } : {}) })
         .catch(() => [])
         .then((found) => {
-          if (current) setHits({ query, snippets: new Map(found.map((hit) => [hit.conversationId, hit.snippet])) })
+          if (current) setHits({ query, hits: new Map(found.map((hit) => [hit.conversationId, hit])) })
         })
     }, SEARCH_DELAY_MS)
     return () => {
@@ -309,8 +310,8 @@ export function ConversationList() {
   const messageHits = useMessageHits(needle, tasksListed && taskRowsSupported)
   // Null until core has answered this query. Only conversations and tasks' chats are searched by
   // what was said; a hit names the chat, which a task's row holds.
-  const snippets = messageHits.query === needle ? messageHits.snippets : null
-  const snippetOf = (item: ListItem) => snippets?.get(itemConversation(item)?.id ?? '')
+  const hits = messageHits.query === needle ? messageHits.hits : null
+  const snippetOf = (item: ListItem) => hits?.get(itemConversation(item)?.id ?? '')?.snippet
   const found = (item: ListItem) => itemMatches(item, needle) || snippetOf(item) !== undefined
   const visible = searching ? all.filter(found) : all
   const groups = arrangeItems(visible, groupBy, sortBy)
@@ -354,7 +355,8 @@ export function ConversationList() {
 
   // heading: what the group the row is listed under is named after (its primary project, its agent).
   const conversationRow = (conversation: Conversation, heading: GroupBy) => {
-    const snippet = searching ? snippets?.get(conversation.id) : undefined
+    const hit = searching ? hits?.get(conversation.id) : undefined
+    const snippet = hit?.snippet
     return <li key={conversation.id}>
       {renamingId === conversation.id
         ? <div className="task-row conversation-row" data-renaming>
@@ -376,7 +378,11 @@ export function ConversationList() {
           onDragStart={(event) => startConversationDrag(event.dataTransfer, conversation.id)}
           onDragEnd={endConversationDrag}
           // ⌘-click opens it beside the one in front, as a link opens in a new tab.
-          onClick={(event) => (hasPrimaryModifier(event) && splitWith(conversation) ? openBeside(conversation.id) : selectConversation(conversation.id))}
+          onClick={(event) => {
+            if (hit) requestChatFind(conversation.id, needle, hit.message)
+            if (hasPrimaryModifier(event) && splitWith(conversation)) openBeside(conversation.id)
+            else selectConversation(conversation.id)
+          }}
           onContextMenu={openMenu(conversation.id)}
         >
           <ConversationMark conversation={conversation} />
@@ -426,7 +432,8 @@ export function ConversationList() {
   // A task's row opens the task on its chat, where the task's own header and toolbar are; it is not
   // dragged into a split, as its chat cannot stand beside a conversation.
   const taskRow = (task: Task, conversation: Conversation, heading: GroupBy) => {
-    const snippet = searching ? snippets?.get(conversation.id) : undefined
+    const hit = searching ? hits?.get(conversation.id) : undefined
+    const snippet = hit?.snippet
     return <li key={task.id}>
       {renamingId === task.id
         ? <div className="task-row conversation-row" data-renaming>
@@ -443,7 +450,10 @@ export function ConversationList() {
           data-menu-open={menu?.id === task.id || undefined}
           aria-current={section === 'tasks' && selectedTask === task.id}
           {...rowProps(task.id)}
-          onClick={() => selectTask(task.id, 'chat')}
+          onClick={() => {
+            if (hit) requestChatFind(conversation.id, needle, hit.message)
+            selectTask(task.id, 'chat')
+          }}
           onContextMenu={openMenu(task.id)}
         >
           <TaskMark task={task} conversation={conversation} />
@@ -509,7 +519,7 @@ export function ConversationList() {
       )}
       <div id="sidebar-conversations" className="sidebar-section-content">
       {free.length === 0 ? <p className="task-list-empty">{kinds === 'discussions' ? t('ConversationList.noGroupChatsYet') : kinds === 'tasks' ? t('ConversationList.noStartedTasksYet') : t('ConversationList.noConversationsYetClickAtTheTopRight')}</p> :
-        visible.length === 0 && archived.length === 0 ? snippets && <p className="task-list-empty">{tr('ConversationList.noConversationsMatch', { needle: needle })}</p> :
+        visible.length === 0 && archived.length === 0 ? hits && <p className="task-list-empty">{tr('ConversationList.noConversationsMatch', { needle: needle })}</p> :
         groups.map((group) => {
           if (group.label === null) return <ul key={group.key}>{group.items.map((item) => row(item))}</ul>
           const mark = groupMark(group, groupBy)

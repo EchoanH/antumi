@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { dirname } from 'node:path'
-import { PLUGIN_PROTOCOL_VERSION, PluginMessage, pluginSchemas, type PluginManifest, type PluginMethod, type PluginParams, type PluginResult } from '@antumi/protocol'
+import { PLUGIN_PROTOCOL_VERSION, PluginMessage, pluginSchemas, type PluginManifest, type PluginMethod, type PluginParams, type PluginResult, type SourceUser } from '@antumi/protocol'
 import { SourceError } from './source-error'
 import type { LoginSession, SourceCredential, SourceProvider, SourceSettings } from './source-provider'
 import { PluginBrowserResult, type PluginBrowserRequest } from '@antumi/protocol'
@@ -216,7 +216,7 @@ export class PluginProcess {
         ...(source.writeback === 1 ? {
           transitions: (settings, credential, key, signal) => this.call('transitions', { source: source.id, settings, credential, key }, signal),
           transition: (settings, credential, key, id, signal) => this.call('transition', { source: source.id, settings, credential, key, id }, signal),
-          ...(source.writebackComment === false ? {} : { comment: (settings: SourceSettings, credential: SourceCredential, key: string, comment: { markdown: string; writeId: string }, signal: AbortSignal) => this.call('comment', { source: source.id, settings, credential, key, ...comment }, signal) })
+          ...(source.writebackComment === false ? {} : { comment: (settings: SourceSettings, credential: SourceCredential, key: string, { mentions, ...comment }: { markdown: string; writeId: string; mentions?: readonly SourceUser[] }, signal: AbortSignal) => this.call('comment', { source: source.id, settings, credential, key, ...comment, ...(mentions?.length && source.commentMentions === 1 ? { mentions: [...mentions] } : {}) }, signal) })
         } satisfies Partial<SourceProvider> : {}),
         envCredential: () => credential,
         normalizeSettings: (settings) => this.call('normalizeSettings', { source: source.id, settings }, timed()),

@@ -1,3 +1,4 @@
+import type { AutoInvestigationRun } from '@antumi/protocol'
 import { t } from './i18n'
 import { attentionCount, noticesBetween, unseenConversations } from './attention'
 import { openConversationTarget, openUsageCard, selectTask, setInboxOpen, setInboxTab, setInspectorOpen, setRoutinesOpen, setTaskInspectorTab, useCore } from './core-store'
@@ -11,6 +12,8 @@ import { newlyWaiting } from './request-popup'
 import { routineNoticesBetween } from './routines'
 import { scheduleNoticesBetween } from './schedules'
 import { activeInboxes } from './source-inboxes'
+import { REWORK_TOLD_MAX, untoldReworkNotices, type ReworkTold } from './source-automation'
+import { expiredQuestion, noticeTarget, runNotice, runStopNotice } from './source-run-stop'
 
 // Tells the user what happened while they were away: a system notification when the window is
 // not in front, and the count of what waits on them on the dock icon; an agent held up on them,
@@ -21,6 +24,7 @@ export function startNotifications(): void {
   if (!canNotify()) return
   const toldTurns = new Set<string>()
   const toldFailures = new Set<string>()
+  const toldStops = new Set<string>()
   let prev = useCore.getState()
   let badge = -1
   useCore.subscribe((next) => {
@@ -44,6 +48,16 @@ export function startNotifications(): void {
           target: { kind: 'conversation', id: failure.conversationId } })
       }
     }
+    // Core tells of a stopped run again with each change to it while it waits: once is enough.
+    const changed = next.sourceRunStopped && next.sourceRunStopped !== prev.sourceRunStopped ? next.sourceRunStopped : null
+    const stopped = changed && (runStopNotice(changed) || expiredQuestion(changed)) ? runNotice(changed) : null
+    if (stopped && !toldStops.has(stopped.key)) {
+      toldStops.add(stopped.key)
+      if (toldStops.size > 500) toldStops.delete(toldStops.values().next().value!)
+      if (away) notify(stopped.notice)
+    } else if (changed && !stopped) tellRework([changed])
+    // Back in touch with core: what it did on its own meanwhile, or while the app was closed.
+    if (next.connection === 'connected' && prev.connection !== 'connected' && next.rpc?.features.includes('source-rework')) void catchUpRework(next)
     if ((next.conversations !== prev.conversations || next.tasks !== prev.tasks) && away) {
       for (const notice of noticesBetween(prev, next, !popupOn(), !islandUp())) {
         if (notice.turnKey) {
@@ -107,6 +121,56 @@ function saveSentAdvice(): void {
   } catch {
     // Storage is blocked or full; the set in memory still holds for this launch.
   }
+}
+
+// What core did on its own after a handover (accepting, reworking, handing back, giving up), told
+// once each whether or not the window is in front: nothing else on screen calls it out. Kept
+// across launches, so what came while the app was closed is told once it is back.
+const REWORK_TOLD_KEY = 'antumi.reworkNoticesTold'
+const reworkTold = loadReworkTold()
+
+function loadReworkTold(): ReworkTold {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(REWORK_TOLD_KEY) ?? 'null')
+    if (saved && typeof saved === 'object' && 'since' in saved && typeof saved.since === 'number' && 'keys' in saved && Array.isArray(saved.keys)) {
+      return { since: saved.since, keys: saved.keys.filter((key): key is string => typeof key === 'string') }
+    }
+  } catch {
+    // Unreadable: start from now, as on a first launch.
+  }
+  const fresh = { since: Date.now(), keys: [] }
+  saveReworkTold(fresh)
+  return fresh
+}
+
+function saveReworkTold(told: ReworkTold): void {
+  try {
+    localStorage.setItem(REWORK_TOLD_KEY, JSON.stringify(told))
+  } catch {
+    // Storage is blocked or full; what is in memory still holds for this launch.
+  }
+}
+
+function tellRework(runs: readonly AutoInvestigationRun[]): void {
+  if (!usePreferences.getState().notifications) return
+  const untold = untoldReworkNotices(runs, reworkTold)
+  if (untold.length === 0) return
+  for (const notice of untold) {
+    const run = runs.find((each) => notice.key.startsWith(`${each.id}:`))
+    if (run) notify({ title: notice.title, body: notice.body, target: noticeTarget(run) })
+  }
+  reworkTold.keys = [...reworkTold.keys, ...untold.map((notice) => notice.key)].slice(-REWORK_TOLD_MAX)
+  saveReworkTold(reworkTold)
+}
+
+// The latest runs of every source with automation on, read again after a reconnect; a source that
+// cannot be read is left for the next time.
+async function catchUpRework(state: ReturnType<typeof useCore.getState>): Promise<void> {
+  const rpc = state.rpc
+  if (!rpc) return
+  const instances = (state.sources ?? []).flatMap((source) => source.instances.filter((entry) => entry.autoInvestigation?.config.enabled).map((entry) => ({ provider: source.provider, instance: entry.instance })))
+  const pages = await Promise.all(instances.map((ref) => rpc.call('sources.autoInvestigations', { ...ref, limit: 100 }).catch(() => null)))
+  tellRework(pages.flatMap((page) => page?.items ?? []))
 }
 
 const popupOn = () => canShowRequestPopup() && usePreferences.getState().island !== 'off'

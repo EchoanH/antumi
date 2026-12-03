@@ -85,8 +85,8 @@ describe('source_task_create', () => {
 
   it.each([
     { features: ['source-task-drafts'], draft: { kind: 'draft' }, guidance: '查看任务草稿' },
-    { features: ['source-task-drafts', 'source-start-repair'], draft: { kind: 'draft' }, guidance: '结论下点「开始修复」' },
-    { features: ['source-task-drafts', 'source-start-repair'], draft: { kind: 'draft', startsAfterReply: true }, guidance: '本轮正常结束后尝试启动修复' }
+    { features: ['source-task-drafts', 'source-start-repair'], draft: { kind: 'draft' }, guidance: '结论下点「开始执行」' },
+    { features: ['source-task-drafts', 'source-start-repair'], draft: { kind: 'draft', startsAfterReply: true }, guidance: '本轮正常结束后尝试开始执行' }
   ])('gives the correct next step for a saved proposal ($guidance)', async ({ features, draft, guidance }) => {
     const calls: string[] = []
     const client = createRpcClient((raw) => {
@@ -99,7 +99,7 @@ describe('source_task_create', () => {
     const tool = sourceToolsOverCore((action) => action(connection), 'hub').find((entry) => entry.spec.name === 'source_task_create')!
     const result = await tool.run(task)
     expect(result).toMatchObject({ isError: false, content: [{ text: expect.stringContaining(guidance) }] })
-    if (draft.startsAfterReply) expect(result.content[0]?.text).not.toContain('点「开始修复」')
+    if (draft.startsAfterReply) expect(result.content[0]?.text).not.toContain('点「开始执行」')
     expect(calls).toEqual(['sources.proposeTask'])
   })
 

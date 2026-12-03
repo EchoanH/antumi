@@ -32,7 +32,8 @@ import { UsageLimitResumes } from './usage-limit-resume'
 import { CredentialStore } from './credential-store'
 import { ModelProviderStore } from './model-providers'
 import type { ModelProviderInput } from '@antumi/protocol'
-import { agentDescriptor, AgentProfile, ALLOW_SITE_ALWAYS, branchSwitchMessage, parseProcessOwner, PROCESS_OWNER_ENV } from '@antumi/protocol'
+import { agentDescriptor, AgentProfile, ALLOW_SITE_ALWAYS, branchSwitchMessage, ChatItem, parseProcessOwner, PROCESS_OWNER_ENV } from '@antumi/protocol'
+import { MAX_FRAME_BYTES } from '@antumi/protocol/mobile'
 import * as chatCatalog from './chat-catalog'
 import { codex } from './agents/codex/codex-adapter'
 import { launchDir } from './stage-launch'
@@ -71,7 +72,8 @@ describe('ConversationService', () => {
   function chatRpc(limits: UsageLimitResumes, profiles?: AgentProfileService) {
     const worktreesRoot = path.join(root, 'worktrees')
     const attachments = attachmentsAt(root)
-    const taskService = new TaskService(tasks, projects, worktreesRoot, () => {}, attachments)
+    const taskService = new TaskService(tasks, projects, worktreesRoot, () => {}, attachments, service)
+    taskService.setInvestigationTasks({ ref: (task) => `source-draft-start:${task.id}`, check() {}, transfer: () => null, beforeDelete() {} })
     const worktrees = new WorktreeService(worktreesRoot, taskService, () => {})
     const sources = new SourceService([], undefined!, undefined!, undefined!, taskService, tasks, attachments, undefined!)
     return createRpcHandlers(taskService, service, projects, favorites,
@@ -136,6 +138,31 @@ describe('ConversationService', () => {
     store.close()
     tasks.close()
     rmSync(root, { recursive: true, force: true })
+  })
+
+  it.each([
+    ['acceptEdits', 'acceptEdits', false],
+    ['bypass', 'bypass', true],
+    [undefined, 'readOnly', false]
+  ] as const)('starts a reviewed source task with the selected permission %s', async (permissionMode, expected, allowBypass) => {
+    const id = randomUUID()
+    const source = { provider: 'demo', instance: 'default', name: 'Demo', key: 'D-1', url: 'https://demo.test/D-1' }
+    store.create('codex', root, [root], id, {}, null, null, null, null, { source, title: 'Analysis', automaticId: id })
+    const analysis = store.startStage(id, 'codex', 'analysis-thread', 0)
+    store.endStage(analysis.id, 0)
+    const task = tasks.create('Repair', {
+      source, agent: 'codex', launch: { permissionMode: 'readOnly' },
+      repos: [{ path: root, branch: null, worktreePath: null, startRef: null, start: null }]
+    }, { id: randomUUID(), investigationId: id, write() {} })
+
+    await withLimits(async (limits) => {
+      const start = chatRpc(limits)['sources.startRepair']
+      const started = await codexOpens(Promise.resolve(start({ id, draftId: task.id, permissionMode }, connection)))
+      expect(started).toMatchObject({ id: task.id, conversationId: id, launch: { permissionMode: expected } })
+      expect(service.get(id).chatOptions?.permissionMode).toBe(expected)
+      expect(service.allowsBypass(id)).toBe(allowBypass)
+      expect(service.isUnattended(id)).toBe(false)
+    })
   })
 
   it('discovers commands without a project, conversation, stage or daemon process', async () => {
@@ -675,6 +702,53 @@ describe('ConversationService', () => {
     expect(daemon.written(next.sessionId!).at(-1)).toMatchObject({ type: 'user', message: { content: 'next' } })
     expect(service.chatPage(first.id).items.filter((item) => item.id === 'u:next-ref')).toHaveLength(1)
     expect(service.chatPage(first.id).items.findLast((item) => item.kind === 'state')).toMatchObject({ queue: [{ ref: 'surviving-queue', held: true }] })
+  })
+
+  it('fits phone history pages by UTF-8 size, with stage cursors and the latest options', async () => {
+    await withLimits(async (limits) => {
+      const chat = await service.create('claude', [], false, { deferStart: true })
+      const state = ChatItem.parse({
+        id: 'state', stageId: '', revision: 0, at: 0, kind: 'state',
+        permissionMode: 'default', permissionModes: ['default'],
+        model: null, models: [], effort: null, context: null, todos: [], activity: null, queued: null
+      })
+      const importStage = (messages: [string, string][]) => {
+        service.importStage(chat.id, 'claude', null, {
+          entries: [
+            { at: 0, item: state },
+            ...messages.map(([id, text], at) => ({
+              at: at + 1, item: { id, stageId: '', revision: 0, at: at + 1, kind: 'assistant' as const, text, streaming: false }
+            }))
+          ],
+          messages: []
+        })
+        return service.stages(chat.id).at(-1)!.id
+      }
+      const text = '你'.repeat(1024 * 1024)
+      const old = importStage([['old-oversized', text.repeat(3)], ['old-tail', 'Earlier reply']])
+      const latest = importStage([['recent-a', text], ['recent-b', text], ['recent-tail', 'Latest reply']])
+      const phone: Connection = { ...connection, watching: new Set(), mobile: { deviceId: 'phone', access: 'view' } }
+      const rpc = chatRpc(limits)
+      const params = { id: chat.id, limit: 200 }
+      const ids = (items: ChatItem[]) => items.filter((item) => item.kind !== 'state').map((item) => item.id)
+
+      const first = await rpc['conversations.watchChat'](params, phone)
+      expect(first.before).toBe(latest)
+      expect(first.truncated).toBeUndefined()
+      expect(ids(first.items)).toEqual(['recent-a', 'recent-b', 'recent-tail'])
+      expect(first.items[0]).toMatchObject({ kind: 'state', stageId: latest })
+      expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThan(MAX_FRAME_BYTES)
+      expect(phone.watching.has(chat.id)).toBe(true)
+
+      const earlier = await rpc['conversations.chatItems']({ ...params, before: latest }, phone)
+      expect(earlier).toMatchObject({ before: null, truncated: true })
+      expect(earlier.items[0]).toMatchObject({ kind: 'state', stageId: old })
+      expect(ids(earlier.items)).toEqual(['old-tail'])
+
+      const desktop = await rpc['conversations.watchChat'](params, connection)
+      expect(desktop.before).toBeNull()
+      expect(ids(desktop.items)).toEqual(['old-oversized', 'old-tail', 'recent-a', 'recent-b', 'recent-tail'])
+    })
   })
 
   it('reconciles a particular send attempt by ref across stages and paginated history', async () => {
@@ -1814,6 +1888,19 @@ describe('ConversationService', () => {
     expect(service.search('nothing like it')).toEqual([])
   })
 
+  it('says which turn of the chat a search found its words in', async () => {
+    const conversation = await service.create('claude', [root])
+    const stage = service.stages(conversation.id).at(-1)!
+    const record = (role: 'user' | 'assistant', ref: string, text: string) =>
+      store.addMessage({ conversationId: conversation.id, stageId: stage.id, role, agent: stage.agent, text, eventKey: `chat:${ref}:${role}`, complete: true })
+    record('user', 'r1', 'Fix the login redirect')
+    record('assistant', 'r1', 'The login page now redirects home')
+    record('user', 'r2', 'Thanks')
+    expect(service.search('login')).toEqual([{ conversationId: conversation.id, snippet: 'The login page now redirects home', message: { stageId: stage.id, ref: 'r1', role: 'assistant' } }])
+    expect(service.search('redirect home')).toEqual([])
+    expect(service.search('fix the')[0]?.message).toEqual({ stageId: stage.id, ref: 'r1', role: 'user' })
+  })
+
   it('keeps a task\'s conversation out of the free list and their search unless asked for', async () => {
     const free = await service.create('claude', [root])
     const owner = tasks.create('Chat me')
@@ -1984,14 +2071,14 @@ describe('ConversationService', () => {
     service.setPreparing(opened.id, 'images')
     expect(service.get(opened.id).preparing).toEqual({ step: 'images', error: null })
 
-    const started = await service.beginInvestigation(opened.id, { title: 'Login fails on Safari', brief: '# 待排查的问题\nthe brief', readable: [] }, '排查 Demo D-1：Login fails')
+    const started = await service.beginInvestigation(opened.id, { title: 'Login fails on Safari', brief: '# 待分析的事项\nthe brief', readable: [] }, '分析 Demo D-1：Login fails')
     expect(started).toMatchObject({ title: 'Login fails on Safari', sessionId: expect.any(String) })
     expect(started.source).toEqual({ ...source, title: 'Login fails on Safari' })
     expect(service.rename(opened.id, 'My investigation').source?.title).toBe('Login fails on Safari')
     expect(started.preparing).toBeUndefined()
-    expect(handoffFile(started.sessionId!)).toBe('# 待排查的问题\nthe brief')
+    expect(handoffFile(started.sessionId!)).toBe('# 待分析的事项\nthe brief')
     await settle()
-    expect(service.messages(opened.id).filter((message) => message.role === 'user').map((message) => message.text)).toEqual(['排查 Demo D-1：Login fails'])
+    expect(service.messages(opened.id).filter((message) => message.role === 'user').map((message) => message.text)).toEqual(['分析 Demo D-1：Login fails'])
   })
 
   it('persists automatic investigation identity at creation and reuses its opening reference', async () => {

@@ -211,7 +211,7 @@ export class SquadService {
     try {
       const task = this.tasks.get(taskId)
       if (task.status !== 'pending') throw new Rejection('not-pending')
-      if (task.sourceInvestigationOnly) throw new Rejection('missing-repo', '请在原排查会话确认修复项目后启动')
+      if (task.sourceInvestigationOnly) throw new Rejection('missing-repo', '请在原分析会话确认要改的项目后启动')
       const squad = this.snapshot(task.id) ?? this.resolve(this.store.get(squadId ?? task.squadId ?? ''))
       if (squad.archivedAt !== null) throw new Rejection('squad-archived')
       this.assertReadOnlySupported(squad)

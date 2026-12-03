@@ -1,8 +1,8 @@
-import type { AgentProfile, WorkFailureNotice } from '@antumi/protocol'
+import type { AgentProfile, AutoInvestigationRun, WorkFailureNotice } from '@antumi/protocol'
 import type { SearchCategory } from './search-palette'
 import { mergeCliStatuses } from './agent-cli-state'
 import { getLocale, t } from './i18n'
-import { accountsSupported, activeAccount, forChannels, isHelper, usageAccount, type AccountKey, type AgentAccounts } from '@antumi/protocol'
+import { accountsSupported, activeAccount, forChannels, isHelper, sourceRunStop, usageAccount, type AccountKey, type AgentAccounts } from '@antumi/protocol'
 import { useEffect, useMemo, useState } from 'react'
 import { create } from 'zustand'
 import {
@@ -63,6 +63,8 @@ import { fileScopeKey, forgetFileTabs, type FileScope } from './file-tabs'
 import { usePreferences } from './preferences'
 import { closePane, panesAfterSelect, panesBeside, restorePanes, shownPanes, splitPanesOf, type SplitPanes } from './conversation-split'
 import { activeInboxes, inboxKey } from './source-inboxes'
+import { expiredQuestion } from './source-run-stop'
+import { reworkNotice } from './source-automation'
 import type { BrowserStatus } from '@antumi/protocol'
 import { focusBrowserConversation, focusBrowserTab, receiveBrowserTabs } from './browser-state'
 import type { InspectorTab } from './components/Inspector'
@@ -108,6 +110,9 @@ export type CoreState = {
   connection: ConnectionState
   rpc: RpcConnection | null
   workFailure: WorkFailureNotice | null
+  // The latest automatic run core stopped because its issue changed, or whose question on the
+  // issue went unanswered, to tell the user of.
+  sourceRunStopped: AutoInvestigationRun | null
   tasks: Record<string, Task>
   conversations: Record<string, Conversation>
   // Conversations whose turn finished while the user was elsewhere, until they look.
@@ -277,6 +282,7 @@ export const useCore = create<CoreState>()(() => ({
   connection: 'connecting',
   rpc: null,
   workFailure: null,
+  sourceRunStopped: null,
   tasks: {},
   conversations: {},
   unseen: {},
@@ -1070,6 +1076,52 @@ export function useCommitMessageSupported(): boolean {
 // Whether core translates a reply with the conversation's agent (conversations.translate).
 export function useTranslateSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('translate') ?? false)
+}
+
+// Whether core generates batched danmaku commentary with a small model (danmaku.generate).
+export function useDanmakuSupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('danmaku') ?? false)
+}
+
+// Silent background call: never raises a global ErrorToast so commentary degrades smoothly to local lines.
+export async function generateDanmaku(params: RpcParams<'danmaku.generate'>): Promise<RpcResult<'danmaku.generate'> | null> {
+  const rpc = useCore.getState().rpc
+  if (!rpc || !rpc.features.includes('danmaku')) return null
+  try {
+    return await rpc.call('danmaku.generate', params)
+  } catch {
+    return null
+  }
+}
+
+export async function loadDanmakuCorpus(params: RpcParams<'danmaku.corpus'> = {}): Promise<RpcResult<'danmaku.corpus'> | null> {
+  const rpc = useCore.getState().rpc
+  if (!rpc || !rpc.features.includes('danmaku')) return null
+  try {
+    return await rpc.call('danmaku.corpus', params)
+  } catch {
+    return null
+  }
+}
+
+export async function loadDanmakuStatus(params: RpcParams<'danmaku.status'> = {}): Promise<RpcResult<'danmaku.status'> | null> {
+  const rpc = useCore.getState().rpc
+  if (!rpc || !rpc.features.includes('danmaku')) return null
+  try {
+    return await rpc.call('danmaku.status', params)
+  } catch {
+    return null
+  }
+}
+
+export async function clearDanmakuCorpus(params: RpcParams<'danmaku.clearCorpus'> = {}): Promise<RpcResult<'danmaku.clearCorpus'> | null> {
+  const rpc = useCore.getState().rpc
+  if (!rpc || !rpc.features.includes('danmaku')) return null
+  try {
+    return await rpc.call('danmaku.clearCorpus', params)
+  } catch {
+    return null
+  }
 }
 
 // Whether core puts conversations and group chats away (conversations.setArchived, discussions.setArchived).
@@ -1871,8 +1923,9 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
           showError(t('AgentAccounts.duplicate', { value1: other ? accountName(other) : same, value2: agentLabel(agent) }))
         })
         if (full) rpc.on('sources.listChanged', ({ sources }) => useCore.setState({ sources }))
-        if (full) rpc.on('sources.autoInvestigationChanged', ({ provider, instance, info }) => useCore.setState((s) => ({
-          sources: s.sources?.map((source) => source.provider === provider ? { ...source, instances: source.instances.map((entry) => entry.instance === instance ? { ...entry, autoInvestigation: info } : entry) } : source) ?? null
+        if (full) rpc.on('sources.autoInvestigationChanged', ({ provider, instance, info, run }) => useCore.setState((s) => ({
+          sources: s.sources?.map((source) => source.provider === provider ? { ...source, instances: source.instances.map((entry) => entry.instance === instance ? { ...entry, autoInvestigation: info } : entry) } : source) ?? null,
+          ...(run && (sourceRunStop(run) || expiredQuestion(run) || reworkNotice(run)) ? { sourceRunStopped: run } : {})
         })))
         // The last shell exiting puts the panel away, as closing the last tab would.
         if (full) rpc.on('terminals.changed', ({ terminals }) =>

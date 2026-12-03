@@ -16,7 +16,7 @@ import { isCompaction, noticeSummary, readableNotice } from '../chat-notices'
 import { parseQuotes, withoutQuoteMarkers } from '../chat-quotes'
 import { formatTokens, isSubagent, thoughtFor, workedFor } from '../chat-tools'
 import { perform, useCore } from '../core-store'
-import { SourceTaskDraftButton } from './SourceTaskDraftButton'
+import { SourceTaskDraftButton, useSourceRepair } from './SourceTaskDraftButton'
 import { shownAccountName } from '../agent-accounts'
 import { ChatSurfaceContext, conversationSurface, useChatSurface, type ChatSurface } from './chat-surface'
 import { forkConversation } from './ConversationActions'
@@ -59,6 +59,7 @@ import { InvestigationPreparing } from './InvestigationPreparing'
 import { InvestigationReference } from './InvestigationReference'
 import { TranslateButton, useTranslated } from './TranslateButton'
 import { ChatFind, useChatFindState, type ChatHistoryResult } from './ChatFind'
+import { takeChatFindRequest, useChatFindRequest } from '../chat-find-requests'
 import { ArrowDownIcon, ChevronDownIcon, ChevronRightIcon, EnterIcon, FileChangesIcon, AgentIcon, ForkIcon, PencilIcon } from './icons'
 import { StopBackground } from '../background-work'
 import { activityOf } from '../chat-activity'
@@ -722,7 +723,7 @@ function Block({ conversationId, block, task, replies, fresh }: { conversationId
   if (entry.kind === 'item' && entry.item.kind === 'turn' && merged.has(block.key)) return null
   return (
     <ChatCopyRegion text={entry.kind === 'item' ? copyTextForItem(entry.item) : ''}>
-    <div className="chat-entry" data-user={isUserEntry(entry) || undefined} data-entry-key={block.key} data-fresh={entering}>
+    <div className="chat-entry" data-user={isUserEntry(entry) || undefined} data-item-kind={entry.kind === 'item' ? entry.item.kind : undefined} data-entry-key={block.key} data-fresh={entering}>
       {entry.kind === 'stage' ? <StageDivider conversationId={conversationId} stage={entry.stage} task={task} />
         : <Item conversationId={conversationId} item={entry.item} completedAt={replies.get(block.key)} blockKey={block.key} />}
     </div>
@@ -753,6 +754,14 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
   const pinned = useRef(true)
   const find = useChatFindState(id)
   const findOpened = useCallback(() => { pinned.current = false }, [])
+  const findRequest = useChatFindRequest(id)
+  const { seekFound } = find
+  useEffect(() => {
+    if (findRequest === null || variant === 'compact') return
+    takeChatFindRequest(id)
+    findOpened()
+    seekFound(findRequest.query, findRequest.target)
+  }, [findRequest, variant, id, findOpened, seekFound])
   const olderRequest = useRef<{ id: string; promise: Promise<ChatHistoryResult> } | null>(null)
   const [away, setAway] = useState(false)
   // Every block shown so far, so one that arrives while the chat is open can enter with a motion;
@@ -1054,13 +1063,12 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
   const since = turnStartedAt === undefined ? items.findLast((item) => item.kind === 'user')?.at ?? null : turnStartedAt
   const followSentMessage = useCallback(() => { pinned.current = true }, [])
   const lastUserKey = blocks.findLast((block) => userItem(block) !== null)?.key
-  const source = variant === 'full' && conversation.autoInvestigationId && conversation.archivedAt == null ? conversation.source : null
+  const source = variant === 'full' && conversation.autoInvestigationId && conversation.archivedAt == null ? conversation.source ?? null : null
   const repairOpening = source && conversation.taskId ? blocks.find((block) => userItem(block)?.id === `u:source-draft-start:${conversation.taskId}`)?.key : undefined
   const repairPending = useCore((state) => Boolean(conversation.taskId && state.tasks[conversation.taskId]?.status === 'pending'))
-  const repairActions = source && (!conversation.taskId || repairOpening || repairPending) ? <SourceTaskDraftButton
-    key={id} id={id} source={source} inline started={Boolean(repairOpening)}
-    blocked={Boolean(conversation.preparing || conversation.starting || turn === 'running' || turn === 'awaiting')}
-  /> : null
+  const repair = useSourceRepair(id, !conversation.taskId || repairOpening || repairPending ? source : null, Boolean(repairOpening),
+    Boolean(conversation.preparing || conversation.starting || turn === 'running' || turn === 'awaiting'))
+  const repairActions = repair ? <SourceTaskDraftButton key={id} id={id} repair={repair} /> : null
   const fileScope = useMemo(() => ({ conversationId: id, inspector: shown.inspector, roots }), [id, shown.inspector, roots, getLocale()])
   const contextMenu = useChatContextMenu(list, fileScope)
   const stopBackground = useCallback(async (tool: { id: string }) => (await perform((rpc) => rpc.call('conversations.stopBackground', { id, itemId: tool.id }))) !== null, [id])
@@ -1156,7 +1164,7 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
         )}
       </div>
       <ProjectRunNotice conversationId={conversation.id} />
-      <ChatDock compact={variant === 'compact'} conversation={conversation} state={state} pending={pending} tools={tools} finishedCalls={finishedCalls} onPrevious={previous} sent={sent} onJump={jump} onSendNow={followSentMessage} waiting={<DelegationRequests conversation={conversation} />} />
+      <ChatDock compact={variant === 'compact'} conversation={conversation} state={state} pending={pending} tools={tools} finishedCalls={finishedCalls} onPrevious={previous} sent={sent} onJump={jump} onSendNow={followSentMessage} repairPermission={repair?.permission} waiting={<DelegationRequests conversation={conversation} />} />
       {variant !== 'compact' && <SelectionComment
         conversationId={id}
         container={list}

@@ -203,6 +203,8 @@ export class ZCodeAppServer implements ChatDriver {
     return null
   }
 
+  supportsImageInput(): boolean { return this.currentModel()?.images ?? false }
+
   send(text: string, images: readonly ChatImageFile[] = []): ChatOutgoing {
     if (!this.ready() || !this.sessionId) throw new Rejection('chat-starting', 'ZCode 尚未就绪')
     if (this.turn) throw new Rejection('chat-busy', 'ZCode 正在处理上一条消息')

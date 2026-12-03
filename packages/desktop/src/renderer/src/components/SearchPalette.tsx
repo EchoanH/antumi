@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import type { ProjectFileMatch } from '@antumi/protocol'
+import type { ConversationSearchHit, ProjectFileMatch } from '@antumi/protocol'
 import { closeSearch, selectConversation, selectDiscussion, selectTask, useCore, useFilesScope } from '../core-store'
 import { revealFilesFolder, showResolvedFile } from '../file-actions'
+import { requestChatFind } from '../chat-find-requests'
 import { isDarkTheme, onThemeChange } from '../appearance'
 import { t } from '../i18n'
 import { agentEntries, conversationEntries, discussionEntries, matchScore, recentEntries, searchSections, SEARCH_CATEGORIES, taskEntries, type SearchCategory, type SearchEntry, type SearchKind, type SearchSection } from '../search-palette'
@@ -26,20 +27,20 @@ function folderOf(relative: string): string {
 
 // Conversations found by what was said in them, kept with the query they answer so a slow reply
 // for an older query cannot label rows for a newer one.
-function useMessageHits(query: string, wanted: boolean): ReadonlyMap<string, string> {
+function useMessageHits(query: string, wanted: boolean): ReadonlyMap<string, ConversationSearchHit> {
   const rpc = useCore((s) => s.rpc)
-  const [hits, setHits] = useState<{ query: string; snippets: ReadonlyMap<string, string> }>({ query: '', snippets: new Map() })
+  const [hits, setHits] = useState<{ query: string; found: ReadonlyMap<string, ConversationSearchHit> }>({ query: '', found: new Map() })
   useEffect(() => {
     if (!rpc || !wanted || !query) return
     let current = true
     const timer = setTimeout(() => {
       void rpc.call('conversations.search', { query: query.slice(0, 200) }).catch(() => []).then((found) => {
-        if (current) setHits({ query, snippets: new Map(found.map((hit) => [hit.conversationId, hit.snippet])) })
+        if (current) setHits({ query, found: new Map(found.map((hit) => [hit.conversationId, hit])) })
       })
     }, MESSAGE_DELAY_MS)
     return () => { current = false; clearTimeout(timer) }
   }, [rpc, query, wanted])
-  return hits.query === query ? hits.snippets : new Map()
+  return hits.query === query ? hits.found : new Map()
 }
 
 // Files of the folders the files panel shows, by a few letters of their name.
@@ -73,7 +74,8 @@ export function SearchPalette({ initial }: { initial: SearchCategory }) {
   const roots = scope?.roots ?? []
   const needle = query.trim()
   const wants = (kind: SearchKind) => category === 'all' || category === kind
-  const snippets = useMessageHits(needle, wants('conversations'))
+  const messageHits = useMessageHits(needle, wants('conversations'))
+  const snippets = useMemo(() => new Map([...messageHits].map(([id, hit]) => [id, hit.snippet])), [messageHits])
   const files = useFileMatches(needle, wants('files') && (needle !== '' || category === 'files'), roots)
 
   useEffect(() => { dialog.current?.showModal() }, [])
@@ -108,7 +110,11 @@ export function SearchPalette({ initial }: { initial: SearchCategory }) {
     if (!entry) return
     closeSearch()
     if (entry.discussion) selectDiscussion(entry.id)
-    else if (entry.kind === 'conversations') selectConversation(entry.id)
+    else if (entry.kind === 'conversations') {
+      const hit = messageHits.get(entry.id)
+      if (hit) requestChatFind(entry.id, needle, hit.message)
+      selectConversation(entry.id)
+    }
     else if (entry.kind === 'tasks') selectTask(entry.id)
     else if (entry.kind === 'agents') openAgentProfile(entry.id)
     else if (scope) {

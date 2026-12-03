@@ -819,6 +819,20 @@ describe('TaskService', () => {
     expect(() => service.update({ id: task.id, repos: [] })).toThrow(expect.objectContaining({ reason: 'task-abandoned' }))
   })
 
+  it('accepts a task in review for core with nothing noted to write back, and nothing else', () => {
+    const noted: string[] = []
+    service.setStatusJournal((before, status) => { noted.push(`${before.status}->${status}`); return null })
+    const task = store.create('Finished elsewhere')
+    store.update(task.id, { status: 'review' })
+    expect(service.acceptFinished(task.id).status).toBe('done')
+    expect(noted).toEqual([])
+    expect(() => service.acceptFinished(task.id)).toThrow(expect.objectContaining({ reason: 'invalid-transition' }))
+    const other = store.create('Accepted by the user')
+    store.update(other.id, { status: 'review' })
+    service.move(other.id, 'done')
+    expect(noted).toEqual(['review->done'])
+  })
+
   it('cancels a task any time before it is accepted, and reopens it where its work stands', async () => {
     const idle = readyTask('Never mind', [initRepo('api')])
     expect(await service.cancel(idle.id, '不需要了')).toMatchObject({ status: 'abandoned', abandonReason: '不需要了' })

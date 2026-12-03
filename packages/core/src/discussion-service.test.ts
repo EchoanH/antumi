@@ -1,10 +1,12 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_DISCUSSION_REQUIREMENTS, type Discussion, type DiscussionCreate, type DiscussionPost, type ModelProviderInput } from '@antumi/protocol'
 import { DatabaseSync } from 'node:sqlite'
 import { AttachmentStore } from './attachment-store'
+import { AttachmentSweeper, SWEEP_GRACE_MS } from './attachment-sweep'
+import { pngBytes } from './image-fixtures'
 import { ConversationService } from './conversation-service'
 import { ConversationStore } from './conversation-store'
 import { DiscussionService } from './discussion-service'
@@ -25,6 +27,8 @@ describe('DiscussionService', () => {
   let daemon: ReturnType<typeof fakeChatDaemon>
   let conversations: ConversationService
   let discussions: DiscussionService
+  let attachments: AttachmentStore
+  let sweeper: AttachmentSweeper
   // What each member's agent says to a prompt; by default it echoes it, as the fake does.
   let answer: (member: string, prompt: string) => string | null
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -54,18 +58,23 @@ describe('DiscussionService', () => {
 
   // Core as it starts: its conversations and discussions read from the database, no agent open yet.
   function serve(): void {
-    const attachments = path.join(root, 'attachments')
-    mkdirSync(attachments, { recursive: true })
+    const attachmentsDir = path.join(root, 'attachments')
+    mkdirSync(attachmentsDir, { recursive: true })
+    attachments = new AttachmentStore(attachmentsDir)
+    sweeper = new AttachmentSweeper({
+      attachments: attachmentsDir, sessions: path.join(root, 'sessions'), database: path.join(root, 'antumi.db'),
+      conversations: () => conversations.listAll().map((conversation) => conversation.id)
+    })
     conversations = new ConversationService(store, daemon, path.join(root, 'sessions'), (event) => {
       if (event.type === 'chatItems') discussions.observe(event.conversationId, event.items)
       else if (event.type === 'changed') discussions.conversationChanged(event.conversation)
-    }, projects, new AttachmentStore(attachments))
+    }, projects, attachments)
     daemon.deliver = (event) => {
       if (event.event === 'data') conversations.handleData(event)
       else if (event.event === 'exit') conversations.handleExit(event.sessionId, event.exitCode)
       else conversations.handleStderr(event.sessionId, event.data)
     }
-    discussions = new DiscussionService(path.join(root, 'antumi.db'), { conversations, events: { changed: () => {}, deleted: () => {}, posts: () => {} } })
+    discussions = new DiscussionService(path.join(root, 'antumi.db'), { conversations, attachments, sweeper, events: { changed: () => {}, deleted: () => {}, posts: () => {} } })
   }
 
   afterEach(() => {
@@ -104,9 +113,12 @@ describe('DiscussionService', () => {
       return message ? [String(Reflect.get(message, 'content'))] : []
     })
   }
+  const userItems = (discussion: Discussion, name: string) =>
+    conversations.chatPage(by(discussion, name).conversationId).items.filter((item) => item.kind === 'user')
+  const textFile = async (name: string, content: string) => ({ id: await attachments.putDiscussionText(Buffer.from(content)), name })
   const kinds = (posts: DiscussionPost[]) => posts.map((post) => `${post.round}:${post.kind}:${post.state}`)
 
-  async function addProvider(): Promise<string> {
+  async function addProvider(smallModelImages?: boolean): Promise<string> {
     const credentials = new CredentialStore(path.join(root, 'credentials.json'))
     await credentials.load()
     const providers = new ModelProviderStore(path.join(root, 'model-providers.json'), credentials)
@@ -117,7 +129,7 @@ describe('DiscussionService', () => {
       anthropic: { baseUrl: 'http://127.0.0.1:4000', auth: 'auth_token', env: {} }, openai: null,
       models: [
         { id: 'gw-big', label: 'GW Big', contextWindow: null, maxOutput: null, efforts: [] },
-        { id: 'gw-small', label: 'GW Small', contextWindow: null, maxOutput: null, efforts: [] }
+        { id: 'gw-small', label: 'GW Small', contextWindow: null, maxOutput: null, efforts: [], images: smallModelImages }
       ],
       defaultModel: 'gw-big', smallModel: 'gw-small'
     }
@@ -150,6 +162,179 @@ describe('DiscussionService', () => {
     expect(cid[2]).toContain('## 总结')
     expect(cid[2]).toContain('speaker="Ann" round="2"')
     expect(cid[2]).not.toContain('round="1"')
+  })
+
+  it('sends opening, broadcast and new-topic attachments through the member chats', async () => {
+    const opening = await attachments.put(pngBytes(5, 4))
+    const notes = await textFile('开场.md', '# 你好')
+    const discussion = await discussions.create(fields({ topic: '', images: [opening.id], files: [notes] }))
+    await until(() => state(discussion.id) === 'done')
+    expect(discussion.openingAttachments).toMatchObject({ files: [notes], images: [{ id: opening.id }] })
+    expect(discussions.posts(discussion.id).some((post) => post.kind === 'user')).toBe(false)
+    const openingId = discussion.openingAttachments!.postId
+    expect(Buffer.from(await discussions.readText(discussion.id, openingId, notes.id, 0, 128)).toString()).toBe('# 你好')
+    for (const member of discussion.members) {
+      const [first] = userItems(discussion, member.name)
+      expect(first).toMatchObject({ images: [{ id: opening.id, width: 5, height: 4 }], text: expect.stringContaining(notes.name) })
+      const session = conversations.get(member.conversationId).sessionId ?? ''
+      expect(daemon.written(session).some((frame) => JSON.stringify(frame).includes('"type":"image"'))).toBe(true)
+      const dir = attachments.pastedTextDir(member.conversationId)
+      const [copy] = readdirSync(dir)
+      expect(readFileSync(path.join(dir, copy!), 'utf8')).toBe('# 你好')
+      expect(statSync(path.join(dir, copy!)).mode & 0o222).toBe(0)
+    }
+
+    const general = await attachments.put(pngBytes(6, 4))
+    const followUp = await discussions.post(discussion.id, '', [], { images: [general.id] })
+    expect(followUp.images).toMatchObject([{ id: general.id }])
+    await until(() => state(discussion.id) === 'done')
+    const next = await textFile('下个议题.txt', 'new evidence')
+    const moved = await discussions.newTopic(discussion.id, 'Second topic', { files: [next] })
+    await until(() => state(discussion.id) === 'done')
+    expect(discussions.posts(discussion.id)).toContainEqual(expect.objectContaining({ id: moved.id, topic: true, files: [next] }))
+    for (const member of discussion.members) {
+      expect(userItems(discussion, member.name)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ images: expect.arrayContaining([expect.objectContaining({ id: general.id })]) }),
+        expect.objectContaining({ text: expect.stringContaining(next.name) })
+      ]))
+    }
+    await expect(discussions.readText(discussion.id, moved.id, notes.id, 0, 128)).rejects.toMatchObject({ reason: 'attachment-not-found' })
+  })
+
+  it('keeps @ attachments with their recipients even when others continue the discussion', async () => {
+    const picture = await attachments.put(pngBytes(7, 4))
+    const notes = await textFile('仅给 Ann.txt', 'private attachment')
+    const discussion = await discussions.create(fields())
+    await until(() => state(discussion.id) === 'done')
+    expect(discussion.openingAttachments).toBeUndefined()
+    expect(discussions.posts(discussion.id)[0]).not.toHaveProperty('files')
+    const ann = by(discussion, 'Ann')
+    await discussions.post(discussion.id, '@Ann 请看附件', [ann.id], { images: [picture.id], files: [notes] })
+    await until(() => discussions.posts(discussion.id).some((post) => post.kind === 'reply' && post.state === 'done'))
+    const added = await discussions.addMember(discussion.id, { agent: 'claude', name: 'Dana' })
+    await discussions.post(discussion.id, 'Continue')
+    await until(() => state(discussion.id) === 'done')
+    const annMessages = userItems(added, 'Ann')
+    expect(annMessages.filter((item) => item.images.some(({ id }) => id === picture.id))).toEqual([
+      expect.objectContaining({ text: expect.stringContaining(notes.name) })
+    ])
+    for (const name of ['Bob', 'Cid', 'Dana']) {
+      for (const item of userItems(added, name)) {
+        expect(item.images).toEqual([])
+        expect(item.text).not.toContain(notes.name)
+      }
+      expect(existsSync(attachments.pastedTextDir(by(added, name).conversationId))).toBe(false)
+    }
+  })
+
+  it('retains text and files when the member model cannot take images', async () => {
+    const provider = await addProvider(false)
+    const picture = await attachments.put(pngBytes(8, 4))
+    const notes = await textFile('notes.txt', 'read me')
+    const discussion = await discussions.create(fields({
+      images: [picture.id], files: [notes],
+      members: [{ agent: 'claude', name: 'Ann', modelProvider: provider, model: 'gw-small' }, { agent: 'claude', name: 'Bob' }],
+      chair: 1
+    }))
+    await until(() => state(discussion.id) === 'done')
+    expect(userItems(discussion, 'Ann')[0]).toMatchObject({ images: [], text: expect.stringContaining('不支持图片输入') })
+    expect(userItems(discussion, 'Ann')[0]?.text).toContain(notes.name)
+    expect(userItems(discussion, 'Ann')[0]?.text).toContain(TOPIC)
+    expect(userItems(discussion, 'Bob')[0]?.images).toMatchObject([{ id: picture.id }])
+    expect(discussions.posts(discussion.id).filter((post) => post.kind === 'notice')).toEqual([
+      expect.objectContaining({ text: expect.stringContaining('Ann：当前智能体或模型不支持图片输入') })
+    ])
+  })
+
+  it('retries with the usable content if a model rejects images after dispatch', async () => {
+    const picture = await attachments.put(pngBytes(11, 4))
+    const notes = await textFile('fallback.md', 'keep this')
+    const reply = daemon.reply
+    daemon.reply = (sessionId, prompt) => {
+      const sent = daemon.written(sessionId).findLast((frame) =>
+        typeof frame === 'object' && frame !== null && Reflect.get(frame, 'type') === 'user')
+      if (conversations.listAll().find((each) => each.sessionId === sessionId)?.title.endsWith('Ann')
+        && JSON.stringify(sent)?.includes('"type":"image"')) {
+        daemon.emit(sessionId, { type: 'result', subtype: 'success', is_error: true, result: 'This model does not support image input' })
+        return
+      }
+      reply(sessionId, prompt)
+    }
+    const discussion = await discussions.create(fields({ images: [picture.id], files: [notes] }))
+    await until(() => state(discussion.id) === 'done')
+    const [original, retry] = userItems(discussion, 'Ann')
+    expect(original?.images).toMatchObject([{ id: picture.id }])
+    expect(retry).toMatchObject({ images: [], text: expect.stringContaining(notes.name) })
+    expect(retry?.text).toContain('不支持图片输入')
+    expect(discussions.posts(discussion.id).filter((post) => post.memberId === by(discussion, 'Ann').id && post.kind === 'opening')).toEqual([
+      expect.objectContaining({ state: 'done' })
+    ])
+  })
+
+  it.each([true, false])('recovers a named attachment after restart (pending reply staged: %s)', async (staged) => {
+    const picture = await attachments.put(pngBytes(9, 4))
+    const notes = await textFile('restart.md', 'saved before restart')
+    const discussion = await discussions.create(fields())
+    await until(() => state(discussion.id) === 'done')
+    const ann = by(discussion, 'Ann')
+    const send = vi.spyOn(conversations, 'send').mockImplementation(() => new Promise(() => {}))
+    const said = await discussions.post(discussion.id, '@Ann', [ann.id], { images: [picture.id], files: [notes] })
+    await until(() => send.mock.calls.length === 1)
+    if (!staged) {
+      const db = new DatabaseSync(path.join(root, 'antumi.db'))
+      try { db.prepare('DELETE FROM discussion_posts WHERE reply_to = ?').run(said.id) } finally { db.close() }
+    }
+    discussions.close()
+    serve()
+    await conversations.reconcile((await daemon.request('list', {})).sessions)
+    await discussions.reconcile()
+    await until(() => discussions.posts(discussion.id).some((post) => post.kind === 'reply' && post.state === 'done'))
+    expect(userItems(discussion, 'Ann').filter((item) => item.images.some(({ id }) => id === picture.id))).toEqual([
+      expect.objectContaining({ text: expect.stringContaining(notes.name) })
+    ])
+    expect(userItems(discussion, 'Bob').every((item) => item.images.length === 0)).toBe(true)
+  })
+
+  it('recovers opening attachments when core restarts before the members are created', async () => {
+    const picture = await attachments.put(pngBytes(12, 4))
+    const notes = await textFile('opening-after-restart.md', '# saved opening')
+    const create = vi.spyOn(conversations, 'create').mockImplementation(() => new Promise(() => {}))
+    void discussions.create(fields({ images: [picture.id], files: [notes] }))
+    await until(() => create.mock.calls.length === 1)
+    const discussion = discussions.list()[0]!
+    expect(discussion.openingAttachments?.files).toEqual([notes])
+    discussions.close()
+    serve()
+    await discussions.reconcile()
+    await until(() => state(discussion.id) === 'done')
+    for (const member of discussion.members) {
+      expect(userItems(discussion, member.name)[0]).toMatchObject({
+        images: [{ id: picture.id, width: 12, height: 4 }], text: expect.stringContaining(notes.name)
+      })
+    }
+  })
+
+  it('reclaims old orphan uploads and protects attachments used by another discussion', async () => {
+    const picture = await attachments.put(pngBytes(10, 4))
+    const shared = await textFile('shared.md', '# Shared')
+    const orphan = await textFile('orphan.txt', 'no reference')
+    const first = await discussions.create(fields({ images: [picture.id], files: [shared] }))
+    await until(() => state(first.id) === 'done')
+    const second = await discussions.create(fields({ images: [picture.id], files: [shared] }))
+    await until(() => state(second.id) === 'done')
+    const old = new Date(Date.now() - SWEEP_GRACE_MS - 60_000)
+    const stored = (id: string) => path.join(root, 'attachments', id)
+    for (const { id } of [picture, shared, orphan]) utimesSync(stored(id), old, old)
+    await discussions.delete(first.id)
+    expect(await sweeper.sweep(SWEEP_GRACE_MS)).toMatchObject({ files: 1 })
+    expect(existsSync(stored(orphan.id))).toBe(false)
+    expect(existsSync(stored(picture.id))).toBe(true)
+    expect(existsSync(stored(shared.id))).toBe(true)
+    expect(existsSync(attachments.pastedTextDir(first.members[0]!.conversationId))).toBe(false)
+    await discussions.delete(second.id)
+    await sweeper.sweep(SWEEP_GRACE_MS)
+    expect(existsSync(stored(picture.id))).toBe(false)
+    expect(existsSync(stored(shared.id))).toBe(false)
   })
 
   it('starts each member read-only, and keeps their conversations out of the list and search', async () => {

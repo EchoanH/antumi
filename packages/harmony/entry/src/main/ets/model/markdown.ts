@@ -53,6 +53,16 @@ function decode(text: string): string {
   return text.replace(/&(amp|lt|gt|quot|#39);/g, (match: string) => ENTITIES[match] ?? match)
 }
 
+// A link in a reply opens as a web page (a dev server's http:// too) or an Obsidian note, as on
+// desktop; any other scheme could dial, open a local file or start an app, so it stays plain text.
+export function safeMarkdownLink(raw: string): string | null {
+  const link = raw.trim()
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(link)) return null
+  if (!/^https?:\/\/[^/?#\s\\]/i.test(link) && !/^obsidian:/i.test(link)) return null
+  // Android matches an intent's scheme case-sensitively, and apps register theirs in lowercase.
+  return link.replace(/^[a-z]+/i, (scheme: string) => scheme.toLowerCase())
+}
+
 // Runs of one line or paragraph. Markers that never close stay as text.
 export function inline(source: string): Run[] {
   const out: Run[] = []
@@ -102,7 +112,7 @@ function parseInline(source: string, bold: boolean, italic: boolean, strike: boo
       const found = /^\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/.exec(rest)
       if (found !== null) {
         flush()
-        parseInline(found[1], bold, italic, strike, found[2], out)
+        parseInline(found[1], bold, italic, strike, safeMarkdownLink(found[2]), out)
         i += found[0].length
         continue
       }
@@ -110,10 +120,13 @@ function parseInline(source: string, bold: boolean, italic: boolean, strike: boo
     if (link === null && (rest.startsWith('https://') || rest.startsWith('http://')) && (i === 0 || /[\s(（]/.test(source[i - 1]))) {
       const found = /^https?:\/\/[^\s<>()（）]+[^\s<>()（）.,;:!?，。；：！？)]/.exec(rest)
       if (found !== null) {
-        flush()
-        out.push(run(found[0], bold, italic, strike, false, found[0]))
-        i += found[0].length
-        continue
+        const target = safeMarkdownLink(found[0])
+        if (target !== null) {
+          flush()
+          out.push(run(found[0], bold, italic, strike, false, target))
+          i += found[0].length
+          continue
+        }
       }
     }
     if (ch === '!' && source[i + 1] === '[') {

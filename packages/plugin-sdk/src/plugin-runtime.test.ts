@@ -35,7 +35,7 @@ function harness(overrides: Partial<SourcePlugin> = {}) {
   const send = (value: unknown) => input.write(`${JSON.stringify(value)}\n`)
   const call = (method: string, params: unknown) => send({ type: 'call', id: method, method, params })
   const tick = () => new Promise<void>((resolve) => setImmediate(resolve))
-  return { input, messages, send, call, tick, async hello() { call('handshake', { protocolVersion: 1 }); await tick() } }
+  return { input, messages, send, call, tick, source: { ...source, ...overrides }, async hello() { call('handshake', { protocolVersion: 1 }); await tick() } }
 }
 
 describe('source SDK protocol runtime', () => {
@@ -85,6 +85,33 @@ describe('source SDK protocol runtime', () => {
     other.call('transitions', { source: 'demo', settings: {}, credential, key: 'DEMO-1' })
     await other.tick()
     expect(other.messages[1]).toMatchObject({ type: 'result', result: { status: 'Open', options: [{ id: '21', category: 'doing' }] } })
+  })
+
+  it('hands a comment whom to mention, and keeps who wrote each synced comment', async () => {
+    const posted: unknown[] = []
+    const credential = { kind: 'token', payload: {} }
+    const writeId = '2f1c4f5e-8b5a-4b1e-9a51-0e6a2d7f3c12'
+    const h = harness({
+      transitions: async () => ({ status: 'Open', statusCategory: 'todo', options: [] }),
+      comment: async (_settings, _credential, _key, comment) => { posted.push(comment); return { id: '9', url: null } },
+      comments: async (_settings, _credential, _key, _signal, options) => ({
+        comments: [{ id: 'c1', author: 'PM', authorId: 'u-7', createdAt: 2000, updatedAt: null, url: 'https://tracker.test/c1', markdown: 'Chrome', truncated: false },
+          { id: 'c2', author: 'CI', authorId: 'app-1', bot: true, createdAt: 2001, updatedAt: null, url: 'https://tracker.test/c2', markdown: 'Build green', truncated: false }],
+        continuation: null, checkpoint: options.checkpoint
+      })
+    })
+    await h.hello()
+    h.call('comment', { source: 'demo', settings: {}, credential, key: 'DEMO-1', markdown: 'Which browser?', writeId, mentions: [{ id: 'u-7', name: 'PM' }] })
+    await h.tick()
+    expect(posted).toEqual([{ markdown: 'Which browser?', writeId, mentions: [{ id: 'u-7', name: 'PM' }] }])
+    // One operation a process: the comments in another.
+    const synced = harness({ comments: h.source.comments! })
+    await synced.hello()
+    synced.call('comments', { source: 'demo', settings: {}, credential, key: 'DEMO-1', checkpoint: { createdAt: 1000, ids: [] }, continuation: null })
+    await synced.tick()
+    expect(synced.messages[1]).toMatchObject({ type: 'result', result: { comments: [{ id: 'c1', authorId: 'u-7' }, { id: 'c2', authorId: 'app-1', bot: true }] } })
+    const writeback = { ...manifest.contributes.sources[0], writeback: 1 as const, commentMentions: 1 as const }
+    expect(() => runSourcePlugin({ manifest: { ...manifest, contributes: { sources: [{ ...writeback, writebackComment: false }] } }, sources: [{ ...source, transitions: async () => ({ status: 'Open', statusCategory: 'todo', options: [] }), transition: async () => ({ status: 'Done', statusCategory: 'done' }) }] })).toThrow('Comment mentions capability')
   })
 
   it('passes on who an issue is with and what it is, and still takes an answer without them', async () => {

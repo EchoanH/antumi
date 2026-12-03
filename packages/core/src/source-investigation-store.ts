@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { Rejection } from './rejection'
 import type { TaskCreationLink } from './task-store'
 import { AutoInvestigationConfig, AutoInvestigationRun, SourceId, SourceTaskDraft } from '@antumi/protocol'
+import { SourceRunFacts } from './source-run-reconcile'
 
 export const InvestigationSettings = z.object({
   provider: SourceId, instance: SourceId, config: AutoInvestigationConfig,
@@ -13,7 +14,12 @@ export type InvestigationSettings = z.infer<typeof InvestigationSettings>
 export const InvestigationRun = AutoInvestigationRun.extend({
   taskDraft: SourceTaskDraft.optional(),
   binding: z.string(), scope: z.string(), config: AutoInvestigationConfig.nullable(),
-  submitted: z.boolean(), imagesPending: z.boolean().default(false), aliases: z.array(z.string()).default([])
+  submitted: z.boolean(), imagesPending: z.boolean().default(false), aliases: z.array(z.string()).default([]),
+  // The issue as it was when the run took it up; absent where the source cannot say. One a later
+  // core wrote in a shape this one does not know is as good as none.
+  startFacts: SourceRunFacts.optional().catch(undefined),
+  // A stop that cut a turn short, and the go-ahead sent once the user went on from one.
+  interrupted: z.boolean().optional(), continueRef: z.string().optional()
 })
 export type InvestigationRun = z.infer<typeof InvestigationRun>
 const JsonRow = z.object({ data: z.string() })

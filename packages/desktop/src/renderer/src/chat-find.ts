@@ -51,3 +51,27 @@ export function chatFindRanges(container: HTMLElement, query: string): Range[] {
 export function nextFindIndex(index: number, direction: number, count: number): number {
   return count > 0 ? (index + direction + count) % count : 0
 }
+
+// Where a find opened from a search starts: the turn the user's message (its chat entry key) opened,
+// in that message or in the agent's reply to it.
+export type FindTarget = { entryKey: string; role: 'user' | 'assistant' }
+
+// The first match in the target, or -1 while its turn is not in the chat yet. entries are the
+// chat's entries in order. A reply recorded for search is the turn's last text from the agent, so
+// the latest of its texts that holds a match.
+type FindEntry<N> = { dataset: { entryKey?: string; user?: string; itemKind?: string }; contains(node: N): boolean }
+
+export function targetFindIndex<N>(ranges: readonly { startContainer: N }[], entries: readonly FindEntry<N>[], target: FindTarget): number {
+  const start = entries.findIndex((entry) => entry.dataset.entryKey === target.entryKey)
+  const opening = entries[start]
+  if (!opening) return -1
+  const within = (entry: FindEntry<N>) => ranges.findIndex((range) => entry.contains(range.startContainer))
+  if (target.role === 'user') return within(opening)
+  const next = entries.findIndex((entry, index) => index > start && entry.dataset.user !== undefined)
+  const replies = entries.slice(start + 1, next < 0 ? undefined : next).filter((entry) => entry.dataset.itemKind === 'assistant')
+  for (const reply of replies.reverse()) {
+    const index = within(reply)
+    if (index >= 0) return index
+  }
+  return -1
+}
