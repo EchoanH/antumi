@@ -35,7 +35,7 @@ const remote = {
 }
 const response = () => ({ pets: [remote], total: 1, nextCursor: null, facets: { kinds: { character: 1 }, vibes: { calm: 1 } } })
 const entry = PetCommunityEntry.parse({
-  slug: '002', id: '002', displayName: 'Numeric Pet', description: null, kind: null, vibes: [], tags: [], author: null, authorAvatarUrl: null, license: null,
+  slug: '002', id: 'pet-002', displayName: 'Numeric Pet', description: null, kind: null, vibes: [], tags: [], author: null, authorAvatarUrl: null, license: null,
   spriteVersion: 2, spritesheetUrl: remote.spritesheetPath, petJsonUrl: 'https://assets.petdex.dev/pets/002/pet.json', zipUrl: null,
   pageUrl: 'https://petdex.dev/pets/002', dominantColor: null, dexNumber: null, installCount: null, likeCount: null, approvedAt: null
 })
@@ -60,22 +60,23 @@ describe('shared pet resource ecosystem', () => {
     await writeFile(path.join(directory, 'pet.json'), JSON.stringify(metadata)); await writeFile(path.join(directory, 'spritesheet.webp'), bytes)
     return directory
   }
-  it('imports numeric IDs, preserves truthful metadata and restores Codex resources offline', async () => {
+  it('imports numeric IDs under a letter prefix, preserves truthful metadata and restores Codex resources offline', async () => {
     const directory = await source('002', { id: '002', displayName: 'Two', author: 'Creator', license: 'MIT', kind: 'character' }, image(1536, 2288))
     const imported = await library.importLocal(directory)
-    expect(imported.pet).toMatchObject({ id: '002', source: 'local', format: 'codex', spriteVersion: 2, author: 'Creator', license: 'MIT' })
-    const loaded = CodexPetResourceData.parse(await library.read('002'))
+    expect(imported.pet).toMatchObject({ id: 'pet-002', source: 'local', format: 'codex', spriteVersion: 2, author: 'Creator', license: 'MIT' })
+    const loaded = CodexPetResourceData.parse(await library.read('pet-002'))
     expect(loaded.manifest.codex).toEqual({ columns: 8, rows: 11, frameWidth: 192, frameHeight: 208, spriteVersion: 2 })
     expect(loaded.assets['spritesheet.webp']).toBe(image(1536, 2288).toString('base64'))
     const offline = new PetLibrary(root); await offline.load()
-    expect(await offline.read('002')).toEqual(loaded); await offline.close()
+    expect(await offline.read('pet-002')).toEqual(loaded); await offline.close()
     expect(createCodexPackage(image(), {}, 'basic').manifest).not.toHaveProperty('license')
     expect(createCodexPackage(image(), {}, 'basic').manifest).not.toHaveProperty('author')
-    await writeFile(path.join(root, '002', '1.0.0', 'spritesheet.webp'), image())
-    await expect(library.read('002')).rejects.toMatchObject({ reason: 'pet-invalid-image' })
+    await writeFile(path.join(root, 'pet-002', '1.0.0', 'spritesheet.webp'), image())
+    await expect(library.read('pet-002')).rejects.toMatchObject({ reason: 'pet-invalid-image' })
   })
   it('normalizes IDs and handles reject, replace, rename and built-in clay', async () => {
-    expect(normalizePetId(' 01 RESEARCHER__2 ')).toBe('01-researcher-2')
+    expect(normalizePetId(' 01 RESEARCHER__2 ')).toBe('pet-01-researcher-2')
+    expect(normalizePetId('9'.repeat(100))).toHaveLength(64)
     expect(normalizePetId('X'.repeat(100))).toHaveLength(64)
     const directory = await source('pet')
     await library.importLocal(directory)
@@ -168,7 +169,7 @@ describe('shared pet resource ecosystem', () => {
     await library.importLocal(directory)
     const found = await scanLocalPets(library.state().installed, { home, env: { CODEX_HOME: path.join(home, '.codex') }, extraDirs: [base], platform: 'linux' })
     expect(found).toHaveLength(1)
-    expect(found[0]).toMatchObject({ id: '002', rawId: '002', format: 'codex', source: 'codex', alreadyInstalled: true, conflictId: '002', spriteVersion: 2 })
+    expect(found[0]).toMatchObject({ id: 'pet-002', rawId: '002', format: 'codex', source: 'codex', alreadyInstalled: true, conflictId: 'pet-002', spriteVersion: 2 })
     expect(await readFile(path.join(directory, 'pet.json'))).toEqual(before)
     expect(await library.scanLocal()).toHaveLength(1)
   })
@@ -185,7 +186,7 @@ describe('shared pet resource ecosystem', () => {
   it('maps real API fields and caches searches across process restarts with explicit retry failures', async () => {
     const params = { query: '002', kind: 'character', vibe: 'calm', sort: 'curated' as const, limit: 12, cursor: 0 }
     const result = await library.communitySearch(params)
-    expect(result.pets[0]).toMatchObject({ id: '002', author: 'Creator', spritesheetUrl: remote.spritesheetPath, spriteVersion: 2, installCount: 12, likeCount: 3 })
+    expect(result.pets[0]).toMatchObject({ id: 'pet-002', slug: '002', author: 'Creator', spritesheetUrl: remote.spritesheetPath, spriteVersion: 2, installCount: 12, likeCount: 3 })
     const called = new URL(String(fetcher.mock.calls[0]?.[0]))
     expect(Object.fromEntries(called.searchParams)).toMatchObject({ q: '002', kinds: 'character', vibes: 'calm', sort: 'curated', limit: '12', includeMeta: '1' })
     expect((await library.communitySearch(params)).cached).toBe(true); expect(fetcher).toHaveBeenCalledTimes(1)
@@ -205,11 +206,11 @@ describe('shared pet resource ecosystem', () => {
     expect(preview).toMatchObject({ mimeType: 'image/webp', width: 1536, height: 2288, rows: 11, spriteVersion: 2 })
     expect(preview.data).toBe(image(1536, 2288).toString('base64'))
     const result = await library.communityInstall({ slug: '002', entry })
-    expect(result.pet).toMatchObject({ id: '002', source: 'petdex', sourceSlug: '002', spriteVersion: 2 })
+    expect(result.pet).toMatchObject({ id: 'pet-002', source: 'petdex', sourceSlug: '002', spriteVersion: 2 })
     expect(result.state.downloads).toEqual([])
     expect(fetcher.mock.calls.filter(([url]) => String(url) === remote.spritesheetPath)).toHaveLength(1)
     await expect(library.communityInstall({ slug: '002', entry })).rejects.toMatchObject({ reason: 'pet-conflict' })
-    expect((await library.communityInstall({ slug: '002', entry, conflict: 'rename' })).pet.id).toBe('002-2')
+    expect((await library.communityInstall({ slug: '002', entry, conflict: 'rename' })).pet.id).toBe('pet-002-2')
   })
   it('uses install metadata when URLs are absent and rejects SSRF and redirects', async () => {
     await library.communityInstall({ slug: '002' })
@@ -241,12 +242,24 @@ describe('shared pet resource ecosystem', () => {
     expect(same).toBe(pending)
     await ready
     await vi.waitFor(() => expect(library.state().downloads[0]?.received).toBe(12))
-    expect(library.state().downloads.map((download) => download.id)).toEqual(['002'])
-    library.cancel('002')
+    expect(library.state().downloads.map((download) => download.id)).toEqual(['pet-002'])
+    library.cancel('pet-002')
     await expect(pending).rejects.toMatchObject({ reason: 'pet-cancelled' })
     expect(library.state().downloads).toEqual([])
-    expect((await library.read('002')).manifest.source).toBe('local')
+    expect((await library.read('pet-002')).manifest.source).toBe('local')
     expect((await readdir(root)).filter((name) => name.startsWith('.import-'))).toEqual([])
+  })
+  it('lets a slow transfer finish and gives up only on one that stops sending', async () => {
+    const bytes = image(1536, 2288), pieces = [0, 1, 2, 3].map((part) => bytes.subarray(part * bytes.length / 4, (part + 1) * bytes.length / 4))
+    const trickle = (stopAfter: number) => vi.fn(async (_url: string | URL | Request, options?: RequestInit) => new Response(new ReadableStream({ async start(controller) {
+      options?.signal?.addEventListener('abort', () => controller.error(options.signal?.reason), { once: true })
+      for (const piece of pieces.slice(0, stopAfter)) { await new Promise((resolve) => setTimeout(resolve, 30)); controller.enqueue(new Uint8Array(piece)) }
+      if (stopAfter === pieces.length) controller.close()
+    } })))
+    const slow = new PetCommunity(path.join(root, 'slow'), trickle(4), 50)
+    expect((await slow.fetchPreview({ slug: 'slow', spritesheetUrl: remote.spritesheetPath, spriteVersion: 2 })).data).toBe(bytes.toString('base64'))
+    const stuck = new PetCommunity(path.join(root, 'stuck'), trickle(2), 50)
+    await expect(stuck.fetchPreview({ slug: 'stuck', spritesheetUrl: remote.spritesheetPath })).rejects.toMatchObject({ reason: 'pet-community-unavailable', message: 'Petdex stopped sending data' })
   })
   it('bounds preview cache to 64 files', async () => {
     const previews = path.join(root, '.community-cache', 'previews'); await mkdir(previews, { recursive: true })

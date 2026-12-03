@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-export const PetId = z.string().max(64).regex(/^[a-z0-9][a-z0-9-]*$/)
+export const PetId = z.string().max(64).regex(/^[a-z][a-z0-9-]*$/)
 export const PetVersion = z.string().max(32).regex(/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/)
 export function comparePetVersions(left: string, right: string): number {
   const a = left.split('.').map(Number), b = right.split('.').map(Number)

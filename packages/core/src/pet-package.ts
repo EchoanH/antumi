@@ -93,7 +93,10 @@ export type CodexPetJson = z.infer<typeof CodexPetJson>
 export type PetPackage = { manifest: PetManifest | CodexPetManifest; files: Map<string, Buffer> }
 
 export function normalizePetId(raw: string): string {
-  return PetId.parse(raw.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64).replace(/-+$/g, '') || 'pet')
+  const slug = raw.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+  // Clients older than Codex pets reject an id that starts with a digit, and with it the whole library.
+  const id = /^[0-9]/.test(slug) ? `pet-${slug}` : slug
+  return PetId.parse(id.slice(0, 64).replace(/-+$/g, '') || 'pet')
 }
 
 export function resolveCodexLayout(width: number, height: number, meta: CodexPetJson = {}): CodexPetGrid {

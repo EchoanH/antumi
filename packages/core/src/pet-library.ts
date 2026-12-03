@@ -8,7 +8,7 @@ import { networkFailure } from './network-failure'
 import { renameWhenFree } from './patient-rename'
 import { unpackPet, validatePetFiles, webpSize, readLocalPet, validateCodexFiles, normalizePetId, MAX_CODEX_ASSET_BYTES, type PetPackage } from './pet-package'
 import { scanLocalPets, type PetLocalScanOptions } from './pet-local-scan'
-import { PetCommunity, type CommunityInstallParams, type CommunityPreviewParams } from './pet-community'
+import { PETDEX_DOWNLOAD_LIMIT_MS, PetCommunity, type CommunityInstallParams, type CommunityPreviewParams } from './pet-community'
 import { Rejection } from './rejection'
 
 const MAX_INSTALLED_PETS = 200
@@ -126,7 +126,7 @@ export class PetLibrary {
     try { id = this.importId(normalizePetId(params.slug), conflict, true) } catch (error) { return Promise.reject(error) }
     if (this.downloads.has(id)) return Promise.reject(new Rejection('pet-downloading'))
     const download: Download = { abort: new AbortController(), received: 0, total: 0, done: Promise.resolve(this.state()), sourceSlug: params.slug }
-    const signal = AbortSignal.any([download.abort.signal, this.closed.signal, AbortSignal.timeout(60_000)])
+    const signal = AbortSignal.any([download.abort.signal, this.closed.signal, AbortSignal.timeout(PETDEX_DOWNLOAD_LIMIT_MS)])
     this.downloads.set(id, download); this.publish()
     let previous = 0
     download.imported = this.community.fetchPackage(params, signal, (received, total) => {

@@ -30,13 +30,13 @@ describe('optional pet typing animation', () => {
 
 describe('pet ecosystem protocol compatibility', () => {
   const codex = {
-    id: '002', version: '1.0.0', name: { zh: '002', en: '002' }, description: { zh: 'Pet', en: 'Pet' }, format: 'codex',
+    id: 'pet-002', version: '1.0.0', name: { zh: '002', en: '002' }, description: { zh: 'Pet', en: 'Pet' }, format: 'codex',
     codex: { columns: 8, rows: 11, frameWidth: 192, frameHeight: 208, spriteVersion: 2 },
     assets: { 'spritesheet.webp': { size: 2_200_000, sha256: 'a'.repeat(64) } }
   }
-  it('allows real numeric slugs while rejecting paths, uppercase and special characters', () => {
-    for (const value of ['002', '01-researcher-2', 'a'.repeat(64)]) expect(PetId.safeParse(value).success).toBe(true)
-    for (const value of ['', '../clay', '/clay', 'A', 'a_b', 'a b', '-a', 'a'.repeat(65), 'a\\b']) expect(PetId.safeParse(value).success).toBe(false)
+  it('keeps ids starting with a letter, which clients before Codex pets require, and rejects paths and special characters', () => {
+    for (const value of ['pet-002', 'pet-01-researcher-2', 'a'.repeat(64)]) expect(PetId.safeParse(value).success).toBe(true)
+    for (const value of ['002', '', '../clay', '/clay', 'A', 'a_b', 'a b', '-a', 'a'.repeat(65), 'a\\b']) expect(PetId.safeParse(value).success).toBe(false)
   })
   it('keeps absent metadata absent and accepts Codex resources alongside unchanged Format 1', () => {
     expect(PetMetadata.parse({ id: 'moss', version: '1.0.0', name: codex.name, description: codex.description })).not.toHaveProperty('format')

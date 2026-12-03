@@ -7,6 +7,8 @@ import { CodexPetJson, createCodexPackage, MAX_CODEX_ASSET_BYTES, normalizePetId
 import { Rejection } from './rejection'
 
 const TTL = 5 * 60_000
+// A whole download's deadline: spritesheets run to several MiB, and a slow link must still finish one.
+export const PETDEX_DOWNLOAD_LIMIT_MS = 5 * 60_000
 const NullableText = z.string().nullable().optional()
 const RemoteEntry = z.object({
   slug: z.string(), displayName: z.string(), description: NullableText, kind: NullableText, vibes: z.array(z.string()).optional(), tags: z.array(z.string()).optional(),
@@ -34,22 +36,32 @@ export class PetCommunity {
   private cache = new Map<string, CacheRecord>()
   private loaded = false
   private cacheWrites: Promise<unknown> = Promise.resolve()
-  constructor(root: string, private readonly fetcher: typeof fetch = fetch) { this.directory = path.join(root, '.community-cache') }
+  // stallMs: how long a transfer may go without a byte before it is given up.
+  constructor(root: string, private readonly fetcher: typeof fetch = fetch, private readonly stallMs = 20_000) { this.directory = path.join(root, '.community-cache') }
 
   private async bytes(url: string, limit: number, signal: AbortSignal, progress?: (received: number, total: number) => void): Promise<Buffer> {
     allowedUrl(url); signal.throwIfAborted()
-    const response = await this.fetcher(url, { signal, redirect: 'error', headers: { 'User-Agent': 'Antumi' } })
-    if (!response.ok || !response.body) throw new Error(`Petdex HTTP ${response.status}`)
-    const total = Number(response.headers.get('content-length')) || 0
-    if (total > limit) { await response.body.cancel(); throw new Rejection('pet-too-large') }
-    const chunks: Uint8Array[] = []; let received = 0
-    for await (const chunk of response.body) {
-      signal.throwIfAborted(); received += chunk.length
-      if (received > limit) throw new Rejection('pet-too-large')
-      chunks.push(chunk); progress?.(received, total)
-    }
-    signal.throwIfAborted()
-    return Buffer.concat(chunks)
+    const stalled = new AbortController(), live = AbortSignal.any([signal, stalled.signal])
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const wait = () => { clearTimeout(timer); timer = setTimeout(() => stalled.abort(new Error('Petdex stopped sending data')), this.stallMs) }
+    try {
+      wait()
+      const response = await this.fetcher(url, { signal: live, redirect: 'error', headers: { 'User-Agent': 'Antumi' } })
+      if (!response.ok || !response.body) throw new Error(`Petdex HTTP ${response.status}`)
+      const total = Number(response.headers.get('content-length')) || 0
+      if (total > limit) { await response.body.cancel(); throw new Rejection('pet-too-large') }
+      const chunks: Uint8Array[] = []; let received = 0
+      for await (const chunk of response.body) {
+        live.throwIfAborted(); wait(); received += chunk.length
+        if (received > limit) throw new Rejection('pet-too-large')
+        chunks.push(chunk); progress?.(received, total)
+      }
+      live.throwIfAborted()
+      return Buffer.concat(chunks)
+    } catch (error) {
+      if (stalled.signal.aborted && !signal.aborted) throw stalled.signal.reason
+      throw error
+    } finally { clearTimeout(timer) }
   }
 
   private async json(url: string, signal: AbortSignal): Promise<unknown> { return JSON.parse((await this.bytes(url, 2 * 1024 * 1024, signal)).toString('utf8')) }
@@ -125,7 +137,7 @@ export class PetCommunity {
 
   async fetchPreview(params: CommunityPreviewParams): Promise<PetCommunityPreviewResult> {
     try {
-      const signal = AbortSignal.timeout(30_000), info = params.spritesheetUrl ? params : await this.installInfo(params.slug, signal)
+      const signal = AbortSignal.timeout(PETDEX_DOWNLOAD_LIMIT_MS), info = params.spritesheetUrl ? params : await this.installInfo(params.slug, signal)
       if (!info.spritesheetUrl) throw new Rejection('pet-missing-files')
       const data = await this.image(info.spritesheetUrl, signal, undefined, { spriteVersionNumber: params.spriteVersion }), { width, height } = validateCodexImage(data)
       const grid = resolveCodexLayout(width, height, { spriteVersionNumber: params.spriteVersion })
