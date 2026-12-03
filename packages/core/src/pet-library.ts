@@ -1,18 +1,24 @@
-import { mkdir, mkdtemp, readFile, rm, lstat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, rmdir, lstat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
-import { comparePetVersions, PetCatalog, PetManifest, PetMetadata, petAssetFiles, type PetCatalogEntry, type PetLibraryState, type PetResourceData } from '@antumi/protocol'
+import { comparePetVersions, PetCatalog, PetManifest, CodexPetManifest, isCodexPetManifest, PetMetadata, petAssetFiles, type PetCatalogEntry, type PetLibraryState, type PetResourceData, type PetConflictStrategy, type PetImportResult, type PetCommunitySearchParams, type PetCommunitySearchResult, type PetCommunityPreviewResult, type PetLocalScanCandidate } from '@antumi/protocol'
 import { readJsonIfExists, writePrivateJson } from '@antumi/protocol/node'
 import fallback from '../../protocol/src/pet-catalog.json' with { type: 'json' }
 import { networkFailure } from './network-failure'
 import { renameWhenFree } from './patient-rename'
-import { unpackPet, validatePetFiles, webpSize } from './pet-package'
+import { unpackPet, validatePetFiles, webpSize, readLocalPet, validateCodexFiles, normalizePetId, MAX_CODEX_ASSET_BYTES, type PetPackage } from './pet-package'
+import { scanLocalPets, type PetLocalScanOptions } from './pet-local-scan'
+import { PetCommunity, type CommunityInstallParams, type CommunityPreviewParams } from './pet-community'
 import { Rejection } from './rejection'
 
-const Installed = z.array(PetMetadata).max(100)
+const MAX_INSTALLED_PETS = 200
 // Older apps keep their three-image packages through the original catalog.
 const CATALOG_URL = 'https://raw.githubusercontent.com/flyhero/antumi-pets/main/catalog-v2.json'
-type Download = { abort: AbortController; received: number; total: number; done: Promise<PetLibraryState> }
+type Download = { abort: AbortController; received: number; total: number; done: Promise<PetLibraryState>; imported?: Promise<PetImportResult>; sourceSlug?: string }
+
+function metadata(manifest: PetManifest | CodexPetManifest): PetMetadata {
+  return PetMetadata.parse({ ...manifest, format: manifest.format === 1 ? 'antumi' : manifest.format })
+}
 
 function validateCatalog(value: unknown): PetCatalog {
   const catalog = PetCatalog.parse(value)
@@ -28,35 +34,48 @@ function validateCatalog(value: unknown): PetCatalog {
 
 export class PetLibrary {
   private catalog = PetCatalog.parse(fallback)
-  private installed: z.infer<typeof Installed> = []
+  private installed: PetMetadata[] = []
   private downloads = new Map<string, Download>()
   private pending: Promise<unknown> = Promise.resolve()
   private refreshing: Promise<void> | null = null
   private closing = false
   private readonly closed = new AbortController()
+  private readonly community: PetCommunity
   constructor(private readonly root: string, private readonly options: {
     changed?: (state: PetLibraryState) => void
     fetch?: typeof fetch
     // A local catalog and its sibling ZIP files, explicitly configured for development.
     developmentDirectory?: string
-  } = {}) {}
+    localScan?: PetLocalScanOptions
+  } = {}) { this.community = new PetCommunity(root, options.fetch) }
 
   async load(): Promise<void> {
     await mkdir(this.root, { recursive: true, mode: 0o700 })
     const cached = await readJsonIfExists(path.join(this.root, 'catalog.json')).catch(() => undefined)
     if (cached !== undefined) try { this.catalog = validateCatalog(cached) } catch { /* Ignore a damaged cache. */ }
     const raw = await readJsonIfExists(path.join(this.root, 'installed.json')).catch(() => undefined)
-    const records = Installed.safeParse(raw)
-    if (records.success) for (const item of records.data) {
-      try {
-        const manifest = await this.manifest(item.id, item.version)
-        if (manifest.id === item.id && manifest.version === item.version) this.installed.push(PetMetadata.parse(manifest))
-      } catch { /* A missing package falls back to the built-in pet. */ }
+    if (Array.isArray(raw)) {
+      const seen = new Set<string>()
+      for (const entry of raw) {
+        const parsed = PetMetadata.safeParse(entry)
+        if (!parsed.success || seen.has(parsed.data.id)) continue
+        try {
+          const manifest = await this.manifest(parsed.data.id, parsed.data.version)
+          if (manifest.id === parsed.data.id && manifest.version === parsed.data.version) {
+            this.installed.push(metadata(manifest))
+            seen.add(parsed.data.id)
+          }
+        } catch { /* A missing package falls back to the built-in pet. */ }
+      }
     }
   }
 
   state(): PetLibraryState {
-    return { catalog: this.catalog.pets.filter((p) => p.id !== 'clay'), installed: [...this.installed], downloads: [...this.downloads].map(([id, d]) => ({ id, received: d.received, total: d.total })) }
+    return {
+      catalog: this.catalog.pets.filter((p) => p.id !== 'clay'),
+      installed: [...this.installed],
+      downloads: [...this.downloads].map(([id, d]) => ({ id, received: d.received, total: d.total, ...(d.sourceSlug ? { sourceSlug: d.sourceSlug } : {}) }))
+    }
   }
 
   async list(refresh = false): Promise<PetLibraryState> {
@@ -86,6 +105,98 @@ export class PetLibrary {
 
   cancel(id: string): void { this.downloads.get(id)?.abort.abort() }
 
+  async importLocal(sourcePath: string, conflict: PetConflictStrategy = 'reject', source: 'local' | 'codex' = 'local'): Promise<PetImportResult> {
+    if (this.closing) throw new Rejection('pets-unavailable')
+    const pack = await readLocalPet(sourcePath, source)
+    return this.serialize(() => this.commitPackage(pack, conflict, this.closed.signal))
+  }
+
+  scanLocal(): Promise<PetLocalScanCandidate[]> { return scanLocalPets(this.installed, this.options.localScan) }
+  communitySearch(params: PetCommunitySearchParams): Promise<PetCommunitySearchResult> { return this.community.search(params) }
+  communityPreview(params: CommunityPreviewParams): Promise<PetCommunityPreviewResult> { return this.community.fetchPreview(params) }
+
+  communityInstall(params: CommunityInstallParams & { conflict?: PetConflictStrategy }): Promise<PetImportResult> {
+    if (this.closing) return Promise.reject(new Rejection('pets-unavailable'))
+    for (const active of this.downloads.values()) {
+      if (active.sourceSlug === params.slug && active.imported) return active.imported
+    }
+    const conflict = params.conflict ?? 'reject'
+    // Resolve before downloading so rejected conflicts do not fetch any assets.
+    let id: string
+    try { id = this.importId(normalizePetId(params.slug), conflict, true) } catch (error) { return Promise.reject(error) }
+    if (this.downloads.has(id)) return Promise.reject(new Rejection('pet-downloading'))
+    const download: Download = { abort: new AbortController(), received: 0, total: 0, done: Promise.resolve(this.state()), sourceSlug: params.slug }
+    const signal = AbortSignal.any([download.abort.signal, this.closed.signal, AbortSignal.timeout(60_000)])
+    this.downloads.set(id, download); this.publish()
+    let previous = 0
+    download.imported = this.community.fetchPackage(params, signal, (received, total) => {
+      download.received = received; download.total = total
+      if (Date.now() - previous >= 100) { previous = Date.now(); this.publish() }
+    }).then((pack) => this.serialize(() => this.commitPackage(pack, conflict, signal, id)))
+      .catch((error: unknown) => {
+        if (download.abort.signal.aborted || this.closed.signal.aborted) throw new Rejection('pet-cancelled')
+        if (error instanceof Rejection) throw error
+        throw new Rejection('pet-community-unavailable', error instanceof Error ? error.message : 'Petdex installation failed')
+      }).finally(() => { this.downloads.delete(id); this.publish() }).then((result) => ({ ...result, state: this.state() }))
+    download.done = download.imported.then(() => this.state())
+    // The caller observes imported; close() observes done as well.
+    void download.done.catch(() => {})
+    return download.imported
+  }
+
+  private importId(id: string, conflict: PetConflictStrategy, avoidActiveDownloads = false): string {
+    const occupied = (candidate: string) =>
+      candidate === 'clay'
+      || this.installed.some((pet) => pet.id === candidate)
+      || (avoidActiveDownloads && this.downloads.has(candidate))
+    if (!occupied(id)) return id
+    if (conflict === 'reject' || (id === 'clay' && conflict !== 'rename')) throw new Rejection('pet-conflict', `Pet ${id} is already installed or built in`)
+    if (conflict === 'replace') return id
+    if (id === 'clay' && !occupied('clay-local')) return 'clay-local'
+    let suffix = 2
+    while (occupied(`${id.slice(0, 64 - String(suffix).length - 1)}-${suffix}`)) suffix++
+    return `${id.slice(0, 64 - String(suffix).length - 1)}-${suffix}`
+  }
+
+  private async commitPackage(pack: PetPackage, conflict: PetConflictStrategy, signal: AbortSignal, preferredId?: string): Promise<PetImportResult> {
+    signal.throwIfAborted()
+    const originalId = pack.manifest.id
+    const id = preferredId && !this.installed.some((pet) => pet.id === preferredId) && preferredId !== 'clay'
+      ? preferredId
+      : this.importId(originalId, conflict)
+    const replaced = this.installed.some((pet) => pet.id === id)
+    if (!replaced && this.installed.length >= MAX_INSTALLED_PETS) {
+      throw new Rejection('pet-limit-reached', `Installed pet limit (${MAX_INSTALLED_PETS}) reached`)
+    }
+    const manifest = { ...pack.manifest, id, installedAt: Date.now() }, pet = metadata(manifest)
+    const transaction = await mkdtemp(path.join(this.root, '.import-')), staging = path.join(transaction, 'next')
+    const parent = path.join(this.root, id), destination = path.join(parent, manifest.version), saved = path.join(transaction, 'previous')
+    let movedOld = false, movedNew = false, committed = false
+    try {
+      await mkdir(staging, { mode: 0o700 })
+      await writePrivateJson(path.join(staging, 'manifest.json'), manifest)
+      for (const [name, data] of pack.files) if (name !== 'manifest.json') await writeFile(path.join(staging, name), data, { mode: 0o600, flag: 'wx' })
+      signal.throwIfAborted()
+      await mkdir(parent, { recursive: true, mode: 0o700 })
+      if (await lstat(destination).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error })) {
+        await renameWhenFree(destination, saved); movedOld = true
+      }
+      await renameWhenFree(staging, destination); movedNew = true
+      signal.throwIfAborted()
+      const next = [...this.installed.filter((item) => item.id !== id), pet]
+      await writePrivateJson(path.join(this.root, 'installed.json'), next)
+      this.installed = next; committed = true; this.publish()
+      return { pet, state: this.state(), ...(id !== originalId ? { renamedFrom: originalId } : {}), ...(replaced ? { replaced: true } : {}) }
+    } finally {
+      if (!committed) {
+        if (movedNew) await rm(destination, { recursive: true, force: true })
+        if (movedOld) await renameWhenFree(saved, destination)
+        if (!replaced) await rmdir(parent).catch(() => {})
+      }
+      await rm(transaction, { recursive: true, force: true })
+    }
+  }
+
   remove(id: string): Promise<PetLibraryState> {
     return this.serialize(async () => {
       if (id === 'clay') throw new Rejection('pet-builtin')
@@ -103,6 +214,12 @@ export class PetLibrary {
     if (!record) throw new Rejection('pet-not-installed')
     const manifest = await this.manifest(id, record.version), folder = path.join(this.root, id, record.version)
     const files = new Map<string, Buffer>()
+    if (isCodexPetManifest(manifest)) {
+      const file = path.join(folder, 'spritesheet.webp'), info = await lstat(file)
+      if (!info.isFile() || info.size > MAX_CODEX_ASSET_BYTES) throw new Rejection('pet-invalid-image')
+      const data = await readFile(file); files.set('spritesheet.webp', data); validateCodexFiles(manifest, files)
+      return { manifest, assets: { 'spritesheet.webp': data.toString('base64') } }
+    }
     for (const name of petAssetFiles(manifest)) {
       const file = path.join(folder, name), info = await lstat(file)
       if (!info.isFile() || info.size > 2 * 1024 * 1024) throw new Rejection('pet-invalid')
@@ -129,10 +246,10 @@ export class PetLibrary {
   private serialize<T>(run: () => Promise<T>): Promise<T> {
     const next = this.pending.then(run); this.pending = next.catch(() => {}); return next
   }
-  private async manifest(id: string, version: string): Promise<PetManifest> {
+  private async manifest(id: string, version: string): Promise<PetManifest | CodexPetManifest> {
     const file = path.join(this.root, id, version, 'manifest.json'), info = await lstat(file)
     if (!info.isFile() || info.size > 64 * 1024) throw new Rejection('pet-invalid')
-    return PetManifest.parse(JSON.parse(await readFile(file, 'utf8')))
+    return z.union([PetManifest, CodexPetManifest]).parse(JSON.parse(await readFile(file, 'utf8')))
   }
   private async refreshCatalog(): Promise<void> {
     try {
@@ -164,6 +281,10 @@ export class PetLibrary {
     const { manifest, files } = await unpackPet(data, entry)
     return this.serialize(async () => {
       signal.throwIfAborted()
+      const updating = this.installed.some((p) => p.id === manifest.id)
+      if (!updating && this.installed.length >= MAX_INSTALLED_PETS) {
+        throw new Rejection('pet-limit-reached', `Installed pet limit (${MAX_INSTALLED_PETS}) reached`)
+      }
       const staging = await mkdtemp(path.join(this.root, '.install-'))
       try {
         for (const [name, data] of files) await writeFile(path.join(staging, name), data, { mode: 0o600, flag: 'wx' })
@@ -173,7 +294,7 @@ export class PetLibrary {
         if (!this.installed.some((p) => p.id === manifest.id && p.version === manifest.version)) await rm(destination, { recursive: true, force: true })
         signal.throwIfAborted()
         await renameWhenFree(staging, destination)
-        const next = [...this.installed.filter((p) => p.id !== manifest.id), PetMetadata.parse(manifest)]
+        const next = [...this.installed.filter((p) => p.id !== manifest.id), metadata(manifest)]
         await writePrivateJson(path.join(this.root, 'installed.json'), next)
         this.installed = next; this.publish()
         return this.state()

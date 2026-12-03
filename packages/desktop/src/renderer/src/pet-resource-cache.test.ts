@@ -3,7 +3,7 @@ import { PetManifest } from '@antumi/protocol'
 import manifest from './assets/pets/clay-manifest.json'
 import { PetResourceCache, type PetResource } from './pet-resource-cache'
 
-const resource = (): PetResource => ({ manifest: PetManifest.parse(manifest), atlas: 'blob:poses', walk: 'blob:walk', texture: 'blob:face' })
+const resource = (): PetResource => ({ format: 'antumi', manifest: PetManifest.parse(manifest), atlas: 'blob:poses', walk: 'blob:walk', texture: 'blob:face' })
 
 describe('pet resource lifetime', () => {
   it('shares a load and releases all textures after the last mounted consumer leaves', async () => {

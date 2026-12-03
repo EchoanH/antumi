@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-export const PetId = z.string().max(64).regex(/^[a-z][a-z0-9-]*$/)
+export const PetId = z.string().max(64).regex(/^[a-z0-9][a-z0-9-]*$/)
 export const PetVersion = z.string().max(32).regex(/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/)
 export function comparePetVersions(left: string, right: string): number {
   const a = left.split('.').map(Number), b = right.split('.').map(Number)
@@ -44,7 +44,13 @@ export const PetRig = z.object({
 })
 export type PetRig = z.infer<typeof PetRig>
 const Localized = z.object({ zh: z.string().min(1).max(160), en: z.string().min(1).max(160) })
-export const PetMetadata = z.object({ id: PetId, version: PetVersion, name: Localized, description: Localized })
+export const PetMetadata = z.object({
+  id: PetId, version: PetVersion, name: Localized, description: Localized,
+  format: z.enum(['antumi', 'codex']).optional(), source: z.enum(['builtin', 'official', 'local', 'codex', 'petdex']).optional(),
+  spriteVersion: z.union([z.literal(1), z.literal(2)]).optional(), author: z.string().optional(), license: z.string().optional(),
+  homepage: z.string().optional(), sourceSlug: z.string().optional(), kind: z.string().optional(), installedAt: z.number().optional()
+})
+export type PetMetadata = z.infer<typeof PetMetadata>
 const Digest = z.string().regex(/^[a-f0-9]{64}$/)
 const Asset = z.object({ size: z.number().int().positive().max(2 * 1024 * 1024), sha256: Digest })
 export const PET_FILES = ['poses.webp', 'walk.webp', 'face.webp'] as const
@@ -72,14 +78,60 @@ export const PetCatalog = z.object({ format: z.literal(1), pets: z.array(PetCata
 export type PetCatalog = z.infer<typeof PetCatalog>
 export const PetLibraryState = z.object({
   catalog: z.array(PetCatalogEntry), installed: z.array(PetMetadata),
-  downloads: z.array(z.object({ id: PetId, received: z.number().nonnegative(), total: z.number().nonnegative() }))
+  downloads: z.array(z.object({ id: PetId, received: z.number().nonnegative(), total: z.number().nonnegative(), sourceSlug: z.string().optional() }))
 })
 export type PetLibraryState = z.infer<typeof PetLibraryState>
 export const PetAssetData = z.string().max(3 * 1024 * 1024).regex(/^[A-Za-z0-9+/]+=*$/)
-export const PetResourceData = z.object({ manifest: PetManifest, assets: z.object({ 'poses.webp': PetAssetData, 'walk.webp': PetAssetData, 'face.webp': PetAssetData, 'typing.webp': PetAssetData.optional(), 'typing-base.webp': PetAssetData.optional() }) }).superRefine((resource, ctx) => {
+export const AntumiPetResourceData = z.object({ manifest: PetManifest, assets: z.object({ 'poses.webp': PetAssetData, 'walk.webp': PetAssetData, 'face.webp': PetAssetData, 'typing.webp': PetAssetData.optional(), 'typing-base.webp': PetAssetData.optional() }) }).superRefine((resource, ctx) => {
   const typing = Boolean(resource.manifest.rig.typing)
   if (Boolean(resource.assets['typing.webp']) !== typing || Boolean(resource.assets['typing-base.webp']) !== typing) {
     ctx.addIssue({ code: 'custom', message: 'Typing resource data requires both image assets' })
   }
 })
+export type AntumiPetResourceData = z.infer<typeof AntumiPetResourceData>
+export const CodexPetGrid = z.object({
+  columns: z.number().int().min(1).max(32), rows: z.number().int().min(1).max(32),
+  frameWidth: z.number().int().min(16).max(1024), frameHeight: z.number().int().min(16).max(1024),
+  spriteVersion: z.union([z.literal(1), z.literal(2)])
+})
+export type CodexPetGrid = z.infer<typeof CodexPetGrid>
+export const CodexAsset = z.object({ size: z.number().int().positive().max(8 * 1024 * 1024), sha256: Digest })
+export type CodexAsset = z.infer<typeof CodexAsset>
+export const CodexPetManifest = PetMetadata.extend({ format: z.literal('codex'), codex: CodexPetGrid, assets: z.object({ 'spritesheet.webp': CodexAsset }) })
+export type CodexPetManifest = z.infer<typeof CodexPetManifest>
+export const CodexPetAssetData = z.string().max(12 * 1024 * 1024).regex(/^[A-Za-z0-9+/]+=*$/)
+export const CodexPetResourceData = z.object({ manifest: CodexPetManifest, assets: z.object({ 'spritesheet.webp': CodexPetAssetData }) })
+export type CodexPetResourceData = z.infer<typeof CodexPetResourceData>
+export const PetResourceData = z.union([AntumiPetResourceData, CodexPetResourceData])
 export type PetResourceData = z.infer<typeof PetResourceData>
+export function isCodexPetManifest(manifest: PetManifest | CodexPetManifest): manifest is CodexPetManifest { return manifest.format === 'codex' }
+export function isCodexPetResource(resource: PetResourceData): resource is CodexPetResourceData { return isCodexPetManifest(resource.manifest) }
+
+export const PetConflictStrategy = z.enum(['reject', 'replace', 'rename'])
+export type PetConflictStrategy = z.infer<typeof PetConflictStrategy>
+export const PetLocalScanCandidate = z.object({
+  id: PetId, rawId: z.string(), name: z.string(), description: z.string(), format: z.enum(['antumi', 'codex']), source: z.enum(['codex', 'local']),
+  sourcePath: z.string(), sourceLocation: z.string(), spriteVersion: z.union([z.literal(1), z.literal(2)]).optional(),
+  author: z.string().optional(), license: z.string().optional(), alreadyInstalled: z.boolean(), conflictId: PetId.optional()
+})
+export type PetLocalScanCandidate = z.infer<typeof PetLocalScanCandidate>
+export const PetImportResult = z.object({ pet: PetMetadata, state: PetLibraryState, renamedFrom: z.string().optional(), replaced: z.boolean().optional() })
+export type PetImportResult = z.infer<typeof PetImportResult>
+export const PetCommunitySort = z.enum(['popular', 'newest', 'curated'])
+export type PetCommunitySort = z.infer<typeof PetCommunitySort>
+export const PetCommunityEntry = z.object({
+  slug: z.string().min(1).max(128), id: PetId, displayName: z.string(), description: z.string().nullable(), kind: z.string().nullable(),
+  vibes: z.array(z.string()), tags: z.array(z.string()), author: z.string().nullable(), authorAvatarUrl: z.string().nullable(), license: z.string().nullable(),
+  spriteVersion: z.union([z.literal(1), z.literal(2)]), spritesheetUrl: z.string(), petJsonUrl: z.string().nullable(), zipUrl: z.string().nullable(), pageUrl: z.string(),
+  dominantColor: z.string().nullable(), dexNumber: z.number().nullable(), installCount: z.number().nullable(), likeCount: z.number().nullable(), approvedAt: z.string().nullable()
+})
+export type PetCommunityEntry = z.infer<typeof PetCommunityEntry>
+export const PetCommunitySearchParams = z.object({ query: z.string().max(512).optional(), kind: z.string().max(128).optional(), vibe: z.string().max(128).optional(), sort: PetCommunitySort.optional(), cursor: z.number().int().nonnegative().optional(), limit: z.number().int().min(1).max(100).optional(), refresh: z.boolean().optional() })
+export type PetCommunitySearchParams = z.infer<typeof PetCommunitySearchParams>
+export const PetCommunitySearchResult = z.object({
+  pets: z.array(PetCommunityEntry), total: z.number().nonnegative(), nextCursor: z.number().nullable(),
+  facets: z.object({ kinds: z.record(z.string(), z.number()), vibes: z.record(z.string(), z.number()) }).optional(), cached: z.boolean(), stale: z.boolean().optional()
+})
+export type PetCommunitySearchResult = z.infer<typeof PetCommunitySearchResult>
+export const PetCommunityPreviewResult = z.object({ slug: z.string(), mimeType: z.literal('image/webp'), data: CodexPetAssetData, width: z.number(), height: z.number(), columns: z.number(), rows: z.number(), frameWidth: z.number(), frameHeight: z.number(), spriteVersion: z.union([z.literal(1), z.literal(2)]) })
+export type PetCommunityPreviewResult = z.infer<typeof PetCommunityPreviewResult>

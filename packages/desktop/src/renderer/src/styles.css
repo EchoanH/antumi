@@ -17,6 +17,7 @@
   /* Fills are translucent so they layer on any surface: a wash for hover and quiet boxes, a
      second step for pressed and selected. */
   --surface-muted: light-dark(rgb(0 0 0 / 4%), rgb(255 255 255 / 6%));
+  --scrim: light-dark(rgb(0 0 0 / 38%), rgb(0 0 0 / 56%));
   --fill: light-dark(rgb(0 0 0 / 3%), rgb(255 255 255 / 6%));
   --fill-2: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 10%));
   --palette-border: light-dark(#eeeeee, #1a1a1a);

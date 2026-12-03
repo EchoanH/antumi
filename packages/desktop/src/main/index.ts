@@ -676,6 +676,16 @@ ipcMain.handle('antumi:pick-plugin', async (event, kind: unknown) => {
   return result.canceled ? null : picked(window, result.filePaths[0])
 })
 
+ipcMain.handle('antumi:pick-pet', async (event, kind: unknown) => {
+  if (kind !== 'directory' && kind !== 'zip') return null
+  const options: OpenDialogOptions = kind === 'directory'
+    ? { title: uiText('Choose pet folder', '选择宠物文件夹'), properties: ['openDirectory'] }
+    : { title: uiText('Choose pet ZIP', '选择宠物压缩包'), properties: ['openFile'], filters: [{ name: uiText('Pet ZIP', '宠物压缩包'), extensions: ['zip'] }] }
+  const window = BrowserWindow.fromWebContents(event.sender)
+  const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
+  return result.canceled ? null : picked(window, result.filePaths[0])
+})
+
 ipcMain.handle('antumi:pick-folder', async (event, defaultPath: unknown, title: unknown) => {
   const options: OpenDialogOptions = {
     title: typeof title === 'string' && title ? title : uiText('Choose code repository', '选择代码仓库'),

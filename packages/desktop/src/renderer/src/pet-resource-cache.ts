@@ -1,9 +1,11 @@
-import type { PetManifest } from '@antumi/protocol'
+import type { CodexPetManifest, PetManifest } from '@antumi/protocol'
 
 export type PetTypingImages = { image: string; base: string }
-export type PetResource = { manifest: PetManifest; atlas: string; walk: string; texture: string; typing?: PetTypingImages }
+export type AntumiPetResource = { format: 'antumi'; manifest: PetManifest; atlas: string; walk: string; texture: string; typing?: PetTypingImages }
+export type CodexPetResource = { format: 'codex'; manifest: CodexPetManifest; spritesheet: string }
+export type PetResource = AntumiPetResource | CodexPetResource
 
-// Only mounted consumers keep full atlases; settings thumbnails never acquire a resource.
+// Only mounted consumers keep full atlases; settings thumbnails release when unmounted.
 export class PetResourceCache {
   private entries = new Map<string, { refs: number; promise: Promise<PetResource>; resource?: PetResource }>()
   constructor(private readonly load: (key: string) => Promise<PetResource>, private readonly dispose: (resource: PetResource) => void) {}

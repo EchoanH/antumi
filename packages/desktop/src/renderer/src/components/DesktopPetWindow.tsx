@@ -647,7 +647,7 @@ export function DesktopPetWindow() {
         }}
       >
         <div className="desktop-pet-sprite-wrap" style={{ opacity: petOpacity / 100 }}>
-          {skin.render({ pose, walking: false, lookX: look.x, lookY: look.y, reduced })}
+          {skin.render({ pose, walking: false, facing, lookX: look.x, lookY: look.y, reduced })}
         </div>
         <PetStatusBadge summary={summary} dnd={petDnd} reduced={reduced} />
         {miniEdge && peekExpanded && !dragging && (

@@ -16,11 +16,14 @@ export const ONE_SHOT_POSES: ReadonlySet<PetPose> = new Set<PetPose>(['waving', 
 export type PetSkinProps = {
   pose: PetPose
   walking: boolean
+  facing?: 1 | -1
   // Where it looks, in its own frame: x toward where it faces, y up; each -1..1, 0 straight ahead.
   lookX: number
   lookY: number
   // The system asked for less motion: hold a still frame of the pose.
   reduced: boolean
+  // The stage itself is paused (e.g. occluded by a modal or menu).
+  paused?: boolean
 }
 
 // A look for the pet: the built-in ant now, a Codex-format spritesheet later. Drawn facing right

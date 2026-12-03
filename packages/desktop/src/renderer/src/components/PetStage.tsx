@@ -73,6 +73,7 @@ export function PetStage({
   latest.current = { mood, message, home, dnd, overlayOpen, onPetClick, onPetContextMenu, onPetHoverChange, onSpotChange, onHiddenChange }
   const [pose, setPose] = useState<PetPose>(mood)
   const [walking, setWalking] = useState(false)
+  const [facing, setFacing] = useState<1 | -1>(1)
   const [look, setLook] = useState({ x: 0, y: 0 })
   const [clip, setClip] = useState<Rect | null>(null)
   const [hidden, setHidden] = useState<string | null>(null)
@@ -310,6 +311,7 @@ export function PetStage({
       const previous = face
       const snapshot = facing.cloneNode(true)
       face = direction
+      if (alive) setFacing(direction)
       pointerBehindSince = null
       nextPointerTurnAt = performance.now() + 650
       facing.style.transform = `scaleX(${face})`
@@ -680,6 +682,7 @@ export function PetStage({
     const ticker = setInterval(tick, 200)
     pos = safe(position.current ?? homeSpot()) ?? homeSpot()
     facing.style.transform = `scaleX(${face})`
+    setFacing(face)
     apply(); changePose(latest.current.mood); tick()
 
     void (async () => {
@@ -743,7 +746,7 @@ export function PetStage({
     <div ref={stageRef} className="pet-stage" data-hidden={hidden ?? undefined} data-paused={hidden !== null || undefined}>
       <div className="pet-clip" style={clipStyle}>
         <div ref={walkerRef} className="pet-walker" role="button" tabIndex={hidden ? -1 : 0} aria-label={t('Pet.ariaName')} style={{ width: skin.width, height: skin.height, marginLeft: -skin.width / 2, marginTop: -skin.height }} data-dragging={dragging || undefined}>
-          <div ref={facingRef} className="pet-facing" style={opacity < 100 ? { opacity: opacity / 100 } : undefined}>{skin.render({ pose, walking, lookX: look.x, lookY: look.y, reduced })}</div>
+          <div ref={facingRef} className="pet-facing" style={opacity < 100 ? { opacity: opacity / 100 } : undefined}>{skin.render({ pose, walking, facing, lookX: look.x, lookY: look.y, reduced, paused: hidden !== null })}</div>
           <div ref={turnRef} className="pet-turn" aria-hidden="true" />
           {statusBadge}
         </div>

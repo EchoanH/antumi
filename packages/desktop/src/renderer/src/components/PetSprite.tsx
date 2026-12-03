@@ -1,10 +1,11 @@
 import { useEffect, useMemo, type CSSProperties } from 'react'
 import { BUILTIN_PET, usePetResource } from '../pet-library'
-import type { PetResource } from '../pet-resource-cache'
+import type { AntumiPetResource, PetResource } from '../pet-resource-cache'
 import { PET_FRAME_SIZE, petWalkLayout } from '../pet-art-layout'
 import { petGait } from '../pet-gait'
 import { petFace } from '../pet-face'
 import type { PetPose, PetSkin, PetSkinProps } from './pet-skin'
+import { CodexPetSprite } from './CodexPetSprite'
 import { PetEyes } from './PetEyes'
 import { PetWorkstation } from './PetWorkstation'
 import './pet-sprite.css'
@@ -15,7 +16,7 @@ const FRAME: Record<PetPose, number> = {
   jumping: 6, sit: 7, nap: 8, hang: 9, peek: 0, sprint: 11
 }
 
-export function PetSprite({ resource = BUILTIN_PET, pose, walking, lookX, lookY, reduced, size = 80 }: PetSkinProps & { resource?: PetResource; size?: number }) {
+export function PetSprite({ resource = BUILTIN_PET, pose, walking, lookX, lookY, reduced, size = 80 }: PetSkinProps & { resource?: AntumiPetResource; size?: number }) {
   const { manifest, atlas, walk } = resource
   const { rig, id: style } = manifest
   useEffect(() => {
@@ -63,6 +64,20 @@ export function PetSprite({ resource = BUILTIN_PET, pose, walking, lookX, lookY,
 }
 
 export function petSkin(resource: PetResource, size: number): PetSkin {
+  if (resource.format === 'codex') {
+    const { manifest, spritesheet } = resource
+    return {
+      id: manifest.id,
+      width: size,
+      height: size,
+      gazeOrigin: { x: size * 0.5, y: size * 0.35 },
+      head: {
+        bounds: { left: size * 0.12, top: size * 0.04, right: size * 0.88, bottom: size * 0.56 },
+        neck: { x: size * 0.5, y: size * 0.54 }
+      },
+      render: (props) => <CodexPetSprite {...props} spritesheet={spritesheet} grid={manifest.codex} size={size} />
+    }
+  }
   const { rig, id } = resource.manifest
   const { head, idleNeck } = rig.layout, scale = size / PET_FRAME_SIZE
   const eyes = rig.faces.idle.eyes ?? []

@@ -58,6 +58,7 @@ declare global {
       pluginPageCreate?(files: PluginPageFiles): Promise<unknown>
       pluginPageRemove?(url: string): Promise<unknown>
       pickPlugin?(kind: 'directory' | 'zip'): Promise<unknown>
+      pickPet?(kind: 'directory' | 'zip'): Promise<unknown>
       // title: the dialog's, where it is not a code repository being picked; a main older than the
       // renderer ignores it.
       pickFolder(defaultPath?: string, title?: string): Promise<unknown>
@@ -459,6 +460,16 @@ export function setNativeTheme(theme: 'system' | 'light' | 'dark'): void {
 export async function pickPlugin(kind: 'directory' | 'zip'): Promise<string | null> {
   if (!(await backendAccess()).filesHere) return askServerFolder(kind === 'zip' ? { files: ['zip'] } : {})
   const picked = await window.antumi?.pickPlugin?.(kind)
+  return typeof picked === 'string' && picked ? picked : null
+}
+
+export function canPickPet(): boolean {
+  return window.antumi?.pickPet !== undefined || window.antumi?.pickPlugin !== undefined
+}
+
+export async function pickPet(kind: 'directory' | 'zip'): Promise<string | null> {
+  if (!(await backendAccess()).filesHere) return askServerFolder(kind === 'zip' ? { files: ['zip'] } : {})
+  const picked = await (window.antumi?.pickPet ?? window.antumi?.pickPlugin)?.(kind)
   return typeof picked === 'string' && picked ? picked : null
 }
 

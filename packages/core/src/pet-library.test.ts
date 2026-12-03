@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { comparePetVersions, PetCatalog, PetManifest, type PetCatalogEntry } from '@antumi/protocol'
+import { comparePetVersions, PetCatalog, PetManifest, AntumiPetResourceData, type PetCatalogEntry } from '@antumi/protocol'
 import rawManifest from '../../desktop/src/renderer/src/assets/pets/clay-manifest.json'
 import catalog from '../../protocol/src/pet-catalog.json'
 import { PetLibrary } from './pet-library'
@@ -33,7 +33,7 @@ describe('downloadable pet packages', () => {
     files = [['manifest.json', Buffer.from(JSON.stringify(manifest))]]
     for (const [name, source] of [['poses.webp', 'clay.webp'], ['walk.webp', 'clay-walk.webp'], ['face.webp', 'face-textures.webp']] as const) files.push([name, await readFile(new URL(`../../desktop/src/renderer/src/assets/pets/${source}`, import.meta.url))])
     bytes = archive(files)
-    entry = { ...manifest, size: bytes.length, sha256: petDigest(bytes), url: 'https://github.com/flyhero/antumi-pets/releases/download/pets-v1.0.0/moss-1.0.0.zip', preview: catalog.pets[0]?.preview ?? '' }
+    entry = { ...manifest, format: 'antumi', size: bytes.length, sha256: petDigest(bytes), url: 'https://github.com/flyhero/antumi-pets/releases/download/pets-v1.0.0/moss-1.0.0.zip', preview: catalog.pets[0]?.preview ?? '' }
     fetcher = vi.fn<typeof fetch>(async (url) => String(url).endsWith('catalog-v2.json') ? new Response(JSON.stringify({ format: 1, pets: [entry] })) : new Response(new Uint8Array(bytes)))
     changes.length = 0
     library = new PetLibrary(root, { fetch: fetcher, changed: (state) => changes.push(state) }); await library.load(); await library.list(true); fetcher.mockClear()
@@ -47,7 +47,7 @@ describe('downloadable pet packages', () => {
     expect(result.downloads).toEqual([])
     expect(result.installed.map((p) => p.id)).toEqual(['moss'])
     expect(fetcher).toHaveBeenCalledTimes(1)
-    expect((await library.read('moss')).assets['walk.webp']).toBe(files[2]?.[1].toString('base64'))
+    expect((AntumiPetResourceData.parse(await library.read('moss'))).assets['walk.webp']).toBe(files[2]?.[1].toString('base64'))
     await library.install('moss'); expect(fetcher).toHaveBeenCalledTimes(1)
     const offline = new PetLibrary(root, { fetch: vi.fn().mockRejectedValue(new Error('offline')) }); await offline.load()
     expect((await offline.list(true)).installed.map((p) => p.id)).toEqual(['moss'])
@@ -103,11 +103,11 @@ describe('downloadable pet packages', () => {
 
   it('upgrades a legacy pet to optional typing assets and restores all textures offline', async () => {
     await library.install('moss')
-    expect((await library.read('moss')).assets['typing.webp']).toBeUndefined()
+    expect((AntumiPetResourceData.parse(await library.read('moss'))).assets['typing.webp']).toBeUndefined()
     const next = await typingPackage()
     fetcher.mockImplementation(async (url) => String(url).endsWith('catalog-v2.json') ? new Response(JSON.stringify({ format: 1, pets: [next.metadata] })) : new Response(new Uint8Array(next.data)))
     await library.list(true); await library.install('moss')
-    const loaded = await library.read('moss')
+    const loaded = AntumiPetResourceData.parse(await library.read('moss'))
     expect(loaded.manifest.version).toBe('1.1.0')
     expect(loaded.manifest.rig.typing).toEqual(rawManifest.rig.typing)
     expect(loaded.assets['typing.webp']).toBe(next.entries[4]?.[1].toString('base64'))

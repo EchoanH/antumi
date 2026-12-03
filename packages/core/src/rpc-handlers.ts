@@ -688,6 +688,11 @@ export function createRpcHandlers(
     'pets.cancel': ({ id }) => { petLibrary().cancel(id); return OK },
     'pets.remove': ({ id }) => petLibrary().remove(id),
     'pets.read': ({ id }) => petLibrary().read(id),
+    'pets.importLocal': ({ path, conflict, source }) => petLibrary().importLocal(path, conflict, source),
+    'pets.scanLocal': () => petLibrary().scanLocal(),
+    'pets.communitySearch': (params) => petLibrary().communitySearch(params),
+    'pets.communityPreview': (params) => petLibrary().communityPreview(params),
+    'pets.communityInstall': (params) => petLibrary().communityInstall(params),
     'system.hello': ({ client, reads }, connection) => {
       connection.reads = new Set(reads ?? [])
       if (client?.kind === 'mobile') mobileService().authorize(connection, client.deviceId)

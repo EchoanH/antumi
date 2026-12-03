@@ -2,7 +2,7 @@
 
 Turn a favorite character into a desktop companion, drawn by hand or with an image generation tool. A pet needs sprite sheets and registration data; Antumi provides walking, jumping, blinking, and mouse interaction.
 
-Pets are currently built and distributed through the pet resource repository. Settings does not yet import local images or ZIP files directly. Copy this guide to give an agent the requirements for preparing the artwork and configuration.
+Built native pet packs can be imported directly from a local ZIP or folder in **Settings → Pet → My Pets** for immediate use, or submitted through the pet resource repository for official recommendation. Copy this guide to give an agent the requirements for preparing the artwork and configuration.
 
 ## 1. Design the character and artwork
 
