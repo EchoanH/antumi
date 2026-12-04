@@ -92,13 +92,25 @@ describe('Antumi extension for Pi', () => {
     expect(await blocked('bash', { command: 'rm -rf build' })).toBeNull()
   })
 
-  it('refuses in plan mode what would change anything', async () => {
-    const { blocked } = await load({ ...CONFIG, mode: 'plan' })
+  it.each(['plan', 'readOnly'] as const)('enforces read-only tools in %s mode', async (mode) => {
+    const { blocked } = await load({ ...CONFIG, mode })
     for (const tool of ['read', 'grep', 'find', 'ls', 'mcp__antumi__show_preview']) expect(await blocked(tool, { path: 'a' })).toBeNull()
-    for (const command of ['git log --oneline', 'rg TODO src', 'ls -la', 'find . -name "*.ts"']) expect(await blocked('bash', { command })).toBeNull()
-    for (const command of ['rm a', 'git commit -m x', 'cat a > b', 'ls; rm a', 'find . -delete', 'echo $(rm a)', 'git branch new']) expect(await blocked('bash', { command })).toMatch(/规划模式/)
-    expect(await blocked('edit', { path: 'a' })).toMatch(/规划模式/)
-    expect(await blocked('mcp__antumi__terminal_run', { command: 'ls' })).toMatch(/规划模式/)
+    for (const command of [
+      'git log --oneline', 'git status', 'ls -la', 'rg TODO src', 'find . -name "*.ts"',
+      'rg -n "alpha|beta" README.md', 'grep -nE "(a|b)" "file name"', 'rg -in -e "a|b" src',
+    ]) expect(await blocked('bash', { command })).toBeNull()
+    const singleQuoted = await blocked('bash', { command: "rg -n 'alpha|beta' README.md" })
+    if (process.platform === 'win32') expect(singleQuoted).toContain('只读命令')
+    else expect(singleQuoted).toBeNull()
+    for (const command of [
+      'rm a', 'git branch new', 'find . -delete', 'find . -name "a|b"', 'rg foo | head',
+      'rg "a|b" | head', 'rg "a|b" > out.txt', 'rg "a|b" < in.txt', 'rg "a|b"; echo hello',
+      'rg "a|$HOME"', 'rg "a|$(echo beta)"', 'rg "unterminated|pattern', 'rg "a|b" \\',
+      'rg "a|b"' + '\n' + 'echo hello', 'rg "a|b"' + '\r' + 'echo hello', 'rg "a|b" --help',
+    ]) expect(await blocked('bash', { command })).toContain('只读命令')
+    const modeLabel = mode === 'plan' ? '规划模式' : '只读模式'
+    expect(await blocked('edit', { path: 'a' })).toContain(modeLabel)
+    expect(await blocked('mcp__antumi__terminal_run', { command: 'ls' })).toContain(modeLabel)
   })
 
   it('switches mode by its command, which takes only Antumi modes', async () => {

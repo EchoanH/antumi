@@ -1,5 +1,5 @@
 import { t, tr } from '../i18n'
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type Dispatch, type SetStateAction } from 'react'
 import { IMAGE_MIME_TYPES, MAX_CHAT_IMAGES, type ChatImage } from '@antumi/protocol'
 import { copyImageToClipboard, imageFilesOf, uploadImageFiles, useImageUrl } from '../attachment-images'
 import { useCore } from '../core-store'
@@ -13,29 +13,31 @@ import { Popover } from './Popover'
 // the picker, so that sending only names them. `initial`: those of a draft kept from before.
 export function useComposerImages(initial: readonly ChatImage[] = []) {
   const [images, setImages] = useState<ChatImage[]>(() => [...initial])
+  return { ...useImageUploads(images, setImages), setImages }
+}
+
+export function useImageUploads(images: ChatImage[], setImages: Dispatch<SetStateAction<ChatImage[]>>) {
   const [uploading, setUploading] = useState(0)
-  const add = (files: File[]) => {
+  const add = async (files: File[]) => {
     if (images.length + uploading >= MAX_CHAT_IMAGES) {
       useCore.setState({ error: t('ChatImages.upToImagesPerMessage', { MAX_CHAT_IMAGES: MAX_CHAT_IMAGES }) })
       return
     }
     setUploading((count) => count + files.length)
-    void (async () => {
-      try {
-        const uploaded = await uploadImageFiles(await Promise.all(files.map(fitChatImage)))
-        setImages((current) => {
-          const known = new Set(current.map((image) => image.id))
-          const fresh = uploaded.filter((image) => !known.has(image.id)).map(({ id, width, height }) => ({ id, width, height }))
-          const next = [...current, ...fresh].slice(0, MAX_CHAT_IMAGES)
-          if (next.length < current.length + fresh.length) useCore.setState({ error: t('ChatImages.upToImagesPerMessage', { MAX_CHAT_IMAGES: MAX_CHAT_IMAGES }) })
-          return next
-        })
-      } catch (error) {
-        useCore.setState({ error: error instanceof Error ? error.message : String(error) })
-      } finally {
-        setUploading((count) => count - files.length)
-      }
-    })()
+    try {
+      const uploaded = await uploadImageFiles(await Promise.all(files.map(fitChatImage)))
+      setImages((current) => {
+        const known = new Set(current.map((image) => image.id))
+        const fresh = uploaded.filter((image) => !known.has(image.id)).map(({ id, width, height }) => ({ id, width, height }))
+        const next = [...current, ...fresh].slice(0, MAX_CHAT_IMAGES)
+        if (next.length < current.length + fresh.length) useCore.setState({ error: t('ChatImages.upToImagesPerMessage', { MAX_CHAT_IMAGES: MAX_CHAT_IMAGES }) })
+        return next
+      })
+    } catch (error) {
+      useCore.setState({ error: error instanceof Error ? error.message : String(error) })
+    } finally {
+      setUploading((count) => count - files.length)
+    }
   }
   const remove = (id: string) => setImages((current) => current.filter((image) => image.id !== id))
   // Only a clipboard or drag that carries image files is taken; text goes where it was going.
@@ -44,7 +46,7 @@ export function useComposerImages(initial: readonly ChatImage[] = []) {
       const files = imageFilesOf(event.clipboardData)
       if (files.length > 0) {
         event.preventDefault()
-        add(files)
+        void add(files)
       }
     },
     onDragOver: (event: DragEvent) => {
@@ -54,11 +56,11 @@ export function useComposerImages(initial: readonly ChatImage[] = []) {
       const files = imageFilesOf(event.dataTransfer)
       if (files.length > 0) {
         event.preventDefault()
-        add(files)
+        void add(files)
       }
     }
   }
-  return { images, uploading, add, remove, setImages, handlers }
+  return { images, uploading, add, remove, handlers }
 }
 
 // The ＋ at the start of the row under the input: a menu of what can go into the message; the

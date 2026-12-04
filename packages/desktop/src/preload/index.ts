@@ -106,6 +106,7 @@ contextBridge.exposeInMainWorld('antumi', {
   backendLocation: (): Promise<unknown> => ipcRenderer.invoke('antumi:backend-location'),
   backendAccess: (): Promise<unknown> => ipcRenderer.invoke('antumi:backend-access'),
   setBackendLocation: (location: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:backend-location-set', location),
+  setBackendServerSaved: (request: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:backend-server-saved', request),
   openWithApps: (): Promise<unknown> => ipcRenderer.invoke('antumi:open-with-apps'),
   openWith: (path: string, app: string): Promise<unknown> => ipcRenderer.invoke('antumi:open-with', path, app),
   notify: (notice: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:notify', notice),

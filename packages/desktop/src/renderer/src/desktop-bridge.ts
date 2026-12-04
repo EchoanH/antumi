@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { AgentKind, BookmarkFields, type AgentPreviewRef, type PluginPageFiles } from '@antumi/protocol'
 import type { ActionableTarget, Notice } from './attention'
 import { ShortcutAction, type ShortcutSettings } from '../../shared/keyboard-shortcuts'
-import { BackendAccess, BackendLocationState, type BackendLocation } from '../../shared/backend-location'
+import { BackendAccess, BackendLocationState, SavedSshServer, type BackendLocation, type SaveBackendServer } from '../../shared/backend-location'
 import { askServerFolder } from './server-folder-dialog'
 import type { PanelBrowserContext, PanelCommand, PanelDockPayload, PanelHandoff, PanelKind } from '../../shared/panel-window'
 
@@ -128,6 +128,7 @@ declare global {
       localPathForFile?(file: File): string
       putDropped?(path: string): Promise<unknown>
       setBackendLocation?(location: unknown): Promise<unknown>
+      setBackendServerSaved?(request: unknown): Promise<unknown>
       // Built-in voice input (main/voice); absent from a main older than the renderer.
       voiceInstallState?(customModelDir?: string | null): Promise<unknown>
       voiceInstallStart?(request: unknown, customModelDir?: string | null): Promise<unknown>
@@ -216,6 +217,13 @@ export function putDropped(file: File): Promise<z.infer<typeof Dropped>> | null 
 export async function setBackendLocation(location: BackendLocation): Promise<boolean> {
   const done = await window.antumi?.setBackendLocation?.(location).catch(() => false)
   return done === true
+}
+
+// Keeps or forgets a server for the picker; null where main would not take it. Restarts nothing.
+export async function saveBackendServer(request: SaveBackendServer): Promise<SavedSshServer[] | null> {
+  const found = await window.antumi?.setBackendServerSaved?.(request).catch(() => null)
+  const parsed = SavedSshServer.array().safeParse(found)
+  return parsed.success ? parsed.data : null
 }
 
 export function canPickFolder(): boolean {

@@ -30,6 +30,8 @@ export type SshBackendOptions = {
   host: SshHost
   // This app's way to Node for a server that has none new enough and cannot download it.
   fetchNode?: FetchNode | null
+  // The user accepted Antumi's data home on a shared filesystem for this one fixed server.
+  allowSharedStorage?: boolean
   startWaitMs?: number
   exitGraceMs?: number
 }
@@ -66,6 +68,9 @@ const PROBE_SCRIPT = [
   '    findmnt -n -o FSTYPE -T "$target" 2> /dev/null || stat -f -c %T -- "$target" 2> /dev/null',
   '  }',
   '  data_home=${ANTUMI_HOME:-"$HOME/.antumi"}',
+  '  if [ -f "$data_home/allow-shared-storage" ]; then',
+  '    printf "allowShared=1\\n"',
+  '  fi',
   '  printf "dataFs=%s\\n" "$(mount_type "$data_home")"',
   '  if [ -e "$data_home/antumi.db" ]; then',
   '    printf "databaseFs=%s\\n" "$(mount_type "$data_home/antumi.db")"',
@@ -112,7 +117,9 @@ export function parseProbe(stdout: string): ServerProbe | null {
   if (!os || !arch) return null
   // root is never killed (KillExcludeUsers), and a lingering user keeps their processes.
   const endsSessions = values.get('kill') === 'b true' && values.get('linger') !== 'yes' && values.get('uid') !== '0'
-  const sharedFilesystem = [values.get('dataFs'), values.get('databaseFs')].find((type) => type && SHARED_FILESYSTEM.test(type))
+  // A marker in the data home accepts shared storage on the server itself, as the app's setting
+  // does for one server; kept for those who made it before the setting existed.
+  const sharedFilesystem = values.get('allowShared') === '1' ? undefined : [values.get('dataFs'), values.get('databaseFs')].find((type) => type && SHARED_FILESYSTEM.test(type))
   return { os, arch, endsSessions, ...(sharedFilesystem ? { sharedFilesystem } : {}) }
 }
 
@@ -128,7 +135,7 @@ export async function findSshBackendPlace(options: SshBackendOptions): Promise<{
   const probe = parseProbe(probed.stdout)
   if (!probe) return problem({ kind: 'ssh-unreachable', detail: said(probed) })
   if (probe.os !== 'Linux') return problem({ kind: 'os', os: probe.os })
-  if (probe.sharedFilesystem) return problem({ kind: 'ssh-shared-storage', filesystem: probe.sharedFilesystem })
+  if (probe.sharedFilesystem && !options.allowSharedStorage) return problem({ kind: 'ssh-shared-storage', filesystem: probe.sharedFilesystem })
   const arch = linuxArch(probe.arch)
   const archive = arch ? await options.archive(arch) : null
   if (!archive) return problem({ kind: 'arch', arch: probe.arch })

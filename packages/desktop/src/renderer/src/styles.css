@@ -7050,6 +7050,13 @@ div.inspector-empty > p { margin: 0 0 8px; }
   background: var(--fill);
 }
 .chat-markdown pre code { padding: 0; border: 0; background: none; }
+.chat-markdown .katex:has(> math[display='block']) {
+  display: block;
+  padding-block: var(--reading-paragraph-spacing, 0.4em);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.chat-markdown details > summary { cursor: pointer; }
 /* A reply's structure in type alone: headings a step or two over the text, markers and quotes a
    shade under it, rules and tables in hairlines. Colour is left to links, code and alerts. */
 .chat-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 1em 0 0.4em; color: var(--text); font-weight: 600; line-height: 1.35; }

@@ -1,27 +1,35 @@
-import { useState, type ClipboardEvent, type DragEvent } from 'react'
+import { useState, type ClipboardEvent, type Dispatch, type DragEvent, type SetStateAction } from 'react'
 import { ATTACHMENT_CHUNK_BYTES, DISCUSSION_TEXT_EXTENSIONS, DiscussionTextName, IMAGE_MIME_TYPES, MAX_ATTACHMENT_BYTES, MAX_DISCUSSION_FILES, type ChatImage, type DiscussionTextFile } from '@antumi/protocol'
 import { uploadAttachment } from '../attachment-images'
 import { base64ToBytes } from '../base64'
 import { perform, useCore } from '../core-store'
 import { t } from '../i18n'
-import { ChatAddMenu, ChatImageStrip, useComposerImages } from './ChatImages'
+import { ChatAddMenu, ChatImageStrip, useImageUploads } from './ChatImages'
 import { CloseIcon, DocumentIcon } from './icons'
 
 const ACCEPT = [...IMAGE_MIME_TYPES, ...DISCUSSION_TEXT_EXTENSIONS].join(',')
 const image = (file: File) => IMAGE_MIME_TYPES.some((mime) => file.type === mime)
 
-export function useDiscussionAttachments(busy: boolean) {
-  const enabled = useCore((state) => state.rpc?.features.includes('discussion-attachments') ?? false)
-  const pictures = useComposerImages()
-  const [files, setFiles] = useState<DiscussionTextFile[]>([])
-  const [uploading, setUploading] = useState(false)
-  const waiting = uploading || pictures.uploading > 0
+type DraftAttachments = {
+  images: ChatImage[]
+  files: DiscussionTextFile[]
+  setImages: Dispatch<SetStateAction<ChatImage[]>>
+  setFiles: Dispatch<SetStateAction<DiscussionTextFile[]>>
+  uploading: boolean
+  upload: (run: () => Promise<void>) => Promise<void>
+}
 
-  const add = async (picked: File[]) => {
-    if (!enabled || busy || waiting) return
-    const images = picked.filter(image)
-    if (images.length) pictures.add(images)
-    const texts = picked.filter((file) => !image(file))
+export function useDiscussionAttachments(busy: boolean, draft?: DraftAttachments) {
+  const enabled = useCore((state) => state.rpc?.features.includes('discussion-attachments') ?? false)
+  const [localImages, setLocalImages] = useState<ChatImage[]>([])
+  const [localFiles, setLocalFiles] = useState<DiscussionTextFile[]>([])
+  const [uploading, setUploading] = useState(false)
+  const files = draft?.files ?? localFiles
+  const setFiles = draft?.setFiles ?? setLocalFiles
+  const pictures = useImageUploads(draft?.images ?? localImages, draft?.setImages ?? setLocalImages)
+  const waiting = uploading || pictures.uploading > 0 || (draft?.uploading ?? false)
+
+  const uploadTexts = async (texts: File[]) => {
     if (!texts.length) return
     setUploading(true)
     try {
@@ -43,12 +51,23 @@ export function useDiscussionAttachments(busy: boolean) {
           const uploadId = await uploadAttachment(rpc, new Uint8Array(await file.arrayBuffer()))
           return rpc.call('attachments.commitDiscussionText', { uploadId, name: file.name })
         })
-        if (uploaded && !added.some((each) => each.id === uploaded.id && each.name === uploaded.name)) added.push(uploaded)
+        if (uploaded && !added.some((each) => each.id === uploaded.id && each.name === uploaded.name)) {
+          added.push(uploaded)
+          setFiles([...added])
+        }
       }
-      setFiles(added)
     } finally {
       setUploading(false)
     }
+  }
+
+  const add = async (picked: File[]) => {
+    if (!enabled || busy || waiting) return
+    const upload = async () => {
+      const images = picked.filter(image)
+      await Promise.all([images.length ? pictures.add(images) : undefined, uploadTexts(picked.filter((file) => !image(file)))])
+    }
+    await (draft ? draft.upload(upload) : upload())
   }
 
   const take = (event: ClipboardEvent | DragEvent, data: DataTransfer) => {
@@ -60,7 +79,7 @@ export function useDiscussionAttachments(busy: boolean) {
     enabled, waiting,
     hasAttachments: pictures.images.length > 0 || files.length > 0,
     value: { ...(pictures.images.length ? { images: pictures.images.map(({ id }) => id) } : {}), ...(files.length ? { files } : {}) },
-    clear: () => { pictures.setImages([]); setFiles([]) },
+    clear: () => { (draft?.setImages ?? setLocalImages)([]); setFiles([]) },
     handlers: {
       onPaste: (event: ClipboardEvent) => take(event, event.clipboardData),
       onDragOver: (event: DragEvent) => {
@@ -69,11 +88,11 @@ export function useDiscussionAttachments(busy: boolean) {
       onDrop: (event: DragEvent) => take(event, event.dataTransfer)
     },
     picker: enabled ? <ChatAddMenu disabled={busy || waiting} onAdd={pictures.add} onFiles={(files) => void add(files)} accept={ACCEPT} fileLabel={t('DiscussionAttachments.add')} /> : null,
-    preview: enabled ? <>
-      <ChatImageStrip images={pictures.images} uploading={pictures.uploading} onRemove={busy ? undefined : pictures.remove} />
-      <DiscussionFiles files={files} onRemove={busy || uploading ? undefined : (file) => setFiles((current) => current.filter((each) => each !== file))} />
-      {uploading && <span className="image-uploading discussion-files" role="status">{t('DiscussionAttachments.uploading')}</span>}
-    </> : null
+    preview: <>
+      <ChatImageStrip images={pictures.images} uploading={pictures.uploading} onRemove={busy || draft?.uploading ? undefined : pictures.remove} />
+      <DiscussionFiles files={files} onRemove={busy || uploading || draft?.uploading ? undefined : (file) => setFiles((current) => current.filter((each) => each !== file))} />
+      {(uploading || (draft?.uploading && !pictures.uploading)) && <span className="image-uploading discussion-files" role="status">{t('DiscussionAttachments.uploading')}</span>}
+    </>
   }
 }
 

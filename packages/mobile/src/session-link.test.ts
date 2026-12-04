@@ -65,7 +65,10 @@ vi.mock('./android-connection', () => ({
   androidNotices: notices, backgroundService: native, scheduleLink: native.later,
   computerNotices: {
     ...computerNotices,
-    show: (...args: Parameters<typeof computerNotices.show>) => computerNotices.show(...args).then((shown) => shown ? args[3] : null)
+    show: (...args: Parameters<typeof computerNotices.show>) => computerNotices.show(...args).then((shown) => shown ? args[3] : null),
+    // The native recovery path is covered by the Android unit tests; here it posts like a card.
+    recover: (pairing: string, title: string, body: string, token: string) =>
+      computerNotices.show(pairing, title, body, token, false).then((shown) => shown ? token : null)
   },
   networkNow: async () => {
     const revision = ++network.revision

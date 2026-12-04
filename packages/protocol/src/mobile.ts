@@ -126,6 +126,14 @@ export type MobilePushPayload = { v: 1; c: string; id: string; alert: string; ti
 export type MobileFailurePush = { v: 2; c: string; id: string; eventId: string; kind: 'turn' | 'member'; reason?: WorkFailureReason }
 export type MobileQuotaPush = { v: 4; c: string; id: string; eventId: string; pairedAt: number; title: string; zh: string; en: string }
 export type MobileTaskReviewPush = { v: 3; c: string; id: string; eventId: string; pairedAt: number }
+export const MobileOfflinePreferences = z.object({
+  enabled: z.boolean(), recovery: z.boolean(), pairedAt: z.number().int().nonnegative(),
+  revision: z.number().int().nonnegative()
+})
+export type MobileOfflinePreferences = z.infer<typeof MobileOfflinePreferences>
+export type MobileComputerPush = {
+  v: 5; c: string; kind: 'computer-offline' | 'computer-recovered'; round: number; pairedAt: number; revision: number
+}
 
 // A host the phone joins with the computer's port: a name or an IPv4 address, or an IPv6 one with
 // at least two colons, so that `1.2.3.4:7820` or `host:7820` is not taken for one.

@@ -59,6 +59,8 @@ import {
 import { findPluginPage, type PluginPageRef } from './plugin-pages'
 import { forgetPluginPageFiles } from './plugin-page-files'
 import { receiveChatDelta, receiveChatItems } from './chat-state'
+import { forgetDiffCommentDrafts } from './diff-comment-drafts'
+import { EMPTY_DISCUSSION_DRAFT, saveDiscussionComposerDraft } from './discussion-composer-drafts'
 import { forgetDiscussionPosts, receiveDiscussionPosts } from './discussions'
 import { fileScopeKey, forgetFileTabs, type FileScope } from './file-tabs'
 import { usePreferences } from './preferences'
@@ -1954,6 +1956,7 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
           }
         })
         rpc.on('conversations.deleted', ({ id }) => {
+          if (full) forgetDiffCommentDrafts(id)
           forgetFileTabs(fileScopeKey({ conversationId: id, roots: [] }))
           // A column whose conversation went leaves the other on its own, in front where it was.
           const panes = savedPanes()
@@ -2027,6 +2030,7 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
         if (full) rpc.on('discussions.deleted', ({ id }) => {
           if (!initialized) discussionChanges.set(id, null)
           forgetDiscussionPosts(id)
+          saveDiscussionComposerDraft(id, EMPTY_DISCUSSION_DRAFT)
           useCore.setState((s) => {
             const { [id]: _removed, ...discussions } = s.discussions
             return { discussions, selectedDiscussionId: s.selectedDiscussionId === id ? null : s.selectedDiscussionId }

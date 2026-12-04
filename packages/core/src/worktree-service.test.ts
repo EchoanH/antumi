@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -109,6 +109,38 @@ describe('WorktreeService', () => {
     // Nothing was stale, so no second count, and no second word.
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(changes()).toBe(1)
+  })
+
+  it('excludes external hardlinks and symlinks from size, while counting internal hardlinks once', async () => {
+    const done = worktree('d')
+    const store = path.join(dir, 'pnpm-store')
+    mkdirSync(store)
+    const external = path.join(store, 'shared.bin')
+    writeFileSync(external, Buffer.alloc(256 * 1024))
+    // External hardlink (like pnpm's store): deleting the worktree frees none of it.
+    mkdirSync(path.join(done, 'node_modules', 'pkg'), { recursive: true })
+    linkSync(external, path.join(done, 'node_modules', 'pkg', 'shared.bin'))
+    // Symlink / junction to an external folder: never followed or counted.
+    symlinkSync(store, path.join(done, 'node_modules', 'linked-store'), process.platform === 'win32' ? 'junction' : 'dir')
+    try {
+      symlinkSync(external, path.join(done, 'linked-file.bin'), 'file')
+    } catch {
+      // File symlinks on Windows require Developer Mode or elevated privileges.
+    }
+    // Internal hardlink (both links live in this worktree): counted once, not dropped and not doubled.
+    const internal = path.join(done, 'only-here.bin')
+    writeFileSync(internal, Buffer.alloc(64 * 1024))
+    linkSync(internal, path.join(done, 'only-here-copy.bin'))
+    // Regular exclusive file and an empty directory.
+    writeFileSync(path.join(done, 'own.bin'), Buffer.alloc(16 * 1024))
+    mkdirSync(path.join(done, 'empty'))
+
+    const { worktrees, changes } = counted()
+    await worktrees.list()
+    await expect.poll(changes).toBe(1)
+    const size = (await worktrees.list())[0]?.size ?? 0
+    expect(size).toBeGreaterThanOrEqual(80 * 1024)
+    expect(size).toBeLessThan(128 * 1024)
   })
 
   it('cleans what loses nothing, keeping branches, and says why it kept the rest', async () => {

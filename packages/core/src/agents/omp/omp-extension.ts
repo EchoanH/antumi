@@ -2,6 +2,7 @@ import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { AgentStage } from '../agent-adapter'
 import { clearMcpReadyFile } from '../mcp-ready-file'
+import { READ_ONLY_COMMAND_SOURCE } from '../read-only-command'
 import { OMP_FENCED_MODES, OMP_MODE_COMMAND, OMP_MODES, type OmpMode } from './omp-modes'
 
 // What the extension is told, through ANTUMI_OMP in omp's environment: one process's mode and
@@ -23,9 +24,6 @@ export const OMP_CONFIG_ENV = 'ANTUMI_OMP'
 // omp's tools that only read or ask the user, by the approval tier each declares as read (its
 // tools/*.ts in 19.4); tool_search only loads other tools' descriptions.
 const READ_TOOLS = ['read', 'grep', 'glob', 'find', 'ls', 'ast_grep', 'ask', 'think', 'todo', 'wait', 'yield', 'checkpoint', 'recall', 'reflect', 'web_search', 'tool_search']
-// Commands that only read, as the first word of a command line with nothing chained or redirected.
-const READ_COMMANDS = ['ls', 'cat', 'head', 'tail', 'wc', 'pwd', 'rg', 'grep', 'tree', 'file', 'stat', 'which', 'du', 'df']
-const GIT_READS = ['log', 'diff', 'show', 'status', 'blame', 'rev-parse', 'ls-files', 'grep', 'branch']
 
 // Antumi's extension for omp, which asks nothing itself: it holds Antumi's modes, refusing in plan
 // and readOnly what would change anything, and in ask asking the user (ctx.ui.select, which omp's
@@ -38,22 +36,12 @@ const config = JSON.parse(process.env.${OMP_CONFIG_ENV} || '{}')
 const MODES = new Set(${JSON.stringify(OMP_MODES)})
 const FENCED = new Set(${JSON.stringify(OMP_FENCED_MODES)})
 const READ_TOOLS = new Set(${JSON.stringify(READ_TOOLS)})
-const READ_COMMANDS = new Set(${JSON.stringify(READ_COMMANDS)})
-const GIT_READS = new Set(${JSON.stringify(GIT_READS)})
-const FIND_ACTIONS = /^-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/
+${READ_ONLY_COMMAND_SOURCE}
 // Its tools that change files, whose targets the fences check.
 const EDIT_TOOLS = new Set(['write', 'edit', 'ast_edit'])
 let mode = MODES.has(config.mode) ? config.mode : 'ask'
 // Tools the user let run for the rest of the session, in ask.
 const granted = new Set()
-
-function readOnlyCommand(command) {
-  if (typeof command !== 'string' || /[;&|<>\\\`$\\n\\\\]/.test(command)) return false
-  const words = command.trim().split(/\\s+/)
-  if (words[0] === 'git') return GIT_READS.has(words[1]) && (words[1] !== 'branch' || words.length === 2)
-  if (words[0] === 'find') return !words.some((word) => FIND_ACTIONS.test(word))
-  return READ_COMMANDS.has(words[0])
-}
 
 function inside(file, dir) {
   const relative = path.relative(dir, file)

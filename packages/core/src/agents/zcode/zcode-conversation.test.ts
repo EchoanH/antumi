@@ -15,6 +15,7 @@ import { ProjectRegistry } from '../../project-registry'
 import { Rejection } from '../../rejection'
 import * as stageLaunch from '../../stage-launch'
 import { TaskStore } from '../../task-store'
+import { writeTestNodeCommand } from '../../test-node-command'
 
 const KEY = 'sk-zcode-provider-secret-42'
 const Frame = z.looseObject({ id: z.string().optional(), method: z.string().optional(), params: z.looseObject({ type: z.string().optional(), commandId: z.string().optional(), payload: z.looseObject({}).optional() }).optional() })
@@ -95,18 +96,21 @@ beforeEach(async () => {
   service.setModelProviders(providers)
 })
 
-afterEach(() => { projects.close(); store.close(); tasks.close(); rmSync(root, { recursive: true, force: true }) })
+afterEach(() => { vi.unstubAllEnvs(); projects.close(); store.close(); tasks.close(); rmSync(root, { recursive: true, force: true }) })
 
 const spawn = (index = -1) => Spawn.parse(daemon.spawns.at(index))
 const launchOf = (conversationId: string, stageId: string) => path.join(sessions, conversationId, 'launch', stageId)
 
 describe('ZCode on a model provider', () => {
   it.skipIf(process.platform === 'win32')('runs on a provider file of the stage own, gone once the process exits', async () => {
+    const cli = writeTestNodeCommand(root, 'zcode', '')
+    vi.stubEnv('PATH', [root, process.env.PATH].filter(Boolean).join(path.delimiter))
     const { id: providerId } = await providers.save(glm())
     const created = await service.create('zcode', [root], undefined, { modelProvider: providerId })
     const stage = store.activeStage(created.id)!
     const dir = launchOf(created.id, stage.id)
-    const { args, env } = spawn()
+    const { command, args, env } = spawn()
+    expect(command).toBe(cli)
     expect(args).toEqual(['app-server', '--stdio'])
     expect(env).toMatchObject({ ZCODE_DATA_BASE_DIR: dir, ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: path.join(dir, '.zcode', 'v2', 'provider_config.json'), ANTUMI_MODEL_PROVIDER: providerId })
     // The key is in the file alone: not on the command line, not in the environment.

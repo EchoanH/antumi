@@ -2,9 +2,10 @@ import type { SpawnOptions } from 'node:child_process'
 import { join } from 'node:path'
 import { compareVersions, type CoreEndpoint } from '@antumi/protocol'
 import { antumiPaths, readCoreEndpoint } from '@antumi/protocol/node'
-import type { BackendAccess, BackendLocation, BackendLocationState, BackendProblem } from '../shared/backend-location'
+import type { BackendAccess, BackendLocation, BackendLocationState, BackendProblem, SaveBackendServer, SavedSshServer } from '../shared/backend-location'
 import { ensureBackend, replaceOldDaemon, restoreCore } from './backend'
 import { readBackendLocation, writeBackendLocation } from './backend-location'
+import { readSavedServers, SAVED_SERVER_LIMIT, writeSavedServers } from './backend-servers'
 import { backendAccess, type BackendElsewhere, type BackendFiles } from './linux-backend/backend-elsewhere'
 import { bundledLinuxBackend, type LinuxArch } from './linux-backend/bundled-archive'
 import type { LinuxBackendArchive } from './linux-backend/linux-backend'
@@ -22,6 +23,8 @@ import { WslSession } from './wsl/wsl-session'
 export type AppBackendOptions = {
   // The user's choice, beside the app's other preferences.
   locationFile: string
+  // The servers kept for the location picker, beside the choice.
+  serversFile: string
   // The browser host's file when core is not on this machine to read the usual one.
   privateHostFile: string
   version: string
@@ -42,6 +45,8 @@ const RESTORE_CHECK_MS = 5_000
 
 export class AppBackend {
   private chosen: BackendLocation = { kind: 'local' }
+  private servers: SavedSshServer[] = []
+  private serversLoaded = false
   private session: BackendElsewhere | null = null
   private problem: BackendProblem | null = null
   private decided: Promise<void> | null = null
@@ -79,6 +84,7 @@ export class AppBackend {
   // Which backend this is: the one in WSL once it runs, else this machine's.
   private decide(): Promise<void> {
     this.decided ??= (async () => {
+      await this.loadServers()
       this.chosen = await readBackendLocation(this.options.locationFile)
       const chosen = this.chosen
       let session: BackendElsewhere
@@ -90,7 +96,14 @@ export class AppBackend {
         const real = nodeSshHost(join(antumiPaths().home, 'ssh'))
         const config = this.options.packaged ? undefined : this.options.sshConfig
         const host = config ? { ...real, spawn: (file: string, args: string[], spawnOptions: SpawnOptions) => real.spawn(file, ['-F', config, ...args], spawnOptions) } : real
-        session = new SshSession({ destination: chosen.host, version: this.options.version, archive: (arch) => this.linuxArchive(arch), host, fetchNode: fetchNodeInto(this.options.nodeCache) })
+        session = new SshSession({
+          destination: chosen.host,
+          version: this.options.version,
+          archive: (arch) => this.linuxArchive(arch),
+          host,
+          fetchNode: fetchNodeInto(this.options.nodeCache),
+          allowSharedStorage: chosen.allowSharedStorage === true
+        })
       } else {
         return
       }
@@ -185,6 +198,7 @@ export class AppBackend {
       wsl,
       ssh: await this.sshSupported(),
       chosen: this.chosen,
+      servers: this.servers,
       running: this.session?.where.kind ?? 'local',
       newerBackend: this.newerBackend(),
       distros: listed?.status === 'ok' ? listed.distros.map(({ name, version, isDefault }) => ({ name, version, isDefault })) : wsl ? null : [],
@@ -202,6 +216,34 @@ export class AppBackend {
   async choose(location: BackendLocation): Promise<void> {
     await writeBackendLocation(this.options.locationFile, location)
     this.chosen = location
+    if (location.kind === 'ssh') await this.rememberServer(location)
+  }
+
+  // A saved server keeps the consent it was last used with, so switching back needs no new prompt.
+  private async rememberServer(location: Extract<BackendLocation, { kind: 'ssh' }>): Promise<void> {
+    await this.loadServers()
+    if (!this.servers.some((server) => server.host === location.host)) return
+    this.servers = this.servers.map((server) => server.host === location.host
+      ? { host: server.host, ...(location.allowSharedStorage === true ? { allowSharedStorage: true } : {}) }
+      : server)
+    await writeSavedServers(this.options.serversFile, this.servers)
+  }
+
+  private async loadServers(): Promise<void> {
+    if (this.serversLoaded) return
+    this.servers = await readSavedServers(this.options.serversFile)
+    this.serversLoaded = true
+  }
+
+  // Keep or forget a server for the picker; this changes no running backend.
+  async setServerSaved(request: SaveBackendServer): Promise<SavedSshServer[]> {
+    await this.loadServers()
+    const server: SavedSshServer = { host: request.host, ...(request.allowSharedStorage === true ? { allowSharedStorage: true } : {}) }
+    this.servers = request.saved
+      ? [server, ...this.servers.filter((saved) => saved.host !== request.host)].slice(0, SAVED_SERVER_LIMIT)
+      : this.servers.filter((saved) => saved.host !== request.host)
+    await writeSavedServers(this.options.serversFile, this.servers)
+    return this.servers
   }
 
   // Lets go of the tunnel to a backend elsewhere; daemon and core run on wherever they are.

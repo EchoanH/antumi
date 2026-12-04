@@ -21,9 +21,20 @@ export const bridgePaths = {
 
 // What the bridge tells a computer on its control socket. On `incoming`, a phone waits on `stream`;
 // `from` is its address, for the gateway's failure limits only.
-export type BridgeControl = { type: 'ready' } | { type: 'incoming'; stream: string; from: string }
+export type BridgeControl = { type: 'ready'; features?: string[]; outage?: OfflineReceipt[] } | { type: 'incoming'; stream: string; from: string }
+export type OfflineReceipt = { round: number; ticket: string }
+export const BRIDGE_OFFLINE = 'computer-offline'
+export const OFFLINE_BATCH_MAX = 16
 
-function parsed(text: string): Record<string, unknown> | null {
+export function offlineTicket(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+}
+
+export function offlineRound(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+export function parsedBridgeMessage(text: string): Record<string, unknown> | null {
   try {
     const value: unknown = JSON.parse(text)
     return typeof value === 'object' && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : null
@@ -35,13 +46,24 @@ function parsed(text: string): Record<string, unknown> | null {
 // The first message on each of a computer's sockets. The bridge keeps the secret's hash the first
 // time it sees the id, and turns away any other secret for it after.
 export function bridgeHelloSecret(text: string): string | null {
-  const secret = parsed(text)?.secret
+  const secret = parsedBridgeMessage(text)?.secret
   return typeof secret === 'string' && secret.length >= 32 && secret.length <= 100 ? secret : null
 }
 
 export function bridgeControl(text: string): BridgeControl | null {
-  const message = parsed(text)
-  if (message?.type === 'ready') return { type: 'ready' }
+  const message = parsedBridgeMessage(text)
+  if (message?.type === 'ready') {
+    if (!Array.isArray(message.features) || !message.features.includes(BRIDGE_OFFLINE)) return { type: 'ready' }
+    const outage: OfflineReceipt[] = []
+    if (Array.isArray(message.outage) && message.outage.length <= OFFLINE_BATCH_MAX) {
+      for (const value of message.outage) {
+        if (typeof value !== 'object' || value === null) continue
+        const { ticket, round } = Object.fromEntries(Object.entries(value))
+        if (offlineTicket(ticket) && offlineRound(round)) outage.push({ ticket, round })
+      }
+    }
+    return { type: 'ready', features: [BRIDGE_OFFLINE], outage }
+  }
   if (message?.type === 'incoming' && isBridgeStream(message.stream) && typeof message.from === 'string' && message.from.length <= 64) {
     return { type: 'incoming', stream: message.stream, from: message.from }
   }

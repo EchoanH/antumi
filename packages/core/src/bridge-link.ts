@@ -1,11 +1,13 @@
+import { randomUUID } from 'node:crypto'
 import { WebSocket } from 'ws'
-import { bridgeControl, bridgePaths, bridgeUrl } from './bridge-protocol'
+import { BRIDGE_OFFLINE, bridgeControl, bridgePaths, bridgeUrl, type OfflineReceipt } from './bridge-protocol'
+import type { OfflineLetter } from './bridge-offline'
 
 // The gateway's side of the bridge (docs/MOBILE.md): a control socket kept open to it, and for each
 // phone it announces, a socket opened for that phone, handed to the gateway like one a phone opened
 // on the port. The phone link runs over it unchanged.
 
-export type BridgeLinkState = { state: 'connecting' | 'connected' | 'failed'; error: string | null }
+export type BridgeLinkState = { state: 'connecting' | 'connected' | 'failed'; error: string | null; offline?: { session: string; outage: OfflineReceipt[] } }
 
 export type BridgeLinkOptions = {
   address: string
@@ -25,6 +27,7 @@ export class BridgeLink {
   private pinger: NodeJS.Timeout | null = null
   private attempts = 0
   private stopped = false
+  private offlineSession: string | null = null
 
   constructor(private readonly options: BridgeLinkOptions) {}
 
@@ -41,11 +44,18 @@ export class BridgeLink {
     this.control = null
   }
 
+  arm(session: string, round: number, letters: OfflineLetter[]): void {
+    if (this.offlineSession === session && this.control?.readyState === WebSocket.OPEN) {
+      this.control.send(JSON.stringify({ type: 'arm', round, letters }))
+    }
+  }
+
   private connect(): void {
     const { address, id, secret } = this.options
     this.options.onState({ state: 'connecting', error: null })
     const control = new WebSocket(`${bridgeUrl(address)}${bridgePaths.computer(id)}`, { handshakeTimeout: 10_000 })
     this.control = control
+    this.offlineSession = null
     let alive = true
     let reason: string | null = null
     control.on('open', () => {
@@ -64,7 +74,10 @@ export class BridgeLink {
       if (!message) return
       if (message.type === 'ready') {
         this.attempts = 0
-        this.options.onState({ state: 'connected', error: null })
+        this.offlineSession = message.features?.includes(BRIDGE_OFFLINE) ? randomUUID() : null
+        this.options.onState(this.offlineSession
+          ? { state: 'connected', error: null, offline: { session: this.offlineSession, outage: message.outage ?? [] } }
+          : { state: 'connected', error: null })
       } else {
         this.answer(message.stream, message.from)
       }

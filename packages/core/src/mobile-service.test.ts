@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { base64Url, decodeChatLink, decodePairingCode, type Conversation, type MobileWebPushSubscription } from '@antumi/protocol'
-import type { CoreToGateway } from './gateway-ipc'
+import type { CoreToGateway, GatewayToCore } from './gateway-ipc'
 import { MobileService, type GatewayLauncher } from './mobile-service'
 import type { HarmonyNotice } from './harmony-push'
 import { MobileSettings, MobileStore } from './mobile-store'
@@ -58,6 +58,7 @@ describe('MobileService', () => {
   let launches: number
   let sent: CoreToGateway[]
   let service: MobileService
+  let fromGateway: (message: GatewayToCore) => void
 
   beforeEach(() => {
     dir = mkdtempSync(path.join(os.tmpdir(), 'antumi-mobile-service-'))
@@ -72,6 +73,7 @@ describe('MobileService', () => {
     launches = 0
     sent = []
     const launch: GatewayLauncher = (onMessage) => {
+      fromGateway = onMessage
       launches += 1
       setImmediate(() => onMessage({ type: 'listening', port: 7820 }))
       return { send: (message) => sent.push(message), stop() {} }
@@ -84,6 +86,40 @@ describe('MobileService', () => {
       turnReply: (conversationId, turn) => replies[`${conversationId}/${turn.stageId}/${turn.id}`] ?? '',
       relay: { obtain: async () => '/bin/wireproxy', launch: () => ({ stop() {} }), probe: async () => null, port: async () => 40000 }
     })
+  })
+
+  it('arms encrypted notifications for opted-in Android devices and recovers only the reported registration', async () => {
+    const receiver = pushReceiver('https://ntfy.example/offline')
+    const other = pushReceiver('https://ntfy.example/other')
+    for (const id of ['reports', 'other']) {
+      store.add({ id, name: id, platform: 'android', publicKey: 'key-' + id, access: 'view', pairedAt: 1 })
+    }
+    await service.start('ws://127.0.0.1:9999')
+    await service.setEnabled(true)
+    await service.pushKey(phone('reports'))
+    service.setPush(phone('reports'), receiver.subscription)
+    service.setPush(phone('other'), other.subscription)
+    const preferences = { enabled: true, recovery: true, pairedAt: 10, revision: 11 }
+    service.setOfflineAlerts(phone('reports'), preferences)
+    service.setOfflineAlerts(phone('other'), preferences)
+    fromGateway({ type: 'bridge', state: 'connected', error: null })
+    expect(sent.some((message) => message.type === 'bridgeArm')).toBe(false)
+    fromGateway({ type: 'bridge', state: 'connected', error: null, offline: { session: 'first', outage: [] } })
+    await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ type: 'bridgeArm', round: 1, letters: expect.any(Array) }))
+    const armed = sent.find((message) => message.type === 'bridgeArm')
+    if (armed?.type !== 'bridgeArm') throw new Error('missing arm')
+    expect(armed.letters).toHaveLength(2)
+    const letter = armed.letters.find(({ endpoint }) => endpoint === receiver.subscription.endpoint)!
+    expect(receiver.read(Buffer.from(letter.body, 'base64url'))).toMatchObject({ v: 5, kind: 'computer-offline', round: 1, pairedAt: 10, revision: 11 })
+    const outdated = armed.letters.find(({ endpoint }) => endpoint === other.subscription.endpoint)!
+    service.setOfflineAlerts(phone('other'), { ...preferences, enabled: false, revision: 12 })
+    fromGateway({ type: 'bridge', state: 'connected', error: null, offline: { session: 'second', outage: [
+      { round: 1, ticket: letter.ticket }, { round: 1, ticket: outdated.ticket }
+    ] } })
+    await vi.waitFor(() => expect(pushes).toHaveLength(1))
+    expect(pushes[0]?.headers.TTL).toBe('120')
+    expect(receiver.read(pushes[0]!.body)).toMatchObject({ v: 5, kind: 'computer-recovered', round: 1, pairedAt: 10, revision: 11 })
+    expect(service.setOfflineAlerts(phone('reports'), preferences)).toEqual({ closedThrough: 1 })
   })
 
   afterEach(() => {

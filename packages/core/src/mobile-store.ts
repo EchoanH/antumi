@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
+import { MobileOfflinePreferences } from '@antumi/protocol'
 import { z } from 'zod'
 import { MOBILE_DEFAULT_PORT, MOBILE_EXTRA_HOSTS_MAX, MobileAccess, MobileExtraHost, MobilePlatform, MobilePort, MobilePushSubscription, MobilePushUrl } from '@antumi/protocol'
 
@@ -22,11 +23,13 @@ export const MobileSettings = z.object({
   projectRoot: z.string().nullable().catch(null),
   extraHosts: z.array(MobileExtraHost).max(MOBILE_EXTRA_HOSTS_MAX).catch([]),
   // Each phone's own push endpoint, by device id, kept here rather than in a column of its own.
-  subscriptions: z.record(z.string(), MobilePushSubscription).catch({})
+  subscriptions: z.record(z.string(), MobilePushSubscription).catch({}),
+  offlineAlerts: z.record(z.string(), MobileOfflinePreferences).catch({}),
+  offlineRound: z.number().int().nonnegative().catch(0)
 })
 export type MobileSettings = z.infer<typeof MobileSettings>
 
-const DEFAULTS: MobileSettings = { enabled: false, port: MOBILE_DEFAULT_PORT, pushUrl: null, projectRoot: null, extraHosts: [], subscriptions: {} }
+const DEFAULTS: MobileSettings = { enabled: false, port: MOBILE_DEFAULT_PORT, pushUrl: null, projectRoot: null, extraHosts: [], subscriptions: {}, offlineAlerts: {}, offlineRound: 0 }
 
 const DeviceRow = z.object({
   id: z.string(),

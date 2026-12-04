@@ -18,6 +18,7 @@ export type SshSessionOptions = {
   archive(arch: LinuxArch): Promise<LinuxBackendArchive | null>
   host: SshHost
   fetchNode?: FetchNode | null
+  allowSharedStorage?: boolean
   log?: (line: string) => void
 }
 

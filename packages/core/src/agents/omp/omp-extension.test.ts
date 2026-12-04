@@ -49,8 +49,19 @@ describe('Antumi extension for omp', () => {
     for (const mode of ['plan', 'readOnly'] as const) {
       const { blocked } = await load({ mode })
       for (const tool of ['read', 'grep', 'glob', 'ast_grep', 'ask', 'todo', 'mcp__antumi_show_preview']) expect(await blocked(tool, { path: 'a.txt' })).toBeNull()
-      for (const command of ['ls -la', 'git status', 'git diff HEAD', 'rg foo', 'find . -name x']) expect(await blocked('bash', { command })).toBeNull()
-      for (const command of ['echo hi > b.txt', 'rm -rf x', 'ls; rm x', 'git branch new', 'find . -delete', 'cat $(whoami)']) expect(await blocked('bash', { command })).toContain('只读命令')
+      for (const command of [
+        'git diff HEAD', 'git status', 'ls -la', 'rg TODO src', 'find . -name "*.ts"',
+        'rg -n "alpha|beta" README.md', 'grep -nE "(a|b)" "file name"', 'rg -in -e "a|b" src',
+      ]) expect(await blocked('bash', { command })).toBeNull()
+      const singleQuoted = await blocked('bash', { command: "rg -n 'alpha|beta' README.md" })
+      if (process.platform === 'win32') expect(singleQuoted).toContain('只读命令')
+      else expect(singleQuoted).toBeNull()
+      for (const command of [
+        'rm a', 'git branch new', 'find . -delete', 'find . -name "a|b"', 'rg foo | head',
+        'rg "a|b" | head', 'rg "a|b" > out.txt', 'rg "a|b" < in.txt', 'rg "a|b"; echo hello',
+        'rg "a|$HOME"', 'rg "a|$(echo beta)"', 'rg "unterminated|pattern', 'rg "a|b" \\',
+        'rg "a|b"' + '\n' + 'echo hello', 'rg "a|b"' + '\r' + 'echo hello', 'rg "a|b" --help',
+      ]) expect(await blocked('bash', { command })).toContain('只读命令')
       for (const tool of ['write', 'edit', 'ast_edit', 'eval', 'task', 'mcp__antumi_terminal_run', 'mcp__echo_echo']) expect(await blocked(tool, { path: 'a.txt' })).toContain(mode === 'plan' ? '规划模式' : '只读模式')
       // A session's scratch file is no project's.
       expect(await blocked('write', { path: 'local://notes.md', content: '' })).toBeNull()

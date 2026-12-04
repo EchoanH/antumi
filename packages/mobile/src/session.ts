@@ -150,6 +150,40 @@ function offlinePairing(computer: Computer): string {
   return `${computer.key}:${computer.pairedAt}`
 }
 
+function offlinePushPreferences(computer: Computer) {
+  const enabled = !computer.paused && computer.offlineAlerts === true
+  return { enabled, recovery: enabled && computer.offlineRecovery === true,
+    pairedAt: computer.pairedAt, revision: computer.offlinePushRevision ?? computer.pairedAt }
+}
+
+async function configureComputerPush(computer: Computer): Promise<void> {
+  if (!computerNotices.pushAvailable) return
+  const preference = offlinePushPreferences(computer)
+  await computerNotices.configurePush(offlinePairing(computer), preference.enabled, preference.recovery,
+    preference.revision, computer.name, computer.lastOnlineAt ?? 0)
+}
+
+async function syncOfflinePush(link: MobileConnection, computer: Computer): Promise<void> {
+  if (!computerNotices.pushAvailable) return
+  const latest = computerOf()
+  if (!latest || !samePairing({ computer: computer.key, pairedAt: computer.pairedAt }, latest)) return
+  await configureComputerPush(latest)
+  if (!link.welcome.features.includes('mobile-offline-alerts')) return
+  const current = computerOf()
+  if (connection !== link || !current || !samePairing({ computer: latest.key, pairedAt: latest.pairedAt }, current)) return
+  const preference = offlinePushPreferences(latest)
+  if (JSON.stringify(offlinePushPreferences(current)) !== JSON.stringify(preference)) return
+  const { closedThrough } = await link.call('mobile.setOfflineAlerts', preference)
+  if (connection === link) computerNotices.closePushThrough(offlinePairing(latest), closedThrough)
+}
+
+function updateOfflinePush(computer: Computer): void {
+  const latest = computerOf()
+  if (!latest || latest.key !== computer.key) return
+  if (connection) void syncOfflinePush(connection, latest).catch(() => {})
+  else void configureComputerPush(latest).catch(() => {})
+}
+
 // One notice per outage, after the computer stays gone past the grace; and a recovery only after
 // one was shown. The phone's own network loss pauses the judgement (offline-alerts.ts).
 const offline = new OfflineAlerts({
@@ -157,7 +191,7 @@ const offline = new OfflineAlerts({
   show: (notice) => {
     const name = useSession.getState().computers.find((each) => offlinePairing(each) === notice.computer)?.name ?? ''
     return notice.kind === 'recovery'
-      ? computerNotices.show(notice.computer, name, t('offlineNoticeRecovered'), notice.token, false)
+      ? computerNotices.recover(notice.computer, name, t('offlineNoticeRecovered'), notice.token, notice.offlineToken)
       : computerNotices.show(notice.computer, name, t('offlineNoticeBody', { when: clock(notice.lastOnlineAt) }), notice.token, true)
   },
   cancel: (pairing, token) => computerNotices.clear(pairing, token)
@@ -186,6 +220,7 @@ function discardOfflineNotice(computer: Computer): void {
   const pairing = offlinePairing(computer)
   offlineLoads.delete(pairing)
   offline.discard(pairing)
+  if (computerNotices.pushAvailable) void computerNotices.configurePush(pairing, false, false, 0, '', 0).catch(() => {})
   computerNotices.discard(pairing)
 }
 
@@ -311,6 +346,7 @@ export async function boot(): Promise<void> {
   key = await phoneKey()
   const [computers, settings] = await Promise.all([loadComputers(), loadSettings()])
   useSession.setState({ computers, settings, locked: settings.lock, ready: true })
+  for (const computer of computers) void configureComputerPush(computer).catch(() => {})
   // The system's own network callback, so a lost network pauses the countdown at once even without
   // the background service. Subscribed before the first read, so a callback that arrives while the
   // snapshot is in flight wins over it.
@@ -399,8 +435,10 @@ export async function setOfflineAlerts(enabled: boolean): Promise<void> {
     void loadOfflineNotice({ ...computer, offlineAlerts: enabled })
   }
   scheduleOfflineCheck()
-  const saving = updateComputer(computer.key, (each) => ({ ...each, offlineAlerts: enabled, offlineRecovery: recovery }))
+  const saving = updateComputer(computer.key, (each) => ({ ...each, offlineAlerts: enabled, offlineRecovery: recovery,
+    offlinePushRevision: Math.max(Date.now(), (each.offlinePushRevision ?? each.pairedAt) + 1) }))
     .catch(() => say(t('settingsSaveFailed')))
+  updateOfflinePush(computer)
   if (connection && probing !== connection) scheduleProbe(connection)
   await saving
 }
@@ -410,6 +448,7 @@ export async function setOfflineRecovery(enabled: boolean): Promise<void> {
   if (!computer) return
   const saving = updateComputer(computer.key, (each) => ({ ...each, offlineRecovery: enabled }))
     .catch(() => say(t('settingsSaveFailed')))
+  updateOfflinePush(computer)
   applyOfflineSettings()
   await saving
 }
@@ -623,6 +662,7 @@ function touchOnline(link: MobileConnection): void {
   if (now - (lastOnlineWrites.get(computer.key) ?? 0) < 60_000) return
   lastOnlineWrites.set(computer.key, now)
   void updateComputers((computers) => computers.map((each) => each.key === computer.key ? { ...each, lastOnlineAt: now } : each)).catch(() => {})
+  void configureComputerPush({ ...computer, lastOnlineAt: now }).catch(() => {})
 }
 
 function scheduleProbe(link: MobileConnection): void {
@@ -792,8 +832,8 @@ function revoked(computerKey: string): void {
 
 async function connected(link: MobileConnection, computer: Computer): Promise<void> {
   const pairing = offlinePairing(computer)
-  computerNotices.finish(pairing)
-  offline.connected(pairing)
+  const done = computerNotices.finish(pairing)
+  offline.connected(pairing, Date.now(), computerNotices.pushAvailable ? done : undefined)
   clearOfflineTimer()
   connection = link
   const updates = new LiveListUpdates<Conversation>()
@@ -915,6 +955,7 @@ async function connected(link: MobileConnection, computer: Computer): Promise<vo
   link.startReceiving()
   scheduleProbe(link)
   void syncPush(link, computer, true, () => connection === link).catch(() => {})
+  void syncOfflinePush(link, computer).catch(() => {})
   await refresh()
 }
 

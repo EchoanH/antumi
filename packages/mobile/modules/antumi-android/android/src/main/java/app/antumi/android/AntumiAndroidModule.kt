@@ -10,6 +10,7 @@ import android.os.Looper
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import app.antumi.push.PairedNotices
+import app.antumi.push.ComputerNotices
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
@@ -63,7 +64,7 @@ class AntumiAndroidModule : Module() {
         val notices = computerNotices
         computerNoticeQueue.execute {
             try {
-                promise.resolve(action(notices))
+                promise.resolve(synchronized(ComputerNotices.lock) { action(notices) })
             } catch (error: Exception) {
                 promise.reject("ERR_COMPUTER_NOTICE", error.message, error)
             }
@@ -155,11 +156,20 @@ class AntumiAndroidModule : Module() {
         AsyncFunction("restoreComputerNotice") { pairing: String, promise: Promise ->
             withComputerNotices(promise) { it.restore(pairing) }
         }.runOnQueue(Queues.MAIN)
+        AsyncFunction("recoverComputerNotice") { pairing: String, channel: String, title: String, body: String, token: String, offlineToken: String, promise: Promise ->
+            withComputerNotices(promise) { it.recover(pairing, channel, title, body, token, offlineToken) }
+        }.runOnQueue(Queues.MAIN)
         AsyncFunction("finishComputerOutage") { pairing: String, promise: Promise ->
-            withComputerNotices(promise) { it.finish(pairing) }
+            withComputerNotices(promise) { it.finishAfterAuthentication(pairing) }
         }.runOnQueue(Queues.MAIN)
         AsyncFunction("discardComputerNotices") { pairing: String, promise: Promise ->
             withComputerNotices(promise) { it.discard(pairing) }
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("configureComputerPush") { pairing: String, enabled: Boolean, recovery: Boolean, revision: Double, title: String, lastOnlineAt: Double, promise: Promise ->
+            withComputerNotices(promise) { it.configure(pairing, enabled, recovery, revision.toLong(), title, lastOnlineAt.toLong()) }
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("closeComputerPushThrough") { pairing: String, round: Double, promise: Promise ->
+            withComputerNotices(promise) { it.closeRemoteThrough(pairing, round.toLong()) }
         }.runOnQueue(Queues.MAIN)
         AsyncFunction("cancelComputerNotice") { pairing: String, token: String?, promise: Promise ->
             withComputerNotices(promise) { it.cancel(pairing, token) }

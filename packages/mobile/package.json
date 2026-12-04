@@ -1,6 +1,6 @@
 {
   "name": "@antumi/mobile",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "private": true,
   "main": "index.ts",
   "scripts": {
@@ -31,6 +31,7 @@
     "expo-system-ui": "~58.0.7",
     "lucide-react-native": "1.72.0",
     "marked": "18.2.0",
+    "mathjax-full": "3.2.2",
     "react": "19.3.0",
     "react-native": "0.88.1",
     "react-native-gesture-handler": "~3.3.0",

@@ -1,10 +1,10 @@
-import { readdir, realpath, rmdir, stat } from 'node:fs/promises'
+import type { BigIntStats, Dirent } from 'node:fs'
+import { lstat, readdir, realpath, rmdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { checkCleanWorktree, shortTaskId, type Conversation, type ManagedWorktree, type PullRequestLink, type Task, type WorktreeCleanResult } from '@antumi/protocol'
 import { gitOrNull } from './git-changes'
 import { Rejection } from './rejection'
 import { originDefault } from './task-start'
-import { execFileAsync } from './hidden-exec'
 import { worktreeOwner } from './worktree-owner'
 import { keptLeftovers } from './worktree-leftovers'
 import { removeGitWorktree } from './git-workspaces'
@@ -95,35 +95,89 @@ async function mtime(file: string): Promise<number | null> {
   }
 }
 
-// du is far quicker than walking a tree of node_modules here, where there is one. It exits
-// non-zero over a file it cannot read, still printing the total.
-async function diskUsage(dir: string): Promise<number | null> {
-  if (process.platform !== 'win32') {
-    const stdout = await execFileAsync('du', ['-sk', dir]).then(
-      (result) => result.stdout,
-      (error: unknown) => (error instanceof Error && 'stdout' in error ? String(error.stdout) : '')
-    )
-    const kilobytes = Number(stdout.split('\t')[0])
-    if (Number.isFinite(kilobytes) && stdout.trim()) return kilobytes * 1024
-  }
-  return walkedSize(dir)
-}
+const WALK_CONCURRENCY = 32
 
-async function walkedSize(root: string): Promise<number | null> {
-  let total = 0
-  const pending = [root]
+// Bytes removing this worktree actually frees: files with a single link, plus any hardlinked inode
+// whose links all lie inside this folder. External hardlinks (such as pnpm's store) stay on disk
+// when a worktree goes, so counting them would overstate both usage and what cleaning frees. Uses
+// bigint lstat so 64-bit NTFS/APFS inode numbers do not lose precision.
+async function diskUsage(root: string): Promise<number | null> {
+  let first: Dirent[]
   try {
-    for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
-      for (const entry of await readdir(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name)
-        if (entry.isDirectory()) pending.push(full)
-        else total += (await stat(full).catch(() => null))?.size ?? 0
-      }
-    }
+    first = await readdir(root, { withFileTypes: true })
   } catch {
     return null
   }
-  return total
+  let total = 0n
+  const linked = new Map<string, { size: bigint; nlink: bigint; seen: bigint }>()
+  const dirs: string[] = []
+  const files: string[] = []
+  const queue = (dir: string, list: readonly Dirent[]) => {
+    for (const entry of list) {
+      if (entry.isSymbolicLink()) continue
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) dirs.push(full)
+      else files.push(full)
+    }
+  }
+  queue(root, first)
+
+  const record = (st: BigIntStats) => {
+    if (!st.isFile()) return
+    // Blocks allocated, as du counts them; a file with none (resident in NTFS's MFT, or a file
+    // system that reports none) goes by its length.
+    const bytes = st.blocks > 0n ? st.blocks * 512n : st.size
+    if (st.nlink <= 1n || st.ino === 0n) {
+      total += bytes
+      return
+    }
+    const key = `${st.dev}:${st.ino}`
+    const prev = linked.get(key)
+    if (prev) {
+      prev.seen += 1n
+      // Track latest nlink in case external links change during the walk.
+      prev.nlink = st.nlink
+    } else {
+      linked.set(key, { size: bytes, nlink: st.nlink, seen: 1n })
+    }
+  }
+
+  let active = 0
+  await new Promise<void>((resolve) => {
+    const settle = () => {
+      active -= 1
+      pump()
+      if (active === 0 && dirs.length === 0 && files.length === 0) resolve()
+    }
+    const pump = () => {
+      while (active < WALK_CONCURRENCY) {
+        const file = files.pop()
+        if (file !== undefined) {
+          active += 1
+          void lstat(file, { bigint: true }).then((st) => {
+            if (st.isSymbolicLink()) return
+            if (st.isDirectory()) dirs.push(file)
+            else record(st)
+          }, () => {}).finally(settle)
+          continue
+        }
+        const dir = dirs.pop()
+        if (dir !== undefined) {
+          active += 1
+          void readdir(dir, { withFileTypes: true }).then((list) => queue(dir, list), () => {}).finally(settle)
+          continue
+        }
+        break
+      }
+    }
+    pump()
+    if (active === 0) resolve()
+  })
+
+  for (const entry of linked.values()) {
+    if (entry.seen >= entry.nlink) total += entry.size
+  }
+  return Number(total)
 }
 
 export class WorktreeService {

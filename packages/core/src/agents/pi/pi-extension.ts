@@ -3,6 +3,7 @@ import path from 'node:path'
 import { PROVIDER_KEY_ENV } from '../../provider-launch'
 import type { AgentStage } from '../agent-adapter'
 import { clearMcpReadyFile } from '../mcp-ready-file'
+import { READ_ONLY_COMMAND_SOURCE } from '../read-only-command'
 import { PI_FENCED_MODES, PI_MODE_COMMAND, PI_MODES, type PiMode } from './pi-modes'
 import type { PiProviderModel } from './pi-models'
 
@@ -33,9 +34,6 @@ export const PI_CONFIG_ENV = 'ANTUMI_PI'
 
 // Pi's tools that only read; tool_search only loads other tools' descriptions.
 const READ_TOOLS = ['read', 'grep', 'find', 'ls', 'tool_search']
-// Commands that only read, as the first word of a command line with nothing chained or redirected.
-const READ_COMMANDS = ['ls', 'cat', 'head', 'tail', 'wc', 'pwd', 'rg', 'grep', 'tree', 'file', 'stat', 'which', 'du', 'df']
-const GIT_READS = ['log', 'diff', 'show', 'status', 'blame', 'rev-parse', 'ls-files', 'grep', 'branch']
 
 // Antumi's extension for Pi, which asks nothing itself: it brings Antumi's MCP servers in, as tools
 // the model sees (Pi's default, codemode, hides them), and refuses in plan and readOnly what would
@@ -47,18 +45,8 @@ const config = JSON.parse(process.env.${PI_CONFIG_ENV} || '{}')
 const MODES = new Set(${JSON.stringify(PI_MODES)})
 const FENCED = new Set(${JSON.stringify(PI_FENCED_MODES)})
 const READ_TOOLS = new Set(${JSON.stringify(READ_TOOLS)})
-const READ_COMMANDS = new Set(${JSON.stringify(READ_COMMANDS)})
-const GIT_READS = new Set(${JSON.stringify(GIT_READS)})
-const FIND_ACTIONS = /^-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/
+${READ_ONLY_COMMAND_SOURCE}
 let mode = MODES.has(config.mode) ? config.mode : 'ask'
-
-function readOnlyCommand(command) {
-  if (typeof command !== 'string' || /[;&|<>\`$\\n\\\\]/.test(command)) return false
-  const words = command.trim().split(/\\s+/)
-  if (words[0] === 'git') return GIT_READS.has(words[1]) && (words[1] !== 'branch' || words.length === 2)
-  if (words[0] === 'find') return !words.some((word) => FIND_ACTIONS.test(word))
-  return READ_COMMANDS.has(words[0])
-}
 
 function inside(file, dir) {
   const relative = path.relative(dir, file)

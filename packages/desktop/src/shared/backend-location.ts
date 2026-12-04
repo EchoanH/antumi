@@ -1,15 +1,38 @@
 import { z } from 'zod'
 
+const SSH_DESTINATION = /^[^-\s][^\s]*$/
+
 // Where the app's backend (daemon and core) runs: on this machine, inside a WSL distro, or on a
 // server reached over SSH, with the app as its client (docs/WSL.md, docs/REMOTE.md). Chosen in
 // Settings, kept by main, applied at the next start.
 export const BackendLocation = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('local') }),
   z.object({ kind: z.literal('wsl'), distro: z.string().min(1).max(200) }),
-  // What ssh takes as the destination: `user@host` or an alias of ~/.ssh/config.
-  z.object({ kind: z.literal('ssh'), host: z.string().min(1).max(255).regex(/^[^-\s][^\s]*$/) })
+  // What ssh takes as the destination: `user@host` or an alias of ~/.ssh/config. The flag is the
+  // user accepting a data home on a shared filesystem for this one server (docs/REMOTE.md).
+  z.object({
+    kind: z.literal('ssh'),
+    host: z.string().min(1).max(255).regex(SSH_DESTINATION),
+    allowSharedStorage: z.boolean().optional()
+  })
 ])
 export type BackendLocation = z.infer<typeof BackendLocation>
+
+// A server the user kept in the runtime location picker, with the shared-storage consent it was
+// last used with, so switching back to it needs no new prompt.
+export const SavedSshServer = z.object({
+  host: z.string().min(1).max(255).regex(SSH_DESTINATION),
+  allowSharedStorage: z.boolean().optional()
+})
+export type SavedSshServer = z.infer<typeof SavedSshServer>
+
+// The renderer asking main to keep or forget a server; saving does not change the running backend.
+export const SaveBackendServer = z.object({
+  host: z.string().min(1).max(255).regex(SSH_DESTINATION),
+  allowSharedStorage: z.boolean().optional(),
+  saved: z.boolean()
+})
+export type SaveBackendServer = z.infer<typeof SaveBackendServer>
 
 // Why a backend on another Linux machine did not start, whichever reaches it: what that machine
 // lacks, or what went wrong putting the backend there.
@@ -88,6 +111,8 @@ export const BackendLocationState = z.object({
   // The distros to choose from; null when wsl.exe would not say.
   distros: z.array(z.object({ name: z.string(), version: z.union([z.literal(1), z.literal(2)]), isDefault: z.boolean() })).nullable(),
   problem: z.union([WslBackendProblem, SshBackendProblem]).nullable(),
+  // Servers kept for the location picker, most recent first. Optional only for a main of before it.
+  servers: z.array(SavedSshServer).optional(),
   // A server's backend newer than this app, kept for the other computers using it: this app is
   // the one to update. Null otherwise. Optional only for a main of before it.
   newerBackend: z.string().nullable().optional()

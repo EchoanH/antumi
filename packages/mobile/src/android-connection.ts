@@ -27,9 +27,12 @@ declare class AntumiAndroidModule extends NativeModule<Events> {
   installUpdate(contentUri: string): Promise<void>
   canNotifyComputer(channel: string): Promise<boolean>
   showComputerNotice(pairing: string, channel: string, title: string, body: string, token: string, offline: boolean): Promise<string | null>
+  recoverComputerNotice(pairing: string, channel: string, title: string, body: string, token: string, offlineToken: string): Promise<string | null>
   restoreComputerNotice(pairing: string): Promise<string | null>
-  finishComputerOutage(pairing: string): Promise<void>
+  finishComputerOutage(pairing: string): Promise<string | null>
   discardComputerNotices(pairing: string): Promise<void>
+  configureComputerPush(pairing: string, enabled: boolean, recovery: boolean, revision: number, title: string, lastOnlineAt: number): Promise<void>
+  closeComputerPushThrough(pairing: string, round: number): Promise<void>
   cancelComputerNotice(pairing: string, token: string | null): Promise<void>
   networkAvailable(): Promise<NetworkSnapshot>
 }
@@ -96,6 +99,7 @@ export const androidNotices = {
 // The computer's own offline and recovery notices, in a channel apart from conversation alerts.
 export const computerNotices = {
   available: Boolean(native?.canNotifyComputer),
+  pushAvailable: Boolean(native?.configureComputerPush),
   async allowed(request = false): Promise<boolean> {
     if (!native?.canNotifyComputer) return false
     if (request && Number(Platform.Version) >= 33) {
@@ -107,14 +111,24 @@ export const computerNotices = {
   show(pairing: string, title: string, body: string, token: string, offline: boolean): Promise<string | null> {
     return native?.showComputerNotice?.(pairing, t('offlineAlerts'), title, body, token, offline).catch(() => null) ?? Promise.resolve(null)
   },
+  recover(pairing: string, title: string, body: string, token: string, offlineToken: string): Promise<string | null> {
+    if (!native?.recoverComputerNotice) return this.show(pairing, title, body, token, false)
+    return native.recoverComputerNotice(pairing, t('offlineAlerts'), title, body, token, offlineToken).catch(() => null)
+  },
   restore(pairing: string): Promise<string | null> {
     return native?.restoreComputerNotice?.(pairing).catch(() => null) ?? Promise.resolve(null)
   },
-  finish(pairing: string): void {
-    void native?.finishComputerOutage?.(pairing).catch(() => {})
+  finish(pairing: string): Promise<string | null> {
+    return native?.finishComputerOutage?.(pairing).then((token) => token ?? null).catch(() => null) ?? Promise.resolve(null)
   },
   discard(pairing: string): void {
     void native?.discardComputerNotices?.(pairing).catch(() => {})
+  },
+  configurePush(pairing: string, enabled: boolean, recovery: boolean, revision: number, title: string, lastOnlineAt: number): Promise<void> {
+    return native?.configureComputerPush?.(pairing, enabled, recovery, revision, title, lastOnlineAt) ?? Promise.resolve()
+  },
+  closePushThrough(pairing: string, round: number): void {
+    void native?.closeComputerPushThrough?.(pairing, round).catch(() => {})
   },
   clear(pairing: string, token: string | null = null): void {
     void native?.cancelComputerNotice?.(pairing, token).catch(() => {})

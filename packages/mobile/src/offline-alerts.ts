@@ -3,7 +3,7 @@
 
 export type NoticeRequest =
   | { kind: 'offline'; computer: string; token: string; lastOnlineAt: number }
-  | { kind: 'recovery'; computer: string; token: string }
+  | { kind: 'recovery'; computer: string; token: string; offlineToken: string }
 
 export type OfflineAlertsOptions = {
   graceMs?: number
@@ -71,7 +71,7 @@ export class OfflineAlerts {
     this.pairs.delete(computer)
   }
 
-  connected(computer: string, at = this.now()): void {
+  connected(computer: string, at = this.now(), nativeDelivery?: Promise<string | null>): void {
     const pair = this.state(computer)
     pair.listening = true
     pair.outage = false
@@ -81,6 +81,9 @@ export class OfflineAlerts {
     const reported = pair.reported
     pair.reported = null
     if (reported !== null) this.recover(computer, pair, reported)
+    else if (!pair.posting && nativeDelivery) void nativeDelivery.then((token) => {
+      if (token && this.pairs.get(computer) === pair && !pair.outage && pair.lastOnlineAt === at) this.recover(computer, pair, token)
+    })
   }
 
   disconnected(computer: string, at = this.now(), lastOnlineAt: number | null = null): void {
@@ -140,7 +143,7 @@ export class OfflineAlerts {
     }
     const token = this.options.token()
     pair.recovering = token
-    void this.options.show({ kind: 'recovery', computer, token })
+    void this.options.show({ kind: 'recovery', computer, token, offlineToken })
       .catch(() => null)
       .then((shown) => {
         const current = this.pairs.get(computer)

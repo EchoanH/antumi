@@ -31,17 +31,22 @@ export async function zcodeSignedIn(home?: string, env: NodeJS.ProcessEnv = proc
 // What runs ZCode: the zcode on PATH, or else the desktop app's own runtime, which puts no zcode on
 // PATH. The app runs its agent as its zcode.cjs under its Electron as Node, and keeps RunAsNode on
 // for it (docs/runtime-tools/agent-electron-node-runtime.md in ZCode); path is the script then.
-export type ZCodeRuntime = { path: string; command: string; leadingArgs: string[]; env: Record<string, string> }
+export type ZCodeRuntime = { path: string; command: string; leadingArgs: string[]; env: Record<string, string>; infoPlist?: string }
 
 // The desktop app's executable, script and built-in provider file, per platform; its Windows
 // installer may be pointed anywhere, so only its two default places are looked in.
-type DesktopRuntime = { executable: string; script: string; builtinProviders: string }
+type DesktopRuntime = { executable: string; script: string; builtinProviders: string; infoPlist?: string }
 export function desktopRuntimes(platform: NodeJS.Platform, home = os.homedir(), env: NodeJS.ProcessEnv = process.env): DesktopRuntime[] {
   if (platform === 'darwin') {
     return ['/Applications', path.join(home, 'Applications')].map((dir) => {
       const contents = path.join(dir, 'ZCode.app', 'Contents')
       const resources = path.join(contents, 'Resources')
-      return { executable: path.join(contents, 'MacOS', 'ZCode'), script: path.join(resources, 'glm', 'zcode.cjs'), builtinProviders: path.join(resources, 'config', 'provider', 'zcode-builtin.json') }
+      return {
+        executable: path.join(contents, 'MacOS', 'ZCode'),
+        script: path.join(resources, 'glm', 'zcode.cjs'),
+        builtinProviders: path.join(resources, 'config', 'provider', 'zcode-builtin.json'),
+        infoPlist: path.join(contents, 'Info.plist')
+      }
     })
   }
   if (platform === 'win32') {
@@ -57,13 +62,19 @@ export function desktopRuntimes(platform: NodeJS.Platform, home = os.homedir(), 
 export async function findZCode(pathEnv: string, platform: NodeJS.Platform, desktops = desktopRuntimes(platform), home = os.homedir(), env: NodeJS.ProcessEnv = process.env): Promise<ZCodeRuntime | null> {
   const onPath = await findOnPath('zcode', pathEnv, platform)
   if (onPath) return { path: onPath, command: onPath, leadingArgs: [], env: {} }
-  for (const { executable, script, builtinProviders } of desktops) {
+  for (const { executable, script, builtinProviders, infoPlist } of desktops) {
     const found = await Promise.all([access(executable, platform === 'win32' ? constants.F_OK : constants.X_OK), access(script), access(builtinProviders)].map((check) => check.then(() => true, () => false)))
     if (!found.every(Boolean)) continue
     // Its script looks for the built-in provider file beside itself, where the app keeps none: the
     // app names it, and then has to name the user's own provider file too (both or neither).
     const personal = env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE?.trim() || path.join(zcodeHome(home), 'v2', 'provider_config.json')
-    return { path: script, command: executable, leadingArgs: [script], env: { ELECTRON_RUN_AS_NODE: '1', ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtinProviders, ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: personal } }
+    return {
+      path: script,
+      command: executable,
+      leadingArgs: [script],
+      env: { ELECTRON_RUN_AS_NODE: '1', ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtinProviders, ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: personal },
+      ...(infoPlist ? { infoPlist } : {})
+    }
   }
   return null
 }
@@ -89,9 +100,14 @@ async function zcodeVersion(runtime: ZCodeRuntime): Promise<string | null> {
 }
 
 // Its sign-in is left to the environment check, which asks zcodeSignedIn.
-export async function detectZCode(pathEnv: string, platform: NodeJS.Platform): Promise<AgentDetection> {
-  const runtime = await findZCode(pathEnv, platform)
+export async function detectZCode(pathEnv: string, platform: NodeJS.Platform, desktops?: DesktopRuntime[]): Promise<AgentDetection> {
+  const runtime = await findZCode(pathEnv, platform, desktops)
   if (!runtime) return { status: 'missing', version: null, path: null, signedIn: null }
+  if (runtime.infoPlist) {
+    // Running the bundle executable for --version makes macOS register an app launch.
+    const result = await execute('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-expect', 'string', '-o', '-', runtime.infoPlist], { timeout: 1500, maxBuffer: 8192 }).catch(() => null)
+    return { status: 'ok', version: result?.stdout.trim() || null, path: runtime.path, signedIn: null }
+  }
   const version = await zcodeVersion(runtime)
   return version ? { status: 'ok', version, path: runtime.path, signedIn: null } : { status: 'unknown', version: null, path: runtime.path, signedIn: null, problem: 'probe-failed' }
 }

@@ -164,6 +164,10 @@ export class Gateway {
     for (const session of this.sessions) if (session.deviceId === deviceId) session.close('revoked')
   }
 
+  armBridge(...args: Parameters<BridgeLink['arm']>): void {
+    this.toBridge?.link.arm(...args)
+  }
+
   online(): string[] {
     return [...new Set([...this.sessions].flatMap((session) => (session.deviceId && session.core ? [session.deviceId] : [])))]
   }

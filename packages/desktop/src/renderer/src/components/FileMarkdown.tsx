@@ -2,9 +2,9 @@ import { t } from '../i18n'
 import Markdown from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
 import rehypeRaw from 'rehype-raw'
-import rehypeSanitize from 'rehype-sanitize'
+import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import type { ResolvedFile } from '@antumi/protocol'
-import { remarkPlugins } from '../markdown-syntax'
+import { rehypeMath, remarkFileGenerics, remarkMathSyntax, remarkPlugins } from '../markdown-syntax'
 import { showChatFile } from '../file-actions'
 import type { FileScope } from '../file-tabs'
 import type { MarkdownThemePack } from '../markdown-theme-packs'
@@ -22,11 +22,21 @@ export function markdownFileReference(href: string, path: string): FileReference
   return resolved?.kind === 'file' ? { path: resolved.path, line: target.line } : null
 }
 
-const plugins = [rehypeRaw, rehypeSanitize, rehypeHighlight]
+const fileRemarkPlugins = [...remarkPlugins, remarkFileGenerics, remarkMathSyntax]
+const schema: typeof defaultSchema = {
+  ...defaultSchema,
+  attributes: {
+    ...defaultSchema.attributes,
+    blockquote: [...(defaultSchema.attributes?.blockquote ?? []), ['className', 'chat-alert'], ['dataAlert', 'note', 'tip', 'important', 'warning', 'caution']],
+    code: [['className', /^language-./, 'math-inline', 'math-display']]
+  }
+}
+const sanitizeFile = () => rehypeSanitize(schema)
+const plugins = [rehypeRaw, sanitizeFile, rehypeMath, rehypeHighlight]
 
 export function FileMarkdown({ text, file, scope, theme = 'default', packs = [], reading }: { text: string; file: ResolvedFile; scope: FileScope; theme?: string; packs?: readonly MarkdownThemePack[]; reading?: ReadingPreferences }) {
   return <MarkdownSurface className="file-markdown" theme={theme} packs={packs} reading={reading}>
-    <Markdown remarkPlugins={remarkPlugins} rehypePlugins={plugins} components={{
+    <Markdown remarkPlugins={fileRemarkPlugins} rehypePlugins={plugins} components={{
       pre: ({ children }) => <pre className="code__pre">{children}</pre>,
       a: ({ href, children, title }) => {
         const reference = href ? markdownFileReference(href, file.path) : null

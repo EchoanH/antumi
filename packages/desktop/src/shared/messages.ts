@@ -5115,6 +5115,10 @@ export const MESSAGES = {
     "zh": "对这几行说点什么",
     "en": "Comment on these lines"
   },
+  "DiffComments.reselectLines": {
+    "zh": "Diff 已更新，请点击行号重新选择评论位置。",
+    "en": "The diff changed. Click a line number to place your comment again."
+  },
   "DiffComments.comments": {
     "zh": "评论",
     "en": "Comments"
@@ -14656,7 +14660,16 @@ export const MESSAGES = {
   "BackendLocation.problemSshUnreachable": {"zh": "连不上「{host}」。", "en": "Could not connect to {host}."},
   "BackendLocation.problemSshUnreachableFix": {"zh": "检查地址、网络和 ~/.ssh/config，过一会儿重启 Antumi 再试。ssh 的输出：", "en": "Check the address, the network and ~/.ssh/config, then restart Antumi in a moment. ssh said:"},
   "BackendLocation.problemSshSharedStorage": {"zh": "「{host}」上的 Antumi 数据位于共享文件系统（{filesystem}）。", "en": "Antumi data on {host} is on a shared filesystem ({filesystem})."},
-  "BackendLocation.problemSshSharedStorageFix": {"zh": "请固定连接一台服务器，将 {home} 或自定义的 Antumi 数据目录放在该服务器的本地持久磁盘上，再重试。", "en": "Connect to a specific server and put {home} or your custom Antumi data folder on that server’s local persistent storage, then retry."},
+  "BackendLocation.problemSshSharedStorageFix": {"zh": "把数据目录移到这台服务器的本地磁盘后重启；或固定连接这一台服务器并接受共享存储，数据库仍在共享盘上，可靠性低于本地磁盘。", "en": "Move the data folder to this server’s local disk and restart, or pin the connection to this one server and accept shared storage; the database then stays on the shared disk, which is less reliable than local storage."},
+  "BackendLocation.acceptSharedStorage": {"zh": "接受共享存储并重启", "en": "Accept shared storage and restart"},
+  "BackendLocation.saveServer": {"zh": "保存这台服务器", "en": "Save this server"},
+  "BackendLocation.saveServerDescription": {"zh": "重启后仍会出现在下拉栏里，可直接切换；保存不会改变当前连接。", "en": "Keeps this server in the dropdown after a restart so you can switch back to it. Saving does not change the current connection."},
+  "BackendLocation.saveServerFailed": {"zh": "没能保存服务器列表，请再试一次。", "en": "Could not save the server list. Try again."},
+  "BackendLocation.savedServer": {"zh": "已保存", "en": "Saved"},
+  "BackendLocation.allowSharedStorage": {"zh": "允许共享数据目录", "en": "Allow a shared data folder"},
+  "BackendLocation.allowSharedStorageDescription": {"zh": "「{host}」上的 Antumi 数据位于共享文件系统时仍允许连接。只应固定连接这一台服务器；更改后 Antumi 会重启。", "en": "Allow connecting when Antumi's data on {host} is on a shared filesystem. Keep the backend on this one server; the app restarts after a change."},
+  "BackendLocation.confirmSharedStorage": {"zh": "「{host}」上的 Antumi 数据位于共享文件系统。接受后请只在这一台服务器上运行后端；数据库仍在共享盘上，可靠性低于本地磁盘。", "en": "Antumi data on {host} is on a shared filesystem. After accepting, run the backend on this one server only; the database stays on the shared disk, which is less reliable than local storage."},
+  "BackendLocation.confirmSharedStorageAction": {"zh": "接受并重启", "en": "Accept and restart"},
   "BackendLocation.problemOs": {"zh": "「{host}」运行的是 {os}，后端只能运行在 Linux 上。", "en": "{host} runs {os}; the backend runs on Linux only."},
   "BackendLocation.problemArchSsh": {"zh": "「{host}」是 {arch}，后端只有 x86_64 和 aarch64 的。", "en": "{host} is {arch}; the backend is built for x86_64 and aarch64 only."},
   "BackendLocation.problemLinger": {"zh": "「{host}」会在 ssh 断开时结束你的所有进程。", "en": "{host} ends all your processes when ssh disconnects."},

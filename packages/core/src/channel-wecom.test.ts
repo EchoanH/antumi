@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { ChannelConnector } from './channel-connector'
 import type { ChannelDelivery, ChannelGatewayToCore } from './channel-gateway-ipc'
 import { channelMessages } from './channel-output'
-import { publicMediaAddress } from './channel-wecom-media'
+import { publicNetworkAddress } from './public-network-address'
 import { wecomConnector } from './channel-wecom'
 
 const id = '72cf9ac7-96d0-4f04-b160-7c9cdd94a380'
@@ -126,9 +126,9 @@ describe('WeCom long connection', () => {
 
 it('rejects non-public network addresses for media downloads', () => {
   for (const ip of ['127.0.0.1', '10.0.0.1', '100.64.0.1', '169.254.169.254', '198.18.0.1', '::1', '::ffff:127.0.0.1', '64:ff9b::7f00:1', '2002:7f00:1::']) {
-    expect(publicMediaAddress(ip), ip).toBe(false)
+    expect(publicNetworkAddress(ip), ip).toBe(false)
   }
-  for (const ip of ['8.8.8.8', '2606:4700:4700::1111']) expect(publicMediaAddress(ip), ip).toBe(true)
+  for (const ip of ['8.8.8.8', '2606:4700:4700::1111']) expect(publicNetworkAddress(ip), ip).toBe(true)
 })
 
 it('limits WeCom Markdown pieces by bytes and keeps code fences and Unicode intact', () => {

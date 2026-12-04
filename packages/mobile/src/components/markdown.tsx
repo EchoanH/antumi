@@ -1,7 +1,10 @@
 import { useMemo, type ReactNode } from 'react'
-import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { marked, type Token, type Tokens } from 'marked'
+import { Linking, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
+import { SvgXml } from 'react-native-svg'
+import type { Token, Tokens } from 'marked'
 import { safeMarkdownLink } from '../markdown-link'
+import { mathSvg } from '../markdown-math'
+import { markdownHtmlBreak, markdownTokens, type MathToken } from '../markdown-syntax'
 import { mono, radius, space, useTheme, type Theme } from '../theme'
 
 // An agent's reply as the phone shows it: marked's tokens drawn as native text. Covers what
@@ -10,6 +13,19 @@ import { mono, radius, space, useTheme, type Theme } from '../theme'
 
 const BODY = 16
 const LINE = 25
+
+function MathFormula({ token, color, block = false }: { token: MathToken; color: string; block?: boolean }) {
+  const { width, fontScale } = useWindowDimensions()
+  const svg = useMemo(() => mathSvg(token.text, token.display), [token.text, token.display])
+  const fallback = <Text style={block ? [styles.body, { color }] : undefined}>{token.raw}</Text>
+  if (!svg) return fallback
+  const size = BODY * fontScale / 2 // MathJax reports the dimensions in ex (half an em).
+  const scale = block ? size : Math.min(size, (width - 2 * space.md) / svg.width)
+  const formula = <SvgXml xml={svg.xml} width={svg.width * scale} height={svg.height * scale} color={color} accessibilityRole="image" accessibilityLabel={token.text} fallback={fallback} />
+  return block
+    ? <ScrollView horizontal contentContainerStyle={styles.mathBlock}>{formula}</ScrollView>
+    : formula
+}
 
 function inline(tokens: readonly Token[] | undefined, theme: Theme, keyPrefix: string): ReactNode[] {
   return (tokens ?? []).map((token, index) => {
@@ -31,6 +47,10 @@ function inline(tokens: readonly Token[] | undefined, theme: Theme, keyPrefix: s
       }
       case 'br':
         return '\n'
+      case 'html':
+        return markdownHtmlBreak(token.raw) ? '\n' : token.raw
+      case 'math':
+        return <MathFormula key={key} token={token as MathToken} color={theme.text} />
       case 'text': {
         const text = token as Tokens.Text
         return text.tokens ? <Text key={key}>{inline(text.tokens, theme, key)}</Text> : decode(text.text)
@@ -54,6 +74,8 @@ function block(token: Token, theme: Theme, key: string): ReactNode {
   switch (token.type) {
     case 'space':
       return null
+    case 'math':
+      return <MathFormula key={key} token={token as MathToken} color={theme.text} block />
     case 'heading': {
       const heading = token as Tokens.Heading
       const size = heading.depth <= 1 ? 22 : heading.depth === 2 ? 19 : 17
@@ -124,7 +146,7 @@ export function Markdown({ text, color }: { text: string; color?: string }) {
   const shown = color ? { ...theme, text: color } : theme
   const tokens = useMemo(() => {
     try {
-      return marked.lexer(text, { gfm: true, breaks: true })
+      return markdownTokens(text)
     } catch {
       return null
     }
@@ -144,6 +166,7 @@ const styles = StyleSheet.create({
   codeBlock: { borderRadius: radius.md, padding: space.md, gap: space.xs },
   codeLang: { fontSize: 11, fontWeight: '600', textTransform: 'uppercase' },
   code: { fontFamily: mono, fontSize: 13, lineHeight: 20 },
+  mathBlock: { minWidth: '100%', justifyContent: 'center' },
   quote: { borderLeftWidth: 3, paddingLeft: space.md, gap: space.sm },
   list: { gap: space.xs },
   listItem: { flexDirection: 'row', gap: space.sm },

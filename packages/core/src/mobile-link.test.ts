@@ -90,6 +90,7 @@ function inProcess(onPort: (port: number) => void): GatewayLauncher {
         else if (message.type === 'pairing') gateway?.setPairing(message.pairing)
         else if (message.type === 'answer') gateway?.answerPairing(message.pairingId, message.answer)
         else if (message.type === 'bridge') gateway?.setBridge(message.bridge)
+        else if (message.type === 'bridgeArm') gateway?.armBridge(message.session, message.round, message.letters)
         else gateway?.revoke(message.deviceId)
       },
       stop: () => void gateway?.stop().then(onExit)
