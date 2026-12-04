@@ -1,4 +1,4 @@
-import { RESERVED_MCP_SERVER_NAME } from '@antumi/protocol'
+import { agentDescriptor, RESERVED_MCP_SERVER_NAME } from '@antumi/protocol'
 import { antumiReadTools, type AgentCommand } from '../../agent-command'
 import { startNote } from '../../agent-prompt'
 import type { AgentLaunch } from '../agent-adapter'
@@ -74,7 +74,8 @@ function lockedCommand(launch: AgentLaunch, lockdown: NonNullable<AgentLaunch['l
 // Claude Code in print mode, speaking stream-json both ways.
 export function claudeCommand(launch: AgentLaunch): AgentCommand {
   if (launch.lockdown) return lockedCommand(launch, launch.lockdown)
-  const { providerSessionId, resume, handoffPath, extraProjects, preferred = {}, planOnly, readOnly, readable = [], references = [], mcp, userMcp = [], forkAt, userBrowser, knowledgeBase, skills, todos = true, provider } = launch
+  const { providerSessionId, resume, handoffPath, extraProjects, preferred = {}, planOnly, readOnly, readable = [], references = [], mcp, userMcp = [], forkAt, userBrowser, knowledgeBase, skills, todos = true, stepProgress = true, provider } = launch
+  const hasStepProgress = Boolean(mcp) && Boolean(agentDescriptor('claude').mcpStepChecklist) && stepProgress
   // Folders it may read but never edit: a plan-only stage's, or a read-only worker's.
   const fenced = planOnly ?? readOnly
   const allowBypass = (launch.allowBypass ?? false) && !fenced
@@ -99,10 +100,10 @@ export function claudeCommand(launch: AgentLaunch): AgentCommand {
     // own confirmation, and running a terminal command is the agent's to ask about, under the mode
     // the user set. (Codex asks nothing for Antumi's MCP tools, so for it the site gate in core is
     // the only check.)
-    ...(mcp ? antumiReadTools(todos).map((tool) => `mcp__${RESERVED_MCP_SERVER_NAME}__${tool}`) : [])
+    ...(mcp ? antumiReadTools(todos, hasStepProgress).map((tool) => `mcp__${RESERVED_MCP_SERVER_NAME}__${tool}`) : [])
   ]
   const denials = claudeEditDenials([...(fenced?.dirs ?? []), ...references])
-  const note = startNote({ knowledgeBase, instructions: launch.instructions, todos: Boolean(mcp) && todos })
+  const note = startNote({ knowledgeBase, instructions: launch.instructions, stepProgress: hasStepProgress, todos: Boolean(mcp) && todos })
   const servers = {
     ...(mcp ? { [RESERVED_MCP_SERVER_NAME]: { type: 'stdio', command: mcp.command, args: mcp.args, ...(mcp.env ? { env: mcp.env } : {}) } } : {}),
     ...Object.fromEntries(userMcp.map((server) => [server.name, server.type === 'stdio' ? { type: 'stdio', command: server.command, args: server.args, ...(server.env ? { env: server.env } : {}) } : { type: 'http', url: server.url }]))

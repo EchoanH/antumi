@@ -1092,7 +1092,7 @@ export class ClaudeStream implements ChatDriver {
       const id = `t:${block.tool_use_id}`
       if (this.planDrafts.has(id)) continue
       if (this.hiddenCalls.has(id)) {
-        this.tasks.result(block.tool_use_id, parsed.data.tool_use_result)
+        this.tasks.result(block.tool_use_id, parsed.data.tool_use_result, block.is_error === true)
         this.state.setTodos(this.tasks.list(), this.turn?.ref ?? null, at)
         continue
       }

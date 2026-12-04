@@ -1952,6 +1952,8 @@ export class ConversationService {
       ...(userMcp.length ? { userMcp } : {}),
       ...(this.userBrowser === undefined ? {} : { userBrowser: this.userBrowser }),
       todos: this.userTodos && !current.discussionId && !current.parentConversationId,
+      // Delegated sub-conversations still show their own step progress, while group panelists only chat.
+      stepProgress: !current.discussionId,
       ...(knowledgeBase ? { knowledgeBase } : {}),
       ...(skills ? { skills } : {}),
       ...nativeMemory,

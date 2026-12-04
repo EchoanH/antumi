@@ -1035,3 +1035,87 @@ describe('ClaudeStream background tasks, as recorded', () => {
     expect(ofKind(driver.items.list(), 'tool')[0]?.status).toBe('interrupted')
   })
 })
+
+describe('ClaudeStream step_progress checklist', () => {
+  it('updates a multi-step checklist in place without tool cards, replays identically, and leaves simple turns clean', () => {
+    const live = new ClaudeStream('stage-1', OPTIONS)
+    const replayed = new ClaudeStream('stage-1', OPTIONS)
+    let now = 1_000
+    const send = (frame: unknown, ref?: string) => {
+      const at = ++now
+      live.apply({ dir: 'out', at, frame, ...(ref ? { ref } : {}) })
+      replayed.apply({ dir: 'out', at, frame, ...(ref ? { ref } : {}) })
+    }
+    const receive = (frame: unknown) => {
+      const at = ++now
+      live.apply({ dir: 'in', at, frame })
+      const kept = live.logged(frame)
+      if (kept) replayed.apply({ dir: 'in', at, frame: kept })
+    }
+
+    send({ type: 'control_request', request_id: 'antumi-init', request: { subtype: 'initialize' } })
+    receive({ type: 'control_response', response: { subtype: 'success', request_id: 'antumi-init', response: { current_permission_mode: 'default', models: [], commands: [] } } })
+
+    send(live.send('Clean up disk in 5 steps').wire, 'ref-1')
+    receive({ type: 'system', subtype: 'init', session_id: 's-1', model: 'claude-sonnet-5-5', permissionMode: 'default' })
+
+    const stepNames = ['统计目录占用', '清理临时构建产物', '压缩归档旧日志', '校验剩余空间', '输出清理报告']
+    const progressAt = (doneCount: number) => stepNames.map((content, index) => ({
+      content,
+      status: index < doneCount ? 'completed' : index === doneCount ? 'in_progress' : 'pending',
+      ...(index === doneCount ? { activeForm: `正在${content}` } : {})
+    }))
+
+    // Start with step 1 in_progress, then tick off each step through completion (5/5).
+    for (let step = 0; step <= stepNames.length; step++) {
+      const callId = `toolu_step_${step}`
+      receive({
+        type: 'assistant',
+        message: {
+          id: `msg_${step}`,
+          content: [{ type: 'tool_use', id: callId, name: 'mcp__antumi__step_progress', input: { steps: progressAt(step) } }]
+        }
+      })
+      receive({
+        type: 'user',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: callId, content: 'updated', is_error: false }]
+        }
+      })
+
+      // Exactly one todos item in the turn, updated in place, and zero tool cards for step_progress.
+      const items = live.items.list()
+      expect(ofKind(items, 'tool')).toHaveLength(0)
+      const todoItems = ofKind(items, 'todos')
+      expect(todoItems).toHaveLength(1)
+      expect(todoItems[0]?.id).toBe('todos:ref-1')
+      expect(todoItems[0]?.todos.filter((each) => each.status === 'completed')).toHaveLength(step)
+      expect(ofKind(items, 'state')[0]?.todos).toEqual(todoItems[0]?.todos)
+    }
+
+    receive({ type: 'assistant', message: { id: 'msg_done', content: [{ type: 'text', text: '全部 5 步清理完成。' }] } })
+    receive({ type: 'result', subtype: 'success', is_error: false, duration_ms: 500, num_turns: 6, result: '全部 5 步清理完成。' })
+
+    // A subsequent turn whose step_progress call fails (or does not call it) adds no duplicate todos:ref-2 item.
+    send(live.send('共释放了多少空间？').wire, 'ref-2')
+    receive({
+      type: 'assistant',
+      message: {
+        id: 'msg_fail_step',
+        content: [{ type: 'tool_use', id: 'toolu_fail_2', name: 'mcp__antumi__step_progress', input: { steps: [{ content: 'Rejected', status: 'in_progress' }] } }]
+      }
+    })
+    receive({
+      type: 'user',
+      message: {
+        content: [{ type: 'tool_result', tool_use_id: 'toolu_fail_2', content: 'error', is_error: true }]
+      }
+    })
+    receive({ type: 'assistant', message: { id: 'msg_q2', content: [{ type: 'text', text: '共释放 12.4 GB。' }] } })
+    receive({ type: 'result', subtype: 'success', is_error: false, duration_ms: 80, num_turns: 1, result: '共释放 12.4 GB。' })
+
+    expect(ofKind(live.items.list(), 'todos').map((item) => item.id)).toEqual(['todos:ref-1'])
+    expect(ofKind(live.items.list(), 'todos')[0]?.todos.every((each) => each.status === 'completed')).toBe(true)
+    expect(shown(replayed.items.list())).toEqual(shown(live.items.list()))
+  })
+})

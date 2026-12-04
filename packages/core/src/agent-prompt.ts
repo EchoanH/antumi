@@ -4,6 +4,7 @@ import { PLAN_NOTE } from './plan-replies'
 import {
   AGENT_CALL_TOOLS,
   SQUAD_CALL_TOOLS,
+  STEP_PROGRESS_TOOL,
   isFinished,
   knowledgeBaseKind,
   shortTaskId,
@@ -223,10 +224,27 @@ export const SCHEDULED_GO_TEXT = '按上面定下的计划开始实现。'
 // ahead of its first message: where the user's notes are, and, where Antumi's tools are at hand,
 // when to note down what is left for the user. The tools' own descriptions say how; an agent that
 // defers them (Claude Code) reads those only once it goes looking, so this is what makes it look.
-export function startNote({ knowledgeBase, todos, instructions }: { knowledgeBase?: KnowledgeBase | undefined; todos: boolean; instructions?: string | undefined }): string | null {
-  const notes = [...(instructions ? [instructions] : []), ...(knowledgeBase ? [knowledgeBaseNote(knowledgeBase)] : []), ...(todos ? [USER_TODO_NOTE] : [])]
+export function startNote({
+  knowledgeBase,
+  todos,
+  stepProgress = false,
+  instructions
+}: {
+  knowledgeBase?: KnowledgeBase | undefined
+  todos: boolean
+  stepProgress?: boolean | undefined
+  instructions?: string | undefined
+}): string | null {
+  const notes = [
+    ...(instructions ? [instructions] : []),
+    ...(knowledgeBase ? [knowledgeBaseNote(knowledgeBase)] : []),
+    ...(stepProgress ? [STEP_PROGRESS_NOTE] : []),
+    ...(todos ? [USER_TODO_NOTE] : [])
+  ]
   return notes.length ? notes.join('\n\n') : null
 }
+
+export const STEP_PROGRESS_NOTE = `处理需要 3 步及以上的多步骤任务时，开始时用 Antumi 的 ${STEP_PROGRESS_TOOL} 工具列出完整步骤清单（每步标明 pending、in_progress 或 completed），每推进或完成一步就再次传入完整列表原地更新状态，全部做完时将所有步骤标成 completed；一两步就能完成的简单任务不必调用。这个清单展示你自己当前工作的实时进度，与记给用户之后处理的待办分开。`
 
 const USER_TODO_NOTE = `回复里列出要用户之后去做的事时（上线前要做的、要用户去验证或配置的、要和别人对齐的、这一轮做不完留到以后的），用 Antumi 的 ${todoToolName('add')} 工具把它们记成这条会话的待办，用户会在 Antumi 里逐项勾掉；记之前用 ${todoToolName('list')} 看看是否已经记过，用户说某件事办完了就用 ${todoToolName('check')} 勾掉。你这一轮自己要做的步骤不要记。`
 
@@ -247,7 +265,7 @@ export function teamCallsNote(tool: (name: string) => string): string {
 // whole paragraphs that are one of these notes come off, and only from the start: what the user wrote is never touched, even when it
 // quotes one of them.
 export function withoutStartNote(text: string): string {
-  const isNote = (paragraph: string) => isCallsNote(paragraph) || paragraph === USER_TODO_NOTE || paragraph === PLAN_NOTE || isMemoryNoteParagraph(paragraph) || KNOWLEDGE_BASE_NOTE.test(paragraph) || ROLE_NOTE.test(paragraph)
+  const isNote = (paragraph: string) => isCallsNote(paragraph) || paragraph === STEP_PROGRESS_NOTE || paragraph === USER_TODO_NOTE || paragraph === PLAN_NOTE || isMemoryNoteParagraph(paragraph) || KNOWLEDGE_BASE_NOTE.test(paragraph) || ROLE_NOTE.test(paragraph)
   let rest = text
   for (;;) {
     const end = rest.indexOf('\n\n')

@@ -19,7 +19,7 @@ function onlyReads(item: Extract<ChatItem, { kind: 'approval' }>, command: strin
   if (READ_TOOLS.has(item.tool)) return true
   const mcp = mcpToolParts(item.tool, null)
   if (!mcp) return false
-  return mcp.server !== RESERVED_MCP_SERVER_NAME || antumiReadTools(true).includes(mcp.name)
+  return mcp.server !== RESERVED_MCP_SERVER_NAME || antumiReadTools(true, true).includes(mcp.name)
 }
 // How long a question waits for the user, notified as any question is, before it is answered for them.
 export const UNATTENDED_QUESTION_WAIT_MS = 10 * 60_000

@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { clip, type ChatItemBody } from '../../chat-items'
 import { findFiles, parseLine, readHead, readLines, SummaryCache, timeOf, titleOf, type Transcript, type TranscriptEntry, type TranscriptMessage, type TranscriptSource, type TranscriptSummary } from '../../agent-transcripts'
 import { claudeDefaultHome } from './claude-account'
+import { CLAUDE_TASK_TOOLS, ClaudeTasks } from './claude-tasks'
 import { COMMAND_TOOLS, describeClaudeTool, HAND_BACK, HIDDEN_TOOLS, inputDiffs, inputText, resultDiffs, toolResult } from './claude-stream'
 
 // Claude Code keeps each session in projects/<its folder, dashed>/<session id>.jsonl, one record
@@ -172,7 +173,9 @@ export function claudeTranscript(texts: readonly string[]): Transcript {
   }
   const entries: TranscriptEntry[] = []
   const messages: TranscriptMessage[] = []
-  let turn: { ref: string; startedAt: number; endedAt: number; reply: string | null; last: string | null; interrupted: boolean } | null = null
+  const tasks = new ClaudeTasks()
+  let lastTodos = JSON.stringify(tasks.list())
+  let turn: { ref: string; startedAt: number; endedAt: number; reply: string | null; last: string | null; interrupted: boolean; todosIndex: number | null } | null = null
   const close = () => {
     if (!turn) return
     entries.push({ at: turn.endedAt, item: { id: `turn:${turn.ref}`, kind: 'turn', state: turn.interrupted ? 'interrupted' : 'completed', error: null, durationMs: turn.endedAt - turn.startedAt, usage: null, providerRef: turn.last } })
@@ -191,13 +194,14 @@ export function claudeTranscript(texts: readonly string[]): Transcript {
       const prompt = claudePrompt(line)
       if (prompt === null) continue
       close()
-      turn = { ref: line.uuid, startedAt: at, endedAt: at, reply: null, last: null, interrupted: false }
+      turn = { ref: line.uuid, startedAt: at, endedAt: at, reply: null, last: null, interrupted: false, todosIndex: null }
       entries.push({ at, item: { id: `u:${line.uuid}`, kind: 'user', text: prompt, images: [] } })
       messages.push({ at, role: 'user', text: prompt, ref: line.uuid })
       continue
     }
     if (line.type !== 'assistant' || !line.message || typeof line.message.content === 'string') continue
-    line.message.content.forEach((block, index) => {
+    for (let index = 0; index < line.message.content.length; index++) {
+      const block = line.message.content[index]!
       const id = `c:${line.uuid}:${index}`
       if (block.type === 'text' && block.text?.trim()) {
         entries.push({ at, item: { id, kind: 'assistant', text: block.text, streaming: false } })
@@ -205,10 +209,28 @@ export function claudeTranscript(texts: readonly string[]): Transcript {
       } else if (block.type === 'thinking' && block.thinking?.trim()) {
         entries.push({ at, item: { id, kind: 'reasoning', text: block.thinking, streaming: false } })
       } else if (block.type === 'tool_use' || block.type === 'server_tool_use') {
-        const item = toolItem(block, block.id ? results.get(block.id) : undefined)
+        const name = block.name ?? 'tool'
+        const outcome = block.id ? results.get(block.id) : undefined
+        if (block.id && CLAUDE_TASK_TOOLS.has(name)) {
+          tasks.call(name, block.id, block.input)
+          if (outcome) tasks.result(block.id, outcome.raw, outcome.block.is_error === true)
+          const todos = tasks.list()
+          const serialized = JSON.stringify(todos)
+          if (turn && serialized !== lastTodos) {
+            lastTodos = serialized
+            if (turn.todosIndex === null) {
+              turn.todosIndex = entries.length
+              entries.push({ at, item: { id: `todos:${turn.ref}`, kind: 'todos', todos } })
+            } else {
+              entries[turn.todosIndex] = { at: entries[turn.todosIndex]!.at, item: { id: `todos:${turn.ref}`, kind: 'todos', todos } }
+            }
+          }
+          continue
+        }
+        const item = toolItem(block, outcome)
         if (item) entries.push({ at, item })
       }
-    })
+    }
     if (turn) {
       turn.endedAt = Math.max(turn.endedAt, at)
       turn.last = line.uuid

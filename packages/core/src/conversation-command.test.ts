@@ -109,22 +109,33 @@ describe('chatCommand', () => {
     const mcp = { command: 'node', args: ['mcp.mjs'] }
     const vault = { path: '/notes/vault', write: true }
     const claude = chatCommand('claude', 's', false, null, [], { mcp, knowledgeBase: vault }).args
-    // One system prompt carries both notes.
+    // One system prompt carries vault, step progress and user to-do notes.
     expect(claude.filter((arg) => arg === '--append-system-prompt')).toHaveLength(1)
     const note = claude[claude.indexOf('--append-system-prompt') + 1]
     expect(note).toContain('/notes/vault')
+    expect(note).toContain('step_progress')
     expect(note).toContain('user_todo_add')
+    expect(claude[claude.indexOf('--allowedTools') + 1]).toContain('mcp__antumi__step_progress')
     expect(claude[claude.indexOf('--allowedTools') + 1]).toContain('mcp__antumi__user_todo_add')
     expect(chatCommand('codex', null, false, null, [], { mcp }).args).toContainEqual(expect.stringMatching(/^developer_instructions=".*user_todo_add.*"$/))
+    expect(chatCommand('codex', null, false, null, [], { mcp }).args.join(' ')).not.toContain('step_progress')
     // Without Antumi's tools there is nothing to note them down with.
     expect(chatCommand('claude', 's', false, null, []).args).not.toContain('--append-system-prompt')
   })
 
-  it('leaves the to-dos out when the user turned them off', () => {
+  it('leaves the to-dos out when the user turned them off, while keeping Claude\'s own step progress separate', () => {
     const mcp = { command: 'node', args: ['mcp.mjs'] }
     const claude = chatCommand('claude', 's', false, null, [], { mcp, todos: false }).args
-    expect(claude).not.toContain('--append-system-prompt')
+    const note = claude[claude.indexOf('--append-system-prompt') + 1]
+    expect(note).toContain('step_progress')
+    expect(note).not.toContain('user_todo')
+    expect(claude[claude.indexOf('--allowedTools') + 1]).toContain('mcp__antumi__step_progress')
     expect(claude[claude.indexOf('--allowedTools') + 1]).not.toContain('user_todo')
+    // A group chat panelist turns off stepProgress as well.
+    const panelist = chatCommand('claude', 's', false, null, [], { mcp, todos: false, stepProgress: false }).args
+    expect(panelist).not.toContain('--append-system-prompt')
+    expect(panelist).toContain('--allowedTools')
+    expect(panelist[panelist.indexOf('--allowedTools') + 1]).not.toContain('step_progress')
     expect(chatCommand('codex', null, false, null, [], { mcp, todos: false }).args.join(' ')).not.toContain('user_todo')
   })
 

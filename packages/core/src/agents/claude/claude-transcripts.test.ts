@@ -70,6 +70,55 @@ describe('claudeTranscript', () => {
     ].map((line) => JSON.stringify(line))
     expect(claudeTranscript(lines).entries.map((entry) => entry.item.id)).toEqual(['u:u1', 'c:a1:0', 'n:c1', 'turn:u1', 'u:u2', 'c:a2:0', 'turn:u2'])
   })
+
+  it('reconstructs step_progress calls into a single in-place todos item per turn without tool cards', () => {
+    const lines = [
+      user('u1', null, 1, 'Migrate data'),
+      assistant('a1', 'u1', 2, 'msg_1', {
+        type: 'tool_use',
+        id: 'toolu_p1',
+        name: 'mcp__antumi__step_progress',
+        input: { steps: [{ content: 'Export', status: 'in_progress', activeForm: 'Exporting' }, { content: 'Verify', status: 'pending' }] }
+      }),
+      user('r1', 'a1', 3, [{ type: 'tool_result', tool_use_id: 'toolu_p1', content: 'ok', is_error: false }]),
+      assistant('a2', 'r1', 4, 'msg_2', {
+        type: 'tool_use',
+        id: 'toolu_p2',
+        name: 'mcp__antumi__step_progress',
+        input: { steps: [{ content: 'Export', status: 'completed' }, { content: 'Verify', status: 'completed' }] }
+      }),
+      user('r2', 'a2', 5, [{ type: 'tool_result', tool_use_id: 'toolu_p2', content: 'ok', is_error: false }]),
+      assistant('a3', 'r2', 6, 'msg_3', { type: 'text', text: 'Migration done.' }),
+      user('u2', 'a3', 7, 'Follow up'),
+      assistant('a4', 'u2', 8, 'msg_4', {
+        type: 'tool_use',
+        id: 'toolu_p3',
+        name: 'mcp__antumi__step_progress',
+        input: { steps: [{ content: 'Failed update', status: 'in_progress' }] }
+      }),
+      user('r3', 'a4', 9, [{ type: 'tool_result', tool_use_id: 'toolu_p3', content: 'err', is_error: true }]),
+      assistant('a5', 'r3', 10, 'msg_5', { type: 'text', text: 'Answered.' })
+    ].map((line) => JSON.stringify(line))
+
+    const { entries } = claudeTranscript(lines)
+    expect(entries.map((entry) => [entry.item.kind, entry.item.id])).toEqual([
+      ['user', 'u:u1'],
+      ['todos', 'todos:u1'],
+      ['assistant', 'c:a3:0'],
+      ['turn', 'turn:u1'],
+      ['user', 'u:u2'],
+      ['assistant', 'c:a5:0'],
+      ['turn', 'turn:u2']
+    ])
+    expect(entries[1]!.item).toEqual({
+      id: 'todos:u1',
+      kind: 'todos',
+      todos: [
+        { content: 'Export', status: 'completed', activeForm: null },
+        { content: 'Verify', status: 'completed', activeForm: null }
+      ]
+    })
+  })
 })
 
 describe('claudeTranscripts', () => {

@@ -40,6 +40,8 @@ export type AgentLaunch = {
   userBrowser?: boolean
   // Whether Antumi's tools for the user's to-dos come along, and the note on when to use them; unset is on.
   todos?: boolean
+  // Whether Antumi's own step-progress tool is offered where the agent's headless CLI lacks one; unset is on.
+  stepProgress?: boolean
   // The user's Obsidian vault: its own folder, never a project, so never fenced or given a
   // worktree. write is already false where the stage may not edit.
   knowledgeBase?: KnowledgeBase
