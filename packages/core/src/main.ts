@@ -93,6 +93,7 @@ import { BrowserSiteStore } from './browser-sites'
 import { ChatCommandStore } from './chat-commands'
 import { ShellPrompt } from './shell-prompt'
 import { TerminalService } from './terminal-service'
+import { SessionStreamBatcher } from './session-stream-batcher'
 import { ProjectConfigStore } from './project-config'
 import { WorktreeSetup } from './worktree-setup'
 import { WorktreeService } from './worktree-service'
@@ -980,15 +981,34 @@ conversations.setKnowledgeBase(initialChatSettings.knowledgeBase)
 conversations.setCapacity(initialChatSettings, () => { void schedules.tick(); squads.tick(); profiles.tick(); squadCalls?.tick(); delegationDelivery?.tick(); channels?.tick(); sourceInvestigations?.changed(); void sourceFixes?.tick() })
 wire.setEnabled(initialChatSettings.wireLog)
 
+const hasAttachedClient = (sessionId: string): boolean => {
+  if (!server) return false
+  for (const connection of server.connections) {
+    if (connection.attached.has(sessionId)) return true
+  }
+  return false
+}
+const notifyAttached = (sessionId: string, send: (connection: { notify: RpcServer['broadcast'] }) => void): void => {
+  if (!server) return
+  for (const connection of server.connections) {
+    if (connection.attached.has(sessionId)) send(connection)
+  }
+}
+const sessionStream = new SessionStreamBatcher(({ sessionId, data, offset }) => {
+  notifyAttached(sessionId, (connection) => connection.notify('sessions.data', { sessionId, data, offset }))
+})
+
 daemon.onEvent((event) => {
   const { sessionId } = event
-  const attached = [...(server?.connections ?? [])].filter((c) => c.attached.has(sessionId))
   if (event.event === 'data') {
     conversations.handleData(event)
-    attached.forEach((c) => c.notify('sessions.data', { sessionId, data: event.data, offset: event.offset }))
+    if (hasAttachedClient(sessionId)) {
+      sessionStream.push({ sessionId, data: event.data, offset: event.offset })
+    }
   } else if (event.event === 'exit') {
+    sessionStream.forget(sessionId)
     const installation = terminals.list().some((terminal) => terminal.sessionId === sessionId && !terminal.conversationId && terminal.command)
-    attached.forEach((c) => c.notify('sessions.exit', { sessionId, exitCode: event.exitCode }))
+    notifyAttached(sessionId, (connection) => connection.notify('sessions.exit', { sessionId, exitCode: event.exitCode }))
     conversations.handleExit(sessionId, event.exitCode)
     terminals.handleExit(sessionId, event.exitCode)
     if (installation) void environment.check(true).then((detected) => cliMaintenance.refreshInstalled(detected))
@@ -1423,6 +1443,7 @@ async function shutdown(): Promise<void> {
   await sources.pause(sources.list().map((source) => source.provider))
   awake?.stop()
   cliMaintenance.close()
+  sessionStream.clear()
   daemon.stop()
   mobile.stop()
   channels?.stop()

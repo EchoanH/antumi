@@ -3841,11 +3841,20 @@ div.inspector-empty > p { margin: 0 0 8px; }
   border-radius: var(--radius-sm);
 }
 
+.terminal-slot {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
 .terminal {
   flex: 1;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  /* Keeps xterm DOM/layout measurements from invalidating layout across the rest of the window. */
+  contain: strict;
 }
 
 /* What a mouse selection offers, floating by where it ended. */
@@ -12085,6 +12094,23 @@ button.squad-member-main { cursor: pointer; }
   --border-2: color-mix(in srgb, var(--text) 16%, transparent);
 }
 :root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) :is(.sidebar, .statusbar, .title-bar, .settings-nav, .settings-content, .side-panel, .detail, .detail-empty, .task-board, .chat-view:not(.request-popup, .appearance-preview-chat)) {
+  backdrop-filter: blur(var(--backdrop-glass-blur, 12px));
+}
+/* Keeps the frosted-glass blur on a static childless layer so terminal paints and cursor blinks do not re-blur it. */
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) .side-panel.terminal-panel {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+  backdrop-filter: none;
+}
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) .side-panel.terminal-panel::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--surface);
   backdrop-filter: blur(var(--backdrop-glass-blur, 12px));
 }
 :root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) :is(.sidebar .task-list-header, .conversation-split, .settings, .side-panel .terminal-frame, .terminal-body .terminal-frame) { background: transparent; }

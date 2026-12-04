@@ -1222,16 +1222,21 @@ export function createRpcHandlers(
       return OK
     },
     'chatCommands.pin': ({ id, pinned }) => chatCommands.pin(id, pinned),
-    'sessions.attach': async ({ sessionId, fromOffset }, connection) => {
+    'sessions.attach': async ({ sessionId, fromOffset, maxChars }, connection) => {
       // A panel-owned pipe prints a login helper's messages; an agent pipe carries private protocol
       // frames. Check before subscribing, while preserving older clients' direct PTY attachments.
-      if (!terminals.owns(sessionId) && (await sessions.request('attach', { sessionId })).io === 'pipe') {
+      if (!terminals.owns(sessionId) && (await sessions.request('attach', { sessionId, maxChars: 0 })).io === 'pipe') {
         throw new Rejection('chat-session', 'this session runs in chat mode')
       }
       connection.attached.add(sessionId)
       try {
-        const { buffer, bufferStart, endOffset, exited } = await sessions.request('attach', { sessionId })
-        const start = Math.max(bufferStart, Math.min(fromOffset ?? bufferStart, endOffset))
+        const { buffer, bufferStart, endOffset, exited } = await sessions.request('attach', {
+          sessionId,
+          ...(fromOffset !== undefined ? { fromOffset } : {}),
+          ...(maxChars !== undefined ? { maxChars } : {})
+        })
+        let start = Math.max(bufferStart, Math.min(fromOffset ?? bufferStart, endOffset))
+        if (maxChars !== undefined) start = Math.max(start, endOffset - maxChars)
         return { buffer: buffer.slice(start - bufferStart), bufferStart: start, endOffset, exited }
       } catch (error) {
         connection.attached.delete(sessionId)

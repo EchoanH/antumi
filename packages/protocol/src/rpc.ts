@@ -1049,7 +1049,10 @@ export const rpcMethods = {
   'chatCommands.delete': { params: z.object({ id: z.string().uuid() }), result: Ok },
   'chatCommands.pin': { params: z.object({ id: z.string().uuid(), pinned: z.boolean() }), result: SavedChatCommand },
   'sessions.attach': {
-    params: SessionRef.extend({ fromOffset: z.number().int().nonnegative().optional() }),
+    params: SessionRef.extend({
+      fromOffset: z.number().int().nonnegative().optional(),
+      maxChars: z.number().int().nonnegative().optional()
+    }),
     result: z.object({ buffer: z.string(), bufferStart: z.number().int(), endOffset: z.number().int(), exited: z.boolean() })
   },
   'sessions.detach': { params: SessionRef, result: Ok },
