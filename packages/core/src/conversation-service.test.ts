@@ -4388,4 +4388,11 @@ describe('ConversationService', () => {
     expect(daemon.spawns).toHaveLength(10)
   })
 
+  it('falls back from bypass to an unattended agent’s own careful mode when the agent does not support bypass', async () => {
+    expect(await service.unattendedStartMode('kiro', 'bypass')).toBe('acceptEdits')
+    expect(await service.unattendedStartMode('kiro', 'acceptEdits')).toBe('acceptEdits')
+    expect(await service.unattendedStartMode('hermes', 'bypass')).toBe('auto')
+    expect(await service.unattendedStartMode('claude', 'bypass')).toBe('bypass')
+  })
+
 })

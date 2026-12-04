@@ -1,4 +1,4 @@
-import { CHAT_PERMISSION_MODES, type ChatPermissionMode, type ChatTodo } from '@antumi/protocol'
+import { CHAT_PERMISSION_MODES, type ChatContextUse, type ChatPermissionMode, type ChatTodo } from '@antumi/protocol'
 import type { AcpModel } from './acp-schema'
 import type { ChatStageOptions } from '../../chat-driver'
 import type { AgentMcpServer } from '../../agent-command'
@@ -32,6 +32,15 @@ export interface AcpDialect {
   readonly idPrefix: string
   // Prefer resume when advertised, avoiding the full replay of session/load.
   readonly preferResume?: boolean
+  // Extra _meta sent on session/load and session/resume (e.g. Kiro V3's strict existing-session check).
+  readonly loadMeta?: Record<string, unknown>
+  // On session/load, the model catalog arrives in a follow-up config_option_update rather than the
+  // load response itself; hold saved model/effort preferences (and readiness) until it arrives.
+  readonly asyncLoadModels?: boolean
+  // Send additionalDirectories on session open even when initialize omits the capability flag.
+  readonly additionalDirectories?: boolean
+  // Context usage reported on session_info_update where an agent does not emit standard usage_update.
+  contextUsage?(update: unknown): ChatContextUse | null
   // Backend-specific restore failures that require a handoff.
   isSessionLostError?(message: string): boolean
   // A failed turn's error that says the account's usage limit stopped it, as the agent words it:
@@ -48,6 +57,11 @@ export interface AcpDialect {
   // When an agent has no native readOnly mode, lock read-only stages to this mode (typically
   // 'ask') and automatically deny file-write permission requests in Antumi instead.
   readonly readOnlyMode?: ChatPermissionMode
+  // Additional read-only permission guard beyond AcpDriver's standard file-write check: returns
+  // a denial detail (and optional title) when a read-only stage must automatically refuse a
+  // permission request (for example Kiro V3's host-resolved _meta.kiro.consent fs_write / shell
+  // requests or non-read-only execute commands).
+  readOnlyRefusal?(params: unknown, context: { name: string; kind?: string; command: string | null }): { detail: string; title?: string } | null
   // Bypass is controlled by a process launch flag rather than session/set_config_option, so
   // entering or leaving bypass requires restarting the process (and resuming the session).
   readonly processBypass?: boolean

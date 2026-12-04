@@ -866,4 +866,229 @@ describe('ACP takeover edge cases', () => {
     expect(chatDriver.ready()).toBe(true)
     expect(chatDriver.catalogComplete()).toBe(false)
   })
+
+  it('replaces another category=mode option when permissionConfigId is set and reads model _meta from configOptions', () => {
+    const dialect: AcpDialect = {
+      name: 'Perm',
+      idPrefix: 'perm',
+      permissionConfigId: 'autopilot',
+      modes: { ask: 'off', acceptEdits: 'on' },
+      modelMeta: (meta) => {
+        const rate = z.looseObject({ rate: z.number() }).safeParse(meta).data?.rate
+        return { costRate: rate ? `x${rate}` : null, contextWindow: null }
+      }
+    }
+    const driver = new AcpDriver(dialect, 'stage', { ...OPTIONS, preferred: { permissionMode: 'ask' } })
+    due(driver)
+    receive(driver, { id: 'perm-init', result: { protocolVersion: 1 } })
+    due(driver)
+    receive(driver, {
+      id: 'perm-session',
+      result: {
+        sessionId: 'session',
+        configOptions: [
+          { id: 'mode', name: 'Mode', category: 'mode', currentValue: 'vibe', options: [{ value: 'vibe', name: 'Default' }] },
+          { id: 'model', name: 'Model', category: 'model', currentValue: 'sonnet', options: [{ value: 'sonnet', name: 'Sonnet', _meta: { rate: 1.3 } }] },
+          { id: 'autopilot', name: 'Autopilot', currentValue: 'on', options: [{ value: 'on', name: 'Autopilot' }, { value: 'off', name: 'Supervised' }] }
+        ]
+      }
+    })
+    const [initialSwitch] = due(driver)
+    expect(initialSwitch).toMatchObject({ method: 'session/set_config_option', params: { sessionId: 'session', configId: 'autopilot', value: 'off' } })
+    receive(driver, {
+      id: initialSwitch!.id,
+      result: {
+        configOptions: [
+          { id: 'mode', name: 'Mode', category: 'mode', currentValue: 'vibe', options: [{ value: 'vibe', name: 'Default' }] },
+          { id: 'model', name: 'Model', category: 'model', currentValue: 'sonnet', options: [{ value: 'sonnet', name: 'Sonnet', _meta: { rate: 1.3 } }] },
+          { id: 'autopilot', name: 'Autopilot', currentValue: 'off', options: [{ value: 'on', name: 'Autopilot' }, { value: 'off', name: 'Supervised' }] }
+        ]
+      }
+    })
+    expect(items(driver, 'state').at(-1)).toMatchObject({
+      permissionMode: 'ask',
+      permissionModes: ['acceptEdits', 'ask'],
+      models: [{ id: 'sonnet', costRate: 'x1.3' }]
+    })
+  })
+
+  it('sends loadMeta and dialect additionalDirectories, treats -32000 not-found as sessionLost, and reads contextUsage', () => {
+    const dialect: AcpDialect = {
+      ...plain,
+      loadMeta: { kiro: { requireExisting: true } },
+      additionalDirectories: true,
+      contextUsage: (body) => {
+        const tokens = z.looseObject({ _meta: z.looseObject({ used: z.number() }) }).safeParse(body).data?._meta.used
+        return tokens ? { used: tokens, window: null } : null
+      }
+    }
+    const lost = new AcpDriver(dialect, 'stage', { ...OPTIONS, extraDirs: ['/extra'], resume: 'missing-id' })
+    due(lost)
+    receive(lost, { id: 'plain-init', result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+    const [loadFrame] = due(lost)
+    expect(loadFrame).toMatchObject({
+      method: 'session/load',
+      params: { sessionId: 'missing-id', additionalDirectories: ['/extra'], _meta: { kiro: { requireExisting: true } } }
+    })
+    receive(lost, { id: loadFrame!.id, error: { code: -32000, message: "Session 'missing-id' not found" } })
+    expect(lost.sessionLost()).toBe(true)
+    expect(lost.failure()).toBe("session/load: Session 'missing-id' not found")
+
+    const live = new AcpDriver(dialect, 'stage', OPTIONS)
+    due(live)
+    receive(live, { id: 'plain-init', result: { protocolVersion: 1 } })
+    due(live)
+    receive(live, { id: 'plain-session', result: { sessionId: 'session', modes } })
+    receive(live, { method: 'session/update', params: { sessionId: 'session', update: { sessionUpdate: 'session_info_update', _meta: { used: 9054 } } } })
+    expect(items(live, 'state').at(-1)?.context).toEqual({ used: 9054, window: null })
+  })
+
+  it('merges modelMeta per field from both configOptions._meta and legacy models._meta', () => {
+    const dialect: AcpDialect = {
+      ...plain,
+      modelMeta: (meta) => {
+        const data = z.looseObject({ credits: z.string().optional(), maxInputTokens: z.number().optional() }).safeParse(meta).data
+        return { costRate: data?.credits ?? null, contextWindow: data?.maxInputTokens ?? null }
+      }
+    }
+    const driver = new AcpDriver(dialect, 'stage', OPTIONS)
+    due(driver)
+    receive(driver, { id: 'plain-init', result: { protocolVersion: 1 } })
+    due(driver)
+    receive(driver, {
+      id: 'plain-session',
+      result: {
+        sessionId: 'session',
+        modes,
+        configOptions: [{
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          currentValue: 'm1',
+          options: [{ value: 'm1', name: 'Model 1', _meta: { supportsImages: true } }]
+        }],
+        models: {
+          currentModelId: 'm1',
+          availableModels: [{ modelId: 'm1', name: 'Model 1', _meta: { credits: 'x0.29', maxInputTokens: 200000 } }]
+        }
+      }
+    })
+    expect(items(driver, 'state').at(-1)?.models).toEqual([
+      expect.objectContaining({ id: 'm1', costRate: 'x0.29', contextWindow: 200000 })
+    ])
+  })
+
+  it('defers saved model selection and readiness until asyncLoadModels receives config_option_update, and drops unsent requests on replayed prompts', () => {
+    const asyncDialect: AcpDialect = { ...plain, asyncLoadModels: true }
+    const driver = new AcpDriver(asyncDialect, 'stage', { ...OPTIONS, resume: 'session', preferred: { model: 'pro' } })
+    due(driver)
+    receive(driver, { id: 'plain-init', result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+    due(driver)
+    // Initial session/load returns modes without model config yet -> holds readiness until models arrive.
+    receive(driver, { id: 'plain-session', result: { modes } })
+    expect(driver.ready()).toBe(false)
+    expect(() => driver.send('early')).toThrow(expect.objectContaining({ reason: 'chat-starting' }))
+    expect(items(driver, 'notice')).toEqual([])
+    expect(due(driver)).toEqual([])
+    // Async config_option_update delivers models; deferred preferred model is now requested.
+    receive(driver, {
+      method: 'session/update',
+      params: {
+        sessionId: 'session',
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [{ id: 'model', name: 'Model', category: 'model', currentValue: 'auto', options: [{ value: 'auto', name: 'Auto' }, { value: 'pro', name: 'Pro' }] }]
+        }
+      }
+    })
+    const [setModel] = due(driver)
+    expect(setModel).toMatchObject({
+      method: 'session/set_config_option',
+      params: { sessionId: 'session', configId: 'model', value: 'pro' }
+    })
+    expect(driver.ready()).toBe(false)
+    receive(driver, {
+      id: 'plain-initial-model',
+      result: { configOptions: [{ id: 'model', name: 'Model', category: 'model', currentValue: 'pro', options: [{ value: 'auto', name: 'Auto' }, { value: 'pro', name: 'Pro' }] }] }
+    })
+    expect(driver.ready()).toBe(true)
+
+    // Replaying a legacy log where a prompt was already sent after config_option_update without sending
+    // plain-initial-model must clear the unsent initial request so reconnect does not emit it mid-turn.
+    const legacy = new AcpDriver(asyncDialect, 'stage', { ...OPTIONS, resume: 'session', preferred: { model: 'pro' } })
+    due(legacy)
+    receive(legacy, { id: 'plain-init', result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+    due(legacy)
+    receive(legacy, { id: 'plain-session', result: { modes } })
+    receive(legacy, {
+      method: 'session/update',
+      params: {
+        sessionId: 'session',
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [{ id: 'model', name: 'Model', category: 'model', currentValue: 'auto', options: [{ value: 'auto', name: 'Auto' }, { value: 'pro', name: 'Pro' }] }]
+        }
+      }
+    })
+    legacy.apply({ dir: 'out', at: 10, frame: { jsonrpc: '2.0', id: 'plain-prompt-1', method: 'session/prompt', params: { sessionId: 'session', prompt: [{ type: 'text', text: 'already sent' }] } } })
+    expect(legacy.due()).toEqual([])
+    expect(legacy.ready()).toBe(true)
+    expect(legacy.activity()).toBe('running')
+
+    // Dialects without asyncLoadModels do not block readiness when session/load omits models.
+    const immediate = new AcpDriver(plain, 'stage', { ...OPTIONS, resume: 'session', preferred: { model: 'pro' } })
+    due(immediate)
+    receive(immediate, { id: 'plain-init', result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+    due(immediate)
+    receive(immediate, { id: 'plain-session', result: { modes } })
+    expect(immediate.ready()).toBe(true)
+    expect(items(immediate, 'notice')).toHaveLength(1)
+  })
+
+  it('applies dialect readOnlyRefusal on read-only stages without changing default command approval', () => {
+    const dialect: AcpDialect = {
+      ...plain,
+      readOnlyMode: 'ask',
+      readOnlyRefusal: (_params, { kind, command }) => kind === 'execute' && command !== 'git status'
+        ? { detail: '只读模式，Antumi 已拒绝执行非只读命令', ...(command ? { title: command } : {}) }
+        : null
+    }
+    const driver = new AcpDriver(dialect, 'stage', { ...OPTIONS, readOnly: true })
+    due(driver)
+    receive(driver, { id: 'plain-init', result: { protocolVersion: 1 } })
+    due(driver)
+    receive(driver, { id: 'plain-session', result: { sessionId: 'session', modes } })
+    driver.apply({ dir: 'out', at: 3, frame: driver.send('inspect').logged })
+    const options = [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }]
+    receive(driver, {
+      id: 21,
+      method: 'session/request_permission',
+      params: { sessionId: 'session', toolCall: { toolCallId: 'py', title: 'python', kind: 'execute', rawInput: { command: 'python -c "open(\'x\',\'w\').write(\'1\')"' } }, options }
+    })
+    expect(due(driver)).toEqual([{ jsonrpc: '2.0', id: 21, result: { outcome: { outcome: 'selected', optionId: 'no' } } }])
+    expect(items(driver, 'approval')[0]).toMatchObject({ resolution: 'denied', detail: '只读模式，Antumi 已拒绝执行非只读命令' })
+
+    receive(driver, {
+      id: 22,
+      method: 'session/request_permission',
+      params: { sessionId: 'session', toolCall: { toolCallId: 'ro', title: 'git status', kind: 'execute', rawInput: { command: 'git status' } }, options }
+    })
+    expect(due(driver)).toEqual([])
+    expect(items(driver, 'approval')[1]).toMatchObject({ title: 'git status', resolution: null })
+
+    // Dialects without readOnlyRefusal leave command permissions awaiting confirmation.
+    const defaultDriver = new AcpDriver({ ...plain, readOnlyMode: 'ask' }, 'stage', { ...OPTIONS, readOnly: true })
+    due(defaultDriver)
+    receive(defaultDriver, { id: 'plain-init', result: { protocolVersion: 1 } })
+    due(defaultDriver)
+    receive(defaultDriver, { id: 'plain-session', result: { sessionId: 'session', modes } })
+    defaultDriver.apply({ dir: 'out', at: 3, frame: defaultDriver.send('inspect').logged })
+    receive(defaultDriver, {
+      id: 23,
+      method: 'session/request_permission',
+      params: { sessionId: 'session', toolCall: { toolCallId: 'cmd', title: 'fixture-command', kind: 'execute', rawInput: { command: 'fixture-command' } }, options }
+    })
+    expect(due(defaultDriver)).toEqual([])
+    expect(items(defaultDriver, 'approval')[0]).toMatchObject({ resolution: null })
+  })
 })

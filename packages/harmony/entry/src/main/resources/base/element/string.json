@@ -881,6 +881,14 @@
       "value": "全部放行"
     },
     {
+      "name": "mode_kiro_ask",
+      "value": "监督确认"
+    },
+    {
+      "name": "mode_kiro_acceptedits",
+      "value": "自动执行"
+    },
+    {
       "name": "mode_codearts_ask",
       "value": "Build"
     },

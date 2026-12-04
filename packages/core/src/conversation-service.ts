@@ -2794,7 +2794,7 @@ export class ConversationService {
       await this.stop(id)
     }
     if (this.chats.activity(id) === null) {
-      this.store.setChatOptions(id, { permissionMode: permission, ...(mode === 'bypass' ? { allowBypass: true } : {}) })
+      this.store.setChatOptions(id, { permissionMode: permission, ...(mode === 'bypass' && agentDescriptor(conversation.agent).capabilities.bypass ? { allowBypass: true } : {}) })
       await ready()
     }
     const message = `${UNATTENDED_NOTE}\n\n${text || (images.length ? '' : SCHEDULED_GO_TEXT)}`.trim()
@@ -3029,13 +3029,16 @@ export class ConversationService {
   }
 
   // The mode a run nobody watches starts a new chat of `agent` in, by what its model takes there.
+  // Agents without a native bypass mode (e.g. Hermes, Kiro) fall back to their unattended careful
+  // mode when the global unattended preference is bypass; remaining prompts still follow run.mode.
   async unattendedStartMode(agent: AgentKind, mode: UnattendedMode, model?: string | null, providerId?: string): Promise<ChatPermissionMode> {
-    if (mode === 'bypass') return 'bypass'
+    if (mode === 'bypass' && agentDescriptor(agent).capabilities.bypass) return 'bypass'
+    const effectiveMode: UnattendedMode = mode === 'bypass' ? 'acceptEdits' : mode
     const configured = providerId ? this.providers?.get(providerId) : null
     const onProvider = Boolean(configured && providerEndpoint(configured, agent))
     const models = (await this.chatCatalog(agent, onProvider ? providerId : undefined))?.models ?? []
     const backend = await adapterOf(agent).resolveBackend?.(onProvider)
-    const permission = unattendedPermission(agent, mode, startModes(agent, models.find((each) => model ? each.id === model : each.isDefault), backend, onProvider))
+    const permission = unattendedPermission(agent, effectiveMode, startModes(agent, models.find((each) => model ? each.id === model : each.isDefault), backend, onProvider))
     if (!permission) throw new Rejection('chat-option-invalid', `${agent} has no mode a careful unattended run can work in`)
     return permission
   }
@@ -3050,10 +3053,11 @@ export class ConversationService {
 
   // The same for a conversation's chat: of the modes its stage offers, else as it would start.
   private async unattendedChatMode(conversation: Conversation, mode: UnattendedMode): Promise<ChatPermissionMode> {
-    if (mode === 'bypass') return 'bypass'
+    if (mode === 'bypass' && agentDescriptor(conversation.agent).capabilities.bypass) return 'bypass'
+    const effectiveMode: UnattendedMode = mode === 'bypass' ? 'acceptEdits' : mode
     const stage = this.store.stages(conversation.id).at(-1)
     const state = stage?.agent === conversation.agent ? this.chats.items(this.chatStage(conversation, stage)).findLast((item) => item.kind === 'state') : undefined
-    const offered = state?.kind === 'state' ? unattendedPermission(conversation.agent, mode, state.permissionModes) : null
+    const offered = state?.kind === 'state' ? unattendedPermission(conversation.agent, effectiveMode, state.permissionModes) : null
     return offered ?? this.unattendedStartMode(conversation.agent, mode, this.store.chatOptions(conversation.id)[conversation.agent]?.model, this.catalogProvider(conversation, conversation.agent))
   }
 
