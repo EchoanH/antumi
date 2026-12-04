@@ -385,6 +385,7 @@ export class AcpDriver implements ChatDriver {
   }
 
   ready(): boolean { return this.session !== null && this.setup && this.modelsRead && this.initial.size === 0 && !this.startError && !this.exited }
+  catalogComplete(): boolean { return this.catalogOnly && this.ready() && this.probeModels.length === 0 }
   failure(): string | null { return this.startError ?? (this.exited && !this.session ? `${this.name} 进程已退出` : null) }
   sessionLost(): boolean { return this.lost }
   activeTurnRef(): string | null { return this.turn?.ref ?? null }
@@ -1434,12 +1435,13 @@ export class AcpDriver implements ChatDriver {
           return
         }
         const titled = this.dialect.formFieldTitles === true
+        const described = this.dialect.formFieldDescriptions === true
         const questions = fields.map(({ field, schema, choices, many, freeTextField }) => ({
           id: field,
           header: titled ? '' : schema.title ?? '',
           question: choices.length === 0 && fields.length === 1 ? message : titled
             ? schema.title ?? schema.description ?? message
-            : fields.length > 1 ? schema.description ?? schema.title ?? message : message,
+            : described || fields.length > 1 ? schema.description ?? schema.title ?? message : message,
           options: choices.map((choice) => ({ id: choice.const, label: choice.title ?? choice.const, description: null })),
           multiSelect: many,
           freeTextField

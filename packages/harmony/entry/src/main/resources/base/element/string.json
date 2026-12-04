@@ -849,6 +849,38 @@
       "value": "全部放行"
     },
     {
+      "name": "mode_qoder_ask",
+      "value": "询问"
+    },
+    {
+      "name": "mode_qoder_acceptedits",
+      "value": "自动接受编辑"
+    },
+    {
+      "name": "mode_qoder_auto",
+      "value": "自动审查"
+    },
+    {
+      "name": "mode_qoder_bypass",
+      "value": "全部放行"
+    },
+    {
+      "name": "mode_qodercn_ask",
+      "value": "询问"
+    },
+    {
+      "name": "mode_qodercn_acceptedits",
+      "value": "自动接受编辑"
+    },
+    {
+      "name": "mode_qodercn_auto",
+      "value": "自动审查"
+    },
+    {
+      "name": "mode_qodercn_bypass",
+      "value": "全部放行"
+    },
+    {
       "name": "mode_codearts_ask",
       "value": "Build"
     },

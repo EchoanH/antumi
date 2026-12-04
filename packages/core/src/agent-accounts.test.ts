@@ -66,6 +66,11 @@ describe('AgentAccountStore', () => {
     mkdirSync(bin)
     vi.stubEnv('PATH', bin)
     vi.stubEnv('GEMINI_HOME', path.join(root, 'own-gemini'))
+    vi.stubEnv('QODER_CLI_BIN', '')
+    vi.stubEnv('QODERCN_CLI_BIN', '')
+    vi.stubEnv('QODER_CONFIG_DIR', path.join(root, 'own-qoder'))
+    vi.stubEnv('QODERCN_CONFIG_DIR', path.join(root, 'own-qodercn'))
+    vi.spyOn(os, 'homedir').mockReturnValue(root)
     signIns = []
     exits = []
     changes = []
@@ -87,8 +92,8 @@ describe('AgentAccountStore', () => {
     const accounts = store()
     await accounts.load()
     expect(accounts.list()).toMatchObject({
-      accounts: [{ id: 'default', agent: 'claude', signedIn: false }, { id: 'default', agent: 'codex', signedIn: false }, { id: 'default', agent: 'antigravity', signedIn: false }, { id: 'default', agent: 'codebuddy' }, { id: 'default', agent: 'trae' }, { id: 'default', agent: 'workbuddy', signedIn: false }],
-      active: { claude: 'default', codex: 'default', antigravity: 'default', codebuddy: 'default', trae: 'default', workbuddy: 'default' },
+      accounts: [{ id: 'default', agent: 'claude', signedIn: false }, { id: 'default', agent: 'codex', signedIn: false }, { id: 'default', agent: 'antigravity', signedIn: false }, { id: 'default', agent: 'codebuddy' }, { id: 'default', agent: 'trae' }, { id: 'default', agent: 'workbuddy', signedIn: false }, { id: 'default', agent: 'qoder', signedIn: false }, { id: 'default', agent: 'qodercn', signedIn: false }],
+      active: { claude: 'default', codex: 'default', antigravity: 'default', codebuddy: 'default', trae: 'default', workbuddy: 'default', qoder: 'default', qodercn: 'default' },
       autoSwitch: true
     })
     expect(await accounts.launch('claude')).toEqual({ id: 'default', env: null })

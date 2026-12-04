@@ -693,6 +693,8 @@ Hermes Agent 使用官方 `hermes acp` 和通用 ACP driver，几乎只用标准
 
 MiniMax Code 的 ACP 会话模式和工具权限互相独立。适配器通过 `permissionMode` 配置项设置审批策略；新会话默认请求 Ask，并等 CLI 确认后才发送消息。见 [MiniMax Code](MINIMAX-CODE.md)。
 
+Qoder（国际版 `qoder`）与 Qoder CN（国内版 `qodercn`）注册为两个独立 Agent，但共用同一份 Qoder ACP dialect、CLI 探测、多账号隔离和适配器工厂（`agents/qoder/`），复用通用 ACP driver。两个版本分别使用 `QODER_CONFIG_DIR`（默认 `~/.qoder`）与 `QODERCN_CONFIG_DIR`（默认 `~/.qoder-cn`），凭据与配置完全隔离；Windows 上跳过官方安装器放在 `entry/` 里的 `.cmd` 分发器，直接以 argv 启动原生 `qodercli.exe` / `qoderclicn.exe`。权限映射 `default` / `acceptEdits` / `auto` / `yolo`，不声明 `plan` 与 `readOnly`；`AskUserQuestion` 走 `elicitation/create` 表单并由 `formFieldDescriptions` 读取字段 `description` 作为题干；技能通过 `--plugin-dir` 注入，恢复走 `session/resume`。见 [Qoder](QODER.md)。
+
 ### 项目 Star
 
 设置 → 支持与反馈集中提供项目地址、GitHub Star 和 GitHub Issues 反馈入口，交流尚未开放时显示文字占位；关于页保留版本、更新、连接状态、Git 与快捷键。支持页可查询并为 `flyhero/antumi` 点 Star。desktop 仅调用 `support.starStatus` / `support.star`，通过 `project-star` 能力判断 core 是否支持；旧 core 只提供 GitHub 网页入口。状态不写入本机偏好，进入支持页或返回窗口时自动检查，以 GitHub 的响应为准，不提供手动检测按钮。

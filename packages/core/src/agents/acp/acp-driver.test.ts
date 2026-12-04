@@ -656,4 +656,64 @@ describe('ACP takeover edge cases', () => {
     expect(() => driver.steer('look', [image])).toThrow(expect.objectContaining({ reason: 'chat-prompt-too-large' }))
     expect(driver.steer('short').wire).toMatchObject({ id: 'plain-steer-1', method: 'session/prompt' })
   })
+
+  it('uses schema.description as the question prompt when formFieldDescriptions is enabled', () => {
+    const driver = new AcpDriver({ ...plain, formQuestions: true, formFieldDescriptions: true }, 'stage', OPTIONS)
+    due(driver)
+    receive(driver, { id: 'plain-init', result: { protocolVersion: 1 } })
+    due(driver)
+    receive(driver, { id: 'plain-session', result: { sessionId: 'session', modes } })
+    driver.apply({ dir: 'out', at: 3, frame: driver.send('ask').logged, ref: 'r1' })
+    receive(driver, {
+      id: 'q-desc',
+      method: 'elicitation/create',
+      params: {
+        mode: 'form',
+        sessionId: 'session',
+        message: 'Answer Questions',
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            q0: {
+              type: 'string',
+              title: 'Framework',
+              description: 'Which test runner should we use?',
+              oneOf: [{ const: 'Vitest', title: 'Vitest' }, { const: 'Jest', title: 'Jest' }]
+            }
+          }
+        }
+      }
+    })
+    expect(items(driver, 'question')[0]).toMatchObject({
+      questions: [{ id: 'q0', header: 'Framework', question: 'Which test runner should we use?', options: [{ id: 'Vitest', label: 'Vitest' }, { id: 'Jest', label: 'Jest' }] }]
+    })
+  })
+
+  it('reports catalogComplete only once a catalogOnly probe has finished its model reads', () => {
+    const driver = new AcpDriver(plain, 'catalog', OPTIONS, true)
+    expect(driver.catalogComplete()).toBe(false)
+    due(driver)
+    receive(driver, { id: 'plain-init', result: { protocolVersion: 1 } })
+    due(driver)
+    const configFor = (model: string, efforts: string[]) => ({
+      configOptions: [
+        { id: 'model', name: 'Model', category: 'model', currentValue: model, options: [{ value: 'auto', name: 'Auto' }, { value: 'pro', name: 'Pro' }] },
+        ...(efforts.length ? [{ id: 'reasoning_effort', name: 'Effort', category: 'thought_level', currentValue: efforts[0], options: efforts.map((v) => ({ value: v, name: v })) }] : [])
+      ]
+    })
+    receive(driver, { id: 'plain-session', result: { sessionId: 'session', ...configFor('auto', []) } })
+    expect(driver.catalogComplete()).toBe(false)
+    const probe1 = due(driver)
+    expect(probe1).toMatchObject([{ method: 'session/set_config_option', params: { configId: 'model', value: 'pro' } }])
+    receive(driver, { id: Request.parse(probe1[0]).id, result: configFor('pro', ['low', 'high']) })
+    expect(driver.catalogComplete()).toBe(true)
+
+    const chatDriver = new AcpDriver(plain, 'stage', OPTIONS, false)
+    due(chatDriver)
+    receive(chatDriver, { id: 'plain-init', result: { protocolVersion: 1 } })
+    due(chatDriver)
+    receive(chatDriver, { id: 'plain-session', result: { sessionId: 'session', modes } })
+    expect(chatDriver.ready()).toBe(true)
+    expect(chatDriver.catalogComplete()).toBe(false)
+  })
 })

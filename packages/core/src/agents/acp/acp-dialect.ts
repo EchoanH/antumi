@@ -63,6 +63,9 @@ export interface AcpDialect {
   formApproval?(params: unknown): { tool: string; title: string; detail: string | null; field: string; allow: string; allowForSession?: string; deny: string } | null
   // Its question forms say nothing of their own ("Fill in the form"): each field's title is its question.
   readonly formFieldTitles?: boolean
+  // Its question forms carry a generic message ("Answer Questions") and put each question in the field's
+  // description, with its title as the short header.
+  readonly formFieldDescriptions?: boolean
   // The suffix of a form field that takes a question's custom answer.
   readonly formOtherSuffix?: string
   // The words for a failed prompt, from the detail its error carries (data.message or data.details).
