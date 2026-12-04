@@ -128,6 +128,20 @@ declare global {
       localPathForFile?(file: File): string
       putDropped?(path: string): Promise<unknown>
       setBackendLocation?(location: unknown): Promise<unknown>
+      // Built-in voice input (main/voice); absent from a main older than the renderer.
+      voiceInstallState?(customModelDir?: string | null): Promise<unknown>
+      voiceInstallStart?(request: unknown, customModelDir?: string | null): Promise<unknown>
+      voiceInstallCancel?(): Promise<unknown>
+      voiceUninstall?(): Promise<unknown>
+      voicePickModelDir?(): Promise<unknown>
+      voiceSecretState?(preset: string): Promise<unknown>
+      voiceSaveApiKey?(request: unknown): Promise<unknown>
+      voiceTestApi?(request: unknown): Promise<unknown>
+      voiceApiQuota?(request: unknown): Promise<unknown>
+      voiceEnsurePermission?(): Promise<unknown>
+      voiceTranscribe?(request: unknown): Promise<unknown>
+      voiceOpenExternal?(url: string): Promise<unknown>
+      onVoiceInstallState?(listener: (state: unknown) => void): () => void
     }
   }
 }

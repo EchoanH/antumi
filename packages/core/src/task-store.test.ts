@@ -435,6 +435,21 @@ describe('TaskStore migrations', () => {
     conversations.close()
   })
 
+  it('keeps existing routines in independent conversation mode on upgrade', () => {
+    const raw = new DatabaseSync(file)
+    const upgrade = MIGRATIONS.findIndex((sql) => sql.includes('ADD COLUMN conversation_mode'))
+    applyLegacyMigrations(raw, MIGRATIONS.slice(0, upgrade))
+    raw.prepare("INSERT INTO routines (id, title, schedule, target, created_at, updated_at) VALUES ('routine', 'Daily', '{}', '{}', 1, 1)").run()
+    raw.close()
+    new TaskStore(file).close()
+
+    const schema = new DatabaseSync(file)
+    try {
+      expect(schema.prepare('SELECT id, conversation_mode AS mode, conversation_id AS conversationId FROM routines').get())
+        .toEqual({ id: 'routine', mode: 'new', conversationId: null })
+    } finally { schema.close() }
+  })
+
   it('keeps the issue a conversation looks into, and reads an unreadable one as none', () => {
     new TaskStore(file).close()
     const conversations = new ConversationStore(file)

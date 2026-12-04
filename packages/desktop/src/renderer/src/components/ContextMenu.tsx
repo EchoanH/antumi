@@ -29,7 +29,7 @@ export function originScrollers(origin: Nested | null | undefined): ReadonlySet<
 }
 
 const EDGE = 8
-const ITEMS = ':scope > [role^="menuitem"]:not(:disabled)'
+const ITEMS = ':scope > [role^="menuitem"]:not(:disabled), :scope > [data-menu-scroll] > [role^="menuitem"]:not(:disabled)'
 
 export function menuPortalHost(
   origin: { closest(selector: string): Element | null } | null | undefined,
@@ -82,10 +82,14 @@ export function liftMenuPopover(element: {
   }
 }
 
+export function menuItems<T = HTMLElement>(menu: { querySelectorAll(selector: string): Iterable<T> }): T[] {
+  return [...menu.querySelectorAll(ITEMS)]
+}
+
 // The items of whichever menu (or open submenu) holds the focus.
 function focusedMenuItems(root: HTMLElement): HTMLElement[] {
   const menu = document.activeElement?.closest<HTMLElement>('[role="menu"]')
-  return [...(menu && root.contains(menu) ? menu : root).querySelectorAll<HTMLElement>(ITEMS)]
+  return menuItems<HTMLElement>(menu && root.contains(menu) ? menu : root)
 }
 
 // A menu at a point: the pointer for a right-click, or under a button with `align: 'end'`; with

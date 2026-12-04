@@ -8,6 +8,7 @@ import {
   nextOccurrence,
   rankAgents,
   Routine,
+  RoutineConversationMode,
   RoutineSchedule,
   RoutineTarget,
   type AgentKind,
@@ -15,34 +16,41 @@ import {
   type ChatItem,
   type Conversation,
   type RoutineFields,
+  type RoutineSummary,
   type ScheduledRun
 } from '@antumi/protocol'
 import { adapterOf, checkUnattended } from './agents'
+import { turnReply } from './chat-items'
 import type { ConversationService } from './conversation-service'
 import { Rejection } from './rejection'
 import type { ScheduleService } from './schedule-service'
 
 const SELECT = `SELECT id, title, enabled, schedule, target, next_run_at AS nextRunAt, last_fired_at AS lastFiredAt,
-  created_at AS createdAt, updated_at AS updatedAt FROM routines`
+  conversation_mode AS conversationMode, conversation_id AS conversationId, created_at AS createdAt, updated_at AS updatedAt FROM routines`
 
 type Row = Omit<Routine, 'unread' | 'lastRun'>
 
 export type RoutineDeps = {
   schedules: Pick<ScheduleService,
     'insertRoutineRun' | 'recordSkippedRun' | 'hasBlockingRun' | 'unfinishedRoutineRuns' | 'runsFor' | 'lastRunFor' | 'unreadCount'
-    | 'markFinished' | 'markSeen' | 'markAllSeen' | 'cancelRoutineRuns' | 'deleteRoutineRuns' | 'runNow' | 'openFor' | 'find'>
-  conversations: Pick<ConversationService, 'get' | 'chatPage' | 'clearRoutine'>
+    | 'markFinished' | 'markSeen' | 'markConversationSeen' | 'markAllSeen' | 'cancelRoutineRuns' | 'deleteRoutineRuns' | 'runNow' | 'openFor' | 'routineRunForTurn'>
+  conversations: Pick<ConversationService, 'get' | 'chatPage' | 'clearRoutine' | 'agentIdle' | 'turnReply' | 'activeTurnRef'>
   usage: { list(): AgentUsage[] }
   emit: (routines: Routine[]) => void
 }
 
-// Rules that start a run on a schedule. Each time one comes due, a run is made for the latest
-// occurrence (a computer that slept through several makes up for one) unless a run of it is
-// still at work, which is noted instead; the ScheduleService starts the run when quota allows.
-// The run's conversation carries the run's id, and its turn, ending, settles the run: by the
-// turn item named after the run's message (or the resume that carried it on after a usage
-// limit), or by the agent asking something. Where no turn item comes (the agent was lost with
-// the daemon, the resume failed), the run is settled from the conversation's log on the next pass.
+// The phone receives a summary of the latest run and fetches the actual results by page.
+export function routineSummary({ id, title, enabled, schedule, nextRunAt, conversationMode, conversationId, lastRun }: Routine): RoutineSummary {
+  const summary = { id, title, enabled, schedule, nextRunAt, conversationMode, conversationId }
+  if (!lastRun) return { ...summary, lastRun: null }
+  const { result: _result, ...run } = lastRun
+  return { ...summary, lastRun: run }
+}
+
+const RESULT_CHARS = 4000
+
+// Makes the scheduled runs for each routine that comes due. Each run has its own message ref,
+// even when it shares a conversation with all the others.
 export class RoutineService {
   private readonly db: DatabaseSync
   private pending: ReturnType<typeof setTimeout> | null = null
@@ -83,11 +91,13 @@ export class RoutineService {
   create(fields: RoutineFields): Routine {
     const { title, schedule, target } = this.check(fields)
     const enabled = fields.enabled ?? true
+    const conversationMode = fields.conversationMode ?? 'new'
     const id = randomUUID()
     const at = this.now()
-    this.db.prepare(`INSERT INTO routines (id, title, enabled, schedule, target, next_run_at, last_fired_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`)
-      .run(id, title, Number(enabled), JSON.stringify(schedule), JSON.stringify(target), enabled ? nextOccurrence(schedule, at) : null, at, at)
+    this.db.prepare(`INSERT INTO routines (id, title, enabled, schedule, target, conversation_mode, conversation_id, next_run_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, title, Number(enabled), JSON.stringify(schedule), JSON.stringify(target), conversationMode,
+        conversationMode === 'reuse' ? randomUUID() : null, enabled ? nextOccurrence(schedule, at) : null, at, at)
     this.announce()
     return this.found(id)
   }
@@ -95,14 +105,32 @@ export class RoutineService {
   // A changed schedule starts over from now; pausing drops the runs still waiting.
   update(id: string, patch: Partial<RoutineFields>): Routine {
     const current = this.found(id)
+    const conversationMode = patch.conversationMode ?? current.conversationMode ?? 'new'
     const { title, schedule, target } = this.check({ title: current.title, schedule: current.schedule, target: current.target, ...patch })
     const enabled = patch.enabled ?? current.enabled
-    const values: Record<string, SQLInputValue> = { title, schedule: JSON.stringify(schedule), target: JSON.stringify(target), enabled: Number(enabled) }
+    const before = current.target
+    // A tracked conversation was launched with these settings; edits to the prompt or time
+    // can keep its context. A different workspace or agent configuration starts a new history.
+    const sameLaunch = before.agent === target.agent && before.model === target.model && before.effort === target.effort
+      && (before.modelProvider ?? null) === (target.modelProvider ?? null)
+      && before.projectPaths.length === target.projectPaths.length && before.projectPaths.every((path, index) => path === target.projectPaths[index])
+    const conversationId = conversationMode === 'reuse' ? (sameLaunch && current.conversationId) || randomUUID() : null
+    const values: Record<string, SQLInputValue> = {
+      title, schedule: JSON.stringify(schedule), target: JSON.stringify(target), enabled: Number(enabled),
+      conversation_mode: conversationMode, conversation_id: conversationId
+    }
     if (patch.schedule !== undefined || patch.enabled !== undefined) values.next_run_at = enabled ? nextOccurrence(schedule, this.now()) : null
     this.write(id, values)
     if (current.enabled && !enabled) this.deps.schedules.cancelRoutineRuns(id, 'routine-paused')
     this.announce()
     return this.found(id)
+  }
+
+  conversationDeleted(id: string): void {
+    const routine = this.db.prepare('SELECT id FROM routines WHERE conversation_id = ?').get(id)
+    if (!routine) return
+    this.write(String(routine.id), { conversation_id: randomUUID() })
+    this.announce()
   }
 
   // Its runs and their history go with it; the conversations they opened stay, as the user's own.
@@ -119,7 +147,7 @@ export class RoutineService {
   // while a run of it is still at work.
   async runNow(id: string): Promise<ScheduledRun> {
     const routine = this.found(id)
-    if (this.deps.schedules.hasBlockingRun(id)) throw new Rejection('previous-running', 'the last run of this routine has not ended')
+    if (this.previousRunning(routine)) throw new Rejection('previous-running', 'the last run of this routine has not ended')
     const run = this.deps.schedules.insertRoutineRun(routine, this.now(), this.agentFor(routine))
     if (!run) throw new Rejection('schedule-busy', 'a run for this moment already exists')
     this.write(id, { last_fired_at: this.now() })
@@ -133,6 +161,10 @@ export class RoutineService {
 
   markSeen(runId: string): void {
     this.deps.schedules.markSeen(runId)
+  }
+
+  markConversationSeen(id: string): void {
+    if (this.deps.schedules.markConversationSeen(id)) this.announce()
   }
 
   markAllSeen(id: string): void {
@@ -165,7 +197,7 @@ export class RoutineService {
       const dueAt = latestOccurrenceAtOrBefore(routine.schedule, now) ?? routine.nextRunAt ?? now
       const described = this.describe(routine)
       const agent = this.agentFor(described)
-      if (this.deps.schedules.hasBlockingRun(routine.id)) this.deps.schedules.recordSkippedRun(described, dueAt, 'previous-running', agent)
+      if (this.previousRunning(described)) this.deps.schedules.recordSkippedRun(described, dueAt, 'previous-running', agent)
       else this.deps.schedules.insertRoutineRun(described, dueAt, agent)
       this.write(routine.id, { next_run_at: nextOccurrence(routine.schedule, now), last_fired_at: now })
     }
@@ -176,19 +208,23 @@ export class RoutineService {
   // own, or a resume's) settles the run, unless it ended on the usage limit, which a resume
   // will carry on from.
   observe(conversationId: string, items: readonly ChatItem[]): void {
-    const run = this.deps.schedules.find(conversationId)
-    if (!run?.routineId) return
     for (const item of items) {
       if (item.kind !== 'turn' || !item.id.startsWith('turn:schedule:')) continue
       const limited = items.some((each) => each.kind === 'usageLimit' && each.id === item.id.replace(/^turn:/, 'limit:'))
       if (limited) continue
-      this.deps.schedules.markFinished(run.id, item.state, item.at, item.state === 'completed' ? null : item.error)
+      const run = this.deps.schedules.routineRunForTurn(conversationId, item.id)
+      if (!run || (run.finishedAt != null && run.outcome !== 'awaiting')) continue
+      this.finishTurn(run.id, item, this.deps.conversations.turnReply(conversationId, item))
     }
   }
 
   // An agent asking is as far as an unattended run gets: the user should look.
   conversationChanged(conversation: Conversation): void {
-    if (conversation.routineId && conversation.chat?.turn === 'awaiting') this.deps.schedules.markFinished(conversation.id, 'awaiting', this.now())
+    if (!conversation.routineId || conversation.chat?.turn !== 'awaiting') return
+    const ref = this.deps.conversations.activeTurnRef(conversation.id)
+    if (!ref) return
+    const run = this.deps.schedules.routineRunForTurn(conversation.id, 'turn:' + ref)
+    if (run) this.deps.schedules.markFinished(run.id, 'awaiting', this.now())
   }
 
   // A run of a routine changed in the scheduler's hands; the routines are read out again, once,
@@ -197,25 +233,39 @@ export class RoutineService {
     this.announce()
   }
 
-  // Started runs that have not settled, whose agent is gone with no resume coming: settled from
-  // the log where a scheduled turn ended, else as lost.
+  // Recover turns saved to the log before the run was settled. Mark them lost only if their
+  // agent is gone and no resume is coming.
   private reconcile(): void {
     for (const run of this.deps.schedules.unfinishedRoutineRuns()) {
-      const conversation = this.conversation(run.id)
+      const conversation = run.conversationId ? this.conversation(run.conversationId) : null
       if (!conversation) {
         this.deps.schedules.markFinished(run.id, 'interrupted', this.now(), 'conversation-not-found')
         continue
       }
-      if (conversation.chat) continue
-      if (this.deps.schedules.openFor(run.id).some((each) => each.target.kind === 'resume')) continue
-      const ended = this.deps.conversations.chatPage(run.id).items.findLast((item) => item.kind === 'turn' && item.id.startsWith('turn:schedule:'))
-      if (ended?.kind === 'turn') this.deps.schedules.markFinished(run.id, ended.state, ended.at, ended.state === 'completed' ? null : ended.error)
-      else this.deps.schedules.markFinished(run.id, 'interrupted', this.now(), 'agent-lost')
+      if (conversation.chat && conversation.chat.turn !== 'idle') continue
+      if (this.deps.schedules.openFor(conversation.id).some(({ target }) =>
+        target.kind === 'resume' || (target.kind === 'conversation' && target.resumes))) continue
+      const items = this.deps.conversations.chatPage(conversation.id).items
+      const ended = items.findLast((item) => item.kind === 'turn' && item.id.startsWith('turn:schedule:')
+        && this.deps.schedules.routineRunForTurn(conversation.id, item.id)?.id === run.id)
+      if (ended?.kind === 'turn') this.finishTurn(run.id, ended, turnReply(items, ended))
+      else if (!conversation.sessionId) this.deps.schedules.markFinished(run.id, 'interrupted', this.now(), 'agent-lost')
     }
   }
 
+  private finishTurn(id: string, turn: Extract<ChatItem, { kind: 'turn' }>, reply: string): void {
+    this.deps.schedules.markFinished(id, turn.state, turn.at, turn.state === 'completed' ? null : turn.error, reply.slice(0, RESULT_CHARS) || null)
+  }
+
+  private previousRunning(routine: Routine): boolean {
+    if (this.deps.schedules.hasBlockingRun(routine.id)) return true
+    const conversation = routine.conversationId ? this.conversation(routine.conversationId) : null
+    return Boolean(conversation && (conversation.starting || conversation.chat?.request || (conversation.sessionId && !this.deps.conversations.agentIdle(conversation.id))))
+  }
+
   private agentFor(routine: Routine): AgentKind {
-    return routine.target.agent === 'auto' ? this.pickAgent(routine) : routine.target.agent
+    const conversation = routine.conversationId ? this.conversation(routine.conversationId) : null
+    return conversation?.agent ?? this.pickAgent(routine)
   }
 
   private check(fields: RoutineFields): Pick<RoutineFields, 'title' | 'schedule' | 'target'> {
@@ -274,6 +324,8 @@ export class RoutineService {
       }
       return [{
         id: String(raw.id), title: String(raw.title), enabled: Boolean(raw.enabled), schedule: schedule.data, target: target.data,
+        conversationMode: RoutineConversationMode.parse(raw.conversationMode),
+        conversationId: raw.conversationId === null ? null : String(raw.conversationId),
         nextRunAt: raw.nextRunAt === null ? null : Number(raw.nextRunAt), lastFiredAt: raw.lastFiredAt === null ? null : Number(raw.lastFiredAt),
         createdAt: Number(raw.createdAt), updatedAt: Number(raw.updatedAt)
       }]

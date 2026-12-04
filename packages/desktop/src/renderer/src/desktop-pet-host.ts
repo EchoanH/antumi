@@ -57,7 +57,7 @@ export function startDesktopPetHost(): () => void {
       else if (next.splitPanes !== prev.splitPanes) viewing()
     }),
     useCore.subscribe((next, prev) => {
-      if (next.conversations !== prev.conversations || next.tasks !== prev.tasks || next.unseen !== prev.unseen) attention()
+      if (next.conversations !== prev.conversations || next.tasks !== prev.tasks || next.unseen !== prev.unseen || next.squadRuns !== prev.squadRuns) attention()
       if (
         next.section !== prev.section ||
         next.selectedConversationId !== prev.selectedConversationId ||

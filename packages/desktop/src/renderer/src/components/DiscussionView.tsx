@@ -22,6 +22,8 @@ import { CopyButton } from './CopyButton'
 import { ChatFind, useChatFindState } from './ChatFind'
 import { DiscussionAttachments, useDiscussionAttachments } from './DiscussionAttachments'
 import { askConfirm } from '../confirm-dialog'
+import { useVoiceInput } from '../voice/use-voice-input'
+import { VoiceErrorNotice, VoiceInputButton, VoicePreviewBar } from './VoiceInputButton'
 
 const ACTIONS: Array<{ action: DiscussionAction; label: string; hint: string }> = localized(() => ([
   { action: 'pause', label: t('DiscussionView.pause'), hint: t('DiscussionView.pauseAfterThisRoundFinishes') },
@@ -486,6 +488,7 @@ export function DiscussionView({ id }: { id: string }) {
   const topicsSupported = useDiscussionTopicsSupported()
   // An archived group is read-only until it is taken out again.
   const archived = (discussion?.archivedAt ?? null) !== null
+  const voice = useVoiceInput({ textarea: input, setText, disabled: archived || busy, hidden: archived, resetKey: id })
   const attachments = useDiscussionAttachments(busy || archived)
   // Archived before it loaded is not archived just now.
   const membersEditable = useDiscussionMembersSupported() && !archived && !stepwise(discussion?.format)
@@ -514,7 +517,7 @@ export function DiscussionView({ id }: { id: string }) {
   const steps = stepwise(discussion.format)
   // In a review names wait until nothing is out, so no reviewer sees another's review.
   const mentionBlocked = mentions.length > 0 && checkDiscussionMention(discussion) !== null
-  const canSend = !archived && !busy && !attachments.waiting && (!attachments.hasAttachments || attachments.enabled)
+  const canSend = !archived && !busy && !voice.active && !attachments.waiting && (!attachments.hasAttachments || attachments.enabled)
     && (text.trim() !== '' || attachments.hasAttachments) && busyNamed.length === 0 && !mentionBlocked && !(asTopic && topicBlocked)
   const chairId = discussion.chairId
 
@@ -642,12 +645,14 @@ export function DiscussionView({ id }: { id: string }) {
                   mentionMenu.track(event.target)
                 }}
                 onKeyDown={(event) => {
-                  if (mentionMenu.onKeyDown(event)) return
+                  if (voice.onKeyDown(event) || mentionMenu.onKeyDown(event)) return
                   if (!sendsMessage(event)) return
                   event.preventDefault()
                   void send()
                 }}
               />
+              <VoicePreviewBar voice={voice} />
+              <VoiceErrorNotice voice={voice} />
               <div className="chat-options">
                 {attachments.picker}
                 {topicsSupported && !steps && (
@@ -679,6 +684,7 @@ export function DiscussionView({ id }: { id: string }) {
                 {mentionBlocked && <span className="chat-options-note muted">{t('DiscussionView.namesWaitForTheReview')}</span>}
                 {busyNamed.length > 0 && <span className="chat-options-note muted">{tr('DiscussionView.isStillSpeakingWaitBeforeAskingAgain', { value1: busyNamed.map((member) => member.name).join('、') })}</span>}
                 <span className="chat-dock-spacer" />
+                <VoiceInputButton voice={voice} />
                 <button type="button" className="chat-input-button" aria-label={sendLabel} data-tooltip={sendLabel} data-tooltip-side="top-end" disabled={!canSend} onClick={() => void send()}>
                   <EnterIcon />
                 </button>

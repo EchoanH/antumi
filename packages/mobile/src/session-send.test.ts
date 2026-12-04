@@ -44,7 +44,7 @@ describe('submitting a phone draft', () => {
 
 describe('phone provider preferences', () => {
   it('keeps defaults separate per computer and retains explicit native configuration', async () => {
-    useSession.setState({ current: 'computer-a', settings: { lock: false, backgroundConnection: false, conversationAlerts: false } })
+    useSession.setState({ current: 'computer-a' })
     await rememberProvider('claude', 'gateway-a')
     useSession.setState({ current: 'computer-b' })
     await rememberProvider('claude', null)

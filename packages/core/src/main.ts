@@ -71,7 +71,7 @@ import { GitFavoriteStore } from './git-favorite-store'
 import { joinLinks, TaskStore } from './task-store'
 import { UsageLimitResumes } from './usage-limit-resume'
 import { ScheduleService } from './schedule-service'
-import { RoutineService } from './routine-service'
+import { RoutineService, routineSummary } from './routine-service'
 import { UsageService } from './usage-service'
 import { UsageAnalytics } from './usage-analytics'
 import type { ScanRoot } from './usage-scan'
@@ -263,6 +263,7 @@ const conversations = new ConversationService(
       mobile.conversationDeleted(event.id)
       smallModels.interruptConversation(event.id)
       schedules.conversationDeleted(event.id)
+      routines.conversationDeleted(event.id)
       sources.tasksChanged()
       todos.drop(event.id)
       memoryNotes.forget(event.id)
@@ -698,7 +699,10 @@ const routines = new RoutineService(paths.database, {
   schedules,
   conversations,
   usage: standingUsage,
-  emit: (list) => server?.broadcast('routines.changed', { routines: list })
+  emit: (list) => {
+    server?.broadcast('routines.changed', { routines: list })
+    server?.broadcast('mobile.routinesChanged', { routines: list.map(routineSummary) })
+  }
 })
 
 // Group chats run their members as conversations; built after them, called only once one changes.

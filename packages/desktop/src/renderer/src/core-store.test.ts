@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AgentProfile, Discussion, Task, createRpcClient, type Conversation, type RpcConnection } from '@antumi/protocol'
+import { AgentProfile, Discussion, Squad, SquadRun, Task, createRpcClient, type Conversation, type RpcConnection } from '@antumi/protocol'
 import { actionableItems } from './attention'
 import {
   conversationDraftKey, reusableAgentAccount, reusableAgentProfile, openAttentionItem, openConversationDraft, selectConversation, selectTask, openOverview, openGit, setGitLocation, setGitMaximized, toggleGitPanel, toggleFilesPanel, setFilesMaximized, toggleBrowserPanel, filesContext, setOverviewFilter, setOverviewScroll, setOverviewView, setRoutinesOpen,
@@ -311,6 +311,30 @@ describe('overview navigation', () => {
     useCore.setState((state) => ({ conversations: { ...state.conversations, child: { ...chat, id: 'child', parentConversationId: 'chat' } } }))
     openConversationTarget('child')
     expect(useCore.getState()).toMatchObject({ section: 'conversations', selectedConversationId: 'chat' })
+    // A squad member's request opens its task with that member's chat panel focused.
+    const squad = Squad.parse({
+      id: '00000000-0000-4000-8000-000000000010', name: 'Squad', leaderId: '00000000-0000-4000-8000-000000000011',
+      members: [
+        { id: '00000000-0000-4000-8000-000000000011', name: 'Leader', agent: 'claude', capability: 'readOnly' },
+        { id: '00000000-0000-4000-8000-000000000012', name: 'Worker', agent: 'codex', capability: 'develop' }
+      ],
+      archivedAt: null, createdAt: 0, updatedAt: 0
+    })
+    const runId = '00000000-0000-4000-8000-000000000013'
+    const leaderId = '00000000-0000-4000-8000-000000000015'
+    const memberId = '00000000-0000-4000-8000-000000000016'
+    const squadRun = SquadRun.parse({
+      id: runId, taskId: task.id, squad, leaderConversationId: leaderId, state: 'running',
+      permissionMode: 'ask', allowBypass: false, summary: null, createdAt: 0, updatedAt: 0,
+      works: [{ id: '00000000-0000-4000-8000-000000000014', memberId: '00000000-0000-4000-8000-000000000012', conversationId: memberId, instruction: 'do', capability: 'develop', state: 'awaiting', result: null, error: null, delivered: false, createdAt: 0, updatedAt: 0 }]
+    })
+    useCore.setState((state) => ({
+      tasks: { ...state.tasks, [task.id]: { ...task, squadId: squad.id, conversationId: leaderId } },
+      squadRuns: { [runId]: squadRun },
+      conversations: { ...state.conversations, [memberId]: { ...chat, id: memberId, taskId: null, squadRunId: runId } }
+    }))
+    openConversationTarget(memberId)
+    expect(useCore.getState()).toMatchObject({ section: 'tasks', selectedId: task.id, view: 'chat', taskMemberConversationId: memberId })
   })
 
   it('goes back to the task board, not the overview, when a task closes', () => {

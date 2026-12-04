@@ -99,11 +99,12 @@ export function RequestPopup() {
   const [picked, setPicked] = useState<string | null>(null)
   const tasks = useCore((s) => s.tasks)
   const conversations = useCore((s) => s.conversations)
+  const squadRuns = useCore((s) => s.squadRuns)
   const error = useCore((s) => s.error)
   const fontSize = usePreferences((s) => s.chatFontSize)
-  const queue = useMemo(() => popupQueue({ tasks, conversations }, closed), [tasks, conversations, closed, getLocale()])
+  const queue = useMemo(() => popupQueue({ tasks, conversations, squadRuns }, closed), [tasks, conversations, squadRuns, closed, getLocale()])
   const unseen = useUnseen()
-  const activity = useMemo(() => (always ? islandActivity({ tasks, conversations }, unseen) : []), [always, tasks, conversations, unseen, getLocale()])
+  const activity = useMemo(() => (always ? islandActivity({ tasks, conversations, squadRuns }, unseen) : []), [always, tasks, conversations, squadRuns, unseen, getLocale()])
   const at = Math.max(0, queue.findIndex((each) => each.conversationId === picked))
   // Keep the selected request mounted when folded so its unfinished answer survives Escape.
   const entry = queue[at]

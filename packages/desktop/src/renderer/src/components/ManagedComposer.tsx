@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { RpcError, type Conversation } from '@antumi/protocol'
 import { composerDraft, EMPTY_DRAFT, saveComposerDraft } from '../composer-drafts'
 import { useCore } from '../core-store'
@@ -7,7 +7,9 @@ import { currentShortcutLabel } from '../keyboard-shortcuts'
 import { reasonText } from '../labels'
 import type { ManagedInput } from '../managed-input'
 import { usePreferences } from '../preferences'
+import { useVoiceInput } from '../voice/use-voice-input'
 import { sendsMessage, steersMessage } from './ChatComposer'
+import { VoiceErrorNotice, VoiceInputButton, VoicePreviewBar } from './VoiceInputButton'
 
 // Why the message did not go, in words for someone who still holds it.
 function refusal(error: unknown): string {
@@ -26,11 +28,21 @@ export function ManagedComposer({ conversation, way }: { conversation: Conversat
   const [text, setText] = useState(() => composerDraft(draftKey).text)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const updateText = useCallback((next: string | ((current: string) => string)) => {
+    setText((current) => {
+      const value = typeof next === 'function' ? next(current) : next
+      saveComposerDraft(draftKey, { ...EMPTY_DRAFT, text: value })
+      return value
+    })
+    setFailed(null)
+  }, [draftKey])
+  const voice = useVoiceInput({ textarea: inputRef, setText: updateText, disabled: busy, resetKey: id })
   const sendKey = currentShortcutLabel('send-message', usePreferences((state) => state.panelShortcuts))
   const said = text.trim()
   const send = async () => {
     const { rpc } = useCore.getState()
-    if (busy || !said || !rpc) return
+    if (busy || voice.active || !said || !rpc) return
     setBusy(true)
     setFailed(null)
     try {
@@ -48,26 +60,27 @@ export function ManagedComposer({ conversation, way }: { conversation: Conversat
   return (
     <div className="chat-input-card managed-composer" data-way={way} data-working>
       <textarea
+        ref={inputRef}
         className="chat-input"
         aria-label={t('ManagedComposer.messageToMember')}
         placeholder={t(way === 'redirect' ? 'ManagedComposer.redirectPlaceholder' : 'ManagedComposer.steerPlaceholder', { keys: sendKey ? `（${sendKey}）` : '' })}
         value={text}
         readOnly={busy}
-        onChange={(event) => {
-          setText(event.target.value)
-          setFailed(null)
-          saveComposerDraft(draftKey, { ...EMPTY_DRAFT, text: event.target.value })
-        }}
+        onChange={(event) => updateText(event.target.value)}
         onKeyDown={(event) => {
+          if (voice.onKeyDown(event)) return
           if (!sendsMessage(event) && !steersMessage(event)) return
           event.preventDefault()
           void send()
         }}
       />
+      <VoicePreviewBar voice={voice} />
+      <VoiceErrorNotice voice={voice} />
       <div className="chat-options">
         <span className="chat-options-note managed-composer-note" role="status" data-failed={failed ? true : undefined}>{failed ?? t(way === 'redirect' ? 'ManagedComposer.redirectHint' : 'ManagedComposer.steerHint')}</span>
         <span className="chat-dock-spacer" />
-        <button type="button" className="button ghost chat-steer-button" disabled={busy || !said} onClick={() => void send()}>{t(way === 'redirect' ? 'ManagedComposer.redirect' : 'ChatComposer.insertNow')}</button>
+        <VoiceInputButton voice={voice} />
+        <button type="button" className="button ghost chat-steer-button" disabled={busy || voice.active || !said} onClick={() => void send()}>{t(way === 'redirect' ? 'ManagedComposer.redirect' : 'ChatComposer.insertNow')}</button>
       </div>
     </div>
   )

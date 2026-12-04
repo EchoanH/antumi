@@ -200,5 +200,22 @@ contextBridge.exposeInMainWorld('antumi', {
     const handler = (_event: IpcRendererEvent, shortcut: unknown) => listener(shortcut)
     ipcRenderer.on('antumi:panel-shortcut', handler)
     return () => ipcRenderer.removeListener('antumi:panel-shortcut', handler)
+  },
+  voiceInstallState: (customModelDir?: string | null): Promise<unknown> => ipcRenderer.invoke('antumi:voice-install-state', customModelDir ?? null),
+  voiceInstallStart: (request: unknown, customModelDir?: string | null): Promise<unknown> => ipcRenderer.invoke('antumi:voice-install-start', request, customModelDir ?? null),
+  voiceInstallCancel: (): Promise<unknown> => ipcRenderer.invoke('antumi:voice-install-cancel'),
+  voiceUninstall: (): Promise<unknown> => ipcRenderer.invoke('antumi:voice-uninstall'),
+  voicePickModelDir: (): Promise<unknown> => ipcRenderer.invoke('antumi:voice-pick-model-dir'),
+  voiceSecretState: (preset: string): Promise<unknown> => ipcRenderer.invoke('antumi:voice-secret-state', preset),
+  voiceSaveApiKey: (request: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:voice-save-api-key', request),
+  voiceTestApi: (request: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:voice-test-api', request),
+  voiceApiQuota: (request: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:voice-api-quota', request),
+  voiceEnsurePermission: (): Promise<unknown> => ipcRenderer.invoke('antumi:voice-permission'),
+  voiceTranscribe: (request: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:voice-transcribe', request),
+  voiceOpenExternal: (url: string): Promise<unknown> => ipcRenderer.invoke('antumi:voice-open-external', url),
+  onVoiceInstallState: (listener: (state: unknown) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, state: unknown) => listener(state)
+    ipcRenderer.on('antumi:voice-install-state', handler)
+    return () => ipcRenderer.removeListener('antumi:voice-install-state', handler)
   }
 })

@@ -300,6 +300,7 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'schedule-not-found': t('labels.scheduleNotFound'),
   'schedule-no-text': t('labels.onlyConversationSchedulesCarryMessages'),
   'routine-not-found': t('labels.routineNotFound'),
+  'conversation-archived': t('labels.restoreRoutineConversation'),
   'discussion-not-found': t('labels.groupChatNotFound'),
   'discussion-member': t('labels.groupMembersCannotBeHandedOffToAnother'),
   'discussion-member-not-found': t('labels.memberNotFoundInGroupChat'),

@@ -738,8 +738,8 @@ export class ConversationService {
     }
   }
 
-  // routine: the routine whose run opens it, which also names it for good; id: the run's own,
-  // so a start tried again finds the conversation it already made. start.worktree: it works in a
+  // routine: the routine whose run opens and names it. Its scheduler allocates the id so a
+  // retry finds the same conversation. start.worktree: it works in a
   // worktree of each project rather than in the project itself. start.unlisted: its projects are
   // not remembered as recent ones.
   async create(
@@ -2694,6 +2694,7 @@ export class ConversationService {
   // Whether such a message may still change which of the conversation's turns is its last.
   steerUnsettled(id: string): boolean { return this.chats.steerUnsettled(id) }
   turnReply(id: string, turn: { stageId: string; id: string }): string { return this.chats.turnReply(id, turn) }
+  activeTurnRef(id: string): string | null { return this.chats.activeTurnRef(id) }
 
   // strict: into the running turn or not at all. writing: the members editing the directories it
   // shares, which the message tells its agent of.
@@ -2733,18 +2734,23 @@ export class ConversationService {
     }
   }
 
-  // Whether a message with this ref went to the agent in a chat stage still open at `since` or later.
   // Goes on for a scheduled run, with nobody there to answer: a plan waiting for approval is
   // approved, or the agent is readied in the unattended mode (`ready` starts it: a task's chat goes
   // through its task) and told to go ahead. A turn still running has the message wait behind it.
   // images go with the text; a message of pictures alone is sent as it is, not as the go-ahead.
-  async runScheduled(id: string, text: string, images: readonly string[], mode: UnattendedMode, ready: () => Promise<unknown>, ref: string, references?: ChatReference[]): Promise<void> {
+  async runScheduled(id: string, text: string, images: readonly string[], mode: UnattendedMode, ready: () => Promise<unknown>, ref: string, references?: ChatReference[], idleOnly = false): Promise<void> {
     const conversation = this.get(id)
     if (isHelper(conversation)) throw new Rejection('chat-option-invalid', '小助手不能无人值守执行')
     checkUnattended(conversation.agent)
     const permission = await this.unattendedChatMode(conversation, mode)
-    this.markUnattended(id, mode, permission)
-    const plan = this.waitingPlan(conversation)
+    const requireIdle = () => {
+      if (this.launching.has(id) || this.chats.request(id) || (this.chats.activity(id) !== null && !this.chats.idle(id))) {
+        throw new Rejection('previous-running')
+      }
+    }
+    if (idleOnly) requireIdle()
+    else this.markUnattended(id, mode, permission)
+    const plan = idleOnly ? null : this.waitingPlan(conversation)
     if (plan) {
       await this.chats.respond(id, plan.requestId, { decision: 'allowForSession' })
       // Carried out in the run's mode, not the one approving leaves it in; bypass only where the
@@ -2762,6 +2768,7 @@ export class ConversationService {
     // mode it had, which may allow more than the run: an idle one starts again in the run's, a busy
     // one is tried again later. A planning stage changes nothing whatever its mode.
     if (live && !switched && !conversation.planOnly) {
+      if (idleOnly) requireIdle()
       if (!this.chats.idle(id)) throw new Rejection('chat-busy', `the chat cannot switch to ${permission} while its agent works`)
       await this.stop(id)
     }
@@ -2770,7 +2777,8 @@ export class ConversationService {
       await ready()
     }
     const message = `${UNATTENDED_NOTE}\n\n${text || (images.length ? '' : SCHEDULED_GO_TEXT)}`.trim()
-    await this.send(id, message, images, !this.chats.idle(id), false, ref, chatReferencesFor(text, message, references))
+    await this.send(id, message, images, !idleOnly && !this.chats.idle(id), false, ref, chatReferencesFor(text, message, references), false,
+      idleOnly ? () => { requireIdle(); this.markUnattended(id, mode, permission) } : undefined)
   }
 
   // The request id of the plan the conversation waits on the user to approve, if any.
@@ -2787,8 +2795,9 @@ export class ConversationService {
     return item?.kind === 'approval' ? { requestId: item.requestId } : null
   }
 
-  sentRef(id: string, ref: string, since: number, executionOnly = false): boolean {
-    return this.checkSentRef(id, ref, since, false, executionOnly)
+  // Whether a message with this ref went to the agent in a chat stage still open at `since` or later.
+  sentRef(id: string, ref: string, since: number, executionOnly = false, requireCertain = false): boolean {
+    return this.checkSentRef(id, ref, since, requireCertain, executionOnly)
   }
 
   delegationReceipt(id: string, ref: string): ReturnType<typeof chatDeliveryStatus> {

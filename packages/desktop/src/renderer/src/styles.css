@@ -8925,15 +8925,25 @@ div.inspector-empty > p { margin: 0 0 8px; }
 }
 .chat-picker-suffix { color: var(--text-muted); }
 .chat-picker[data-tone] .chat-picker-suffix { color: inherit; opacity: 0.8; }
-/* The model's efforts, one row of chips pinned under the model list. The negative margins reach
-   past the menu's padding so the list scrolls behind the whole footer. */
+/* Keep the model list in its own scroller so the effort footer stays still and the scrollbar ends above it. */
+.menu:has(> .chat-picker-scroll) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+.chat-picker-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px;
+}
+/* The model's efforts, one row of chips below the scrollable model list. */
 .chat-picker-efforts {
-  position: sticky;
-  bottom: -4px;
-  margin: 4px -4px -4px;
+  flex-shrink: 0;
   padding: 4px 4px 2px;
   border-top: 1px solid var(--border);
-  background: var(--surface);
 }
 .chat-picker-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 8px 6px; }
 .chat-picker-chip {
@@ -10447,7 +10457,8 @@ summary.agent-group-head:focus-visible { outline: 2px solid var(--focus); outlin
 .routine-run[data-unread] { color: var(--text); }
 .routine-run[data-skipped] { opacity: 0.7; }
 .routine-run-when { min-width: 72px; font-variant-numeric: tabular-nums; }
-.routine-run-open { font-size: 12px; }
+.routine-run-open { font-size: 12px; flex-shrink: 0; }
+.routine-run-result { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
 .routine-run-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The routine editor: a dialog over the page, its schedule set from presets. */
@@ -12076,7 +12087,7 @@ button.squad-member-main { cursor: pointer; }
 
 :root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) :is(.chat-input-card, .chat-intervention, .button:not(.primary, .ghost), .stepper, .chat-picker:is([data-size='large'], [data-size='field']), .settings .settings-card, .settings .settings-search .input, .task-card, .overview-panel, .dashboard-panel, .dashboard-kpi, .squad-card, .todo-group, .task-row[aria-current='true']) { background: var(--surface-elevated); }
 :root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) .settings .settings-card .settings-card { background: transparent; }
-:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) :is(.conversation-header, .file-diff-header, .session-import-list-actions, .session-import-actions, .git-history-columns, .source-updates-footer, .chat-plan .chat-approve-footer, .chat-view .chat-request[data-document] .chat-approve-footer, .chat-picker-efforts, .chat-command-keys, .task-board-column-title) {
+:root[data-backdrop][data-backdrop-scope='full']:not([data-window='request-popup'], [data-window='desktop-pet']) :is(.conversation-header, .file-diff-header, .session-import-list-actions, .session-import-actions, .git-history-columns, .source-updates-footer, .chat-plan .chat-approve-footer, .chat-view .chat-request[data-document] .chat-approve-footer, .chat-command-keys, .task-board-column-title) {
   background: var(--surface-sticky);
   backdrop-filter: blur(max(var(--backdrop-glass-blur, 12px), 12px));
 }

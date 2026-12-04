@@ -187,9 +187,9 @@ export function ChatDock({ conversation, state, pending, tools, finishedCalls, o
       {archived && <ArchivedBar what={t('BrowserPanel.conversation')} onRestore={() => archiveConversation(conversation.id, false)} />}
       {/* The composer stays mounted while a request or the archive takes its place, so a draft is not lost. */}
       <div className="chat-dock-composer" hidden={waiting || archived || resting || Boolean(conversation.parentConversationId) || managed !== null}>
-        <ChatComposer compact={compact} conversation={conversation} state={state} onSendNow={onSendNow} repairPermission={repairPermission} />
+        <ChatComposer compact={compact} dockHidden={waiting || archived || resting || Boolean(conversation.parentConversationId) || managed !== null} conversation={conversation} state={state} onSendNow={onSendNow} repairPermission={repairPermission} />
       </div>
-      {managed && !waiting && !archived && !resting && <ManagedComposer conversation={conversation} way={managed} />}
+      {managed && !waiting && !archived && !resting && <ManagedComposer key={conversation.id} conversation={conversation} way={managed} />}
       {conversation.parentConversationId && !waiting && <p className="muted"><button type="button" className="link-button" onClick={() => selectConversation(conversation.parentConversationId ?? null)}>{t('AgentProfiles.parent')}</button></p>}
       {resting && !waiting && !archived && <PaneReply conversationId={conversation.id} pane={pane} />}
     </div>

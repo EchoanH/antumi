@@ -290,6 +290,9 @@ export class SquadService {
         throw new Rejection('squad-read-only-unsupported', `成员「${member.name}」使用的 ${agentDescriptor(member.agent).label} 不支持只读模式，请改派支持只读的成员${suffix}`)
       }
       this.memberAllowed(member)
+      if (retryOf && !this.retryableWork(run, retryOf)) {
+        throw new Rejection('squad-work-not-retryable', '只能重试失败或已取消的工作；派新工作时不要传 retryOf，直接重新派单')
+      }
       if (retryOf) this.retireRetry(run, retryOf)
       const at = Date.now()
       const work: SquadWork = { id: randomUUID(), memberId, instruction, capability, retryOf, conversationId: null, state: 'queued', result: null, error: null, delivered: false, createdAt: at, updatedAt: at }
@@ -324,9 +327,14 @@ export class SquadService {
       return this.store.run(id)
     })
   }
-  private retireRetry(run: SquadRun, workId: string): SquadWork {
+  private retryableWork(run: SquadRun, workId: string): SquadWork | null {
     const work = run.works.find((each) => each.id === workId)
-    if (!work || run.works.some((each) => each.retryOf === workId) || (work.state !== 'failed' && work.state !== 'cancelled')) throw new Rejection('squad-work-not-retryable')
+    if (!work || run.works.some((each) => each.retryOf === workId) || (work.state !== 'failed' && work.state !== 'cancelled')) return null
+    return work
+  }
+  private retireRetry(run: SquadRun, workId: string): SquadWork {
+    const work = this.retryableWork(run, workId)
+    if (!work) throw new Rejection('squad-work-not-retryable')
     this.store.patchWork(run.id, workId, { state: 'cancelled', delivered: true })
     return work
   }

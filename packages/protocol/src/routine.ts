@@ -4,8 +4,7 @@ import { AttachmentId, MAX_CHAT_IMAGES } from './attachments'
 import { ScheduledRun } from './schedule'
 import { AGENT_KINDS, MAX_TASK_REPOS } from './task'
 
-// A routine starts a run on a schedule: each time it comes due, a new conversation is opened
-// and told what to do, unattended. Its runs are scheduled runs with the routine's id on them.
+// A routine sends its instructions unattended on a schedule, in a fresh or reused conversation.
 
 // Hourly runs align to local midnight, so the gaps stay even only when the count divides 24.
 export const HOURLY_EVERY = [1, 2, 3, 4, 6, 8, 12] as const
@@ -27,7 +26,7 @@ export type RoutineSchedule = z.infer<typeof RoutineSchedule>
 export const RoutineAgent = z.enum([...AGENT_KINDS, 'auto'])
 export type RoutineAgent = z.infer<typeof RoutineAgent>
 
-// What a run does: open a conversation for `agent` in these projects and send the text and
+// What a run does: use `agent` in these projects and send the text and
 // images. model and effort only with a named agent. text or images must be given (core says
 // routine-no-prompt otherwise).
 export const RoutineTarget = z.object({
@@ -42,12 +41,18 @@ export const RoutineTarget = z.object({
 })
 export type RoutineTarget = z.infer<typeof RoutineTarget>
 
+export const RoutineConversationMode = z.enum(['new', 'reuse'])
+export type RoutineConversationMode = z.infer<typeof RoutineConversationMode>
+
 export const Routine = z.object({
   id: z.string().uuid(),
   title: z.string().trim().min(1).max(200),
   enabled: z.boolean(),
   schedule: RoutineSchedule,
   target: RoutineTarget,
+  conversationMode: RoutineConversationMode.optional(),
+  // The dedicated conversation in reuse mode, allocated before the first start.
+  conversationId: z.string().uuid().nullable().optional(),
   // When it next comes due; null while paused or manual.
   nextRunAt: z.number().nullable(),
   lastFiredAt: z.number().nullable(),
@@ -59,6 +64,13 @@ export const Routine = z.object({
 })
 export type Routine = z.infer<typeof Routine>
 
+// The phone needs the routine's name and history, not its instructions and launch settings.
+export const RoutineSummary = Routine.pick({
+  id: true, title: true, enabled: true, schedule: true, nextRunAt: true,
+  conversationMode: true, conversationId: true, lastRun: true
+}).extend({ lastRun: ScheduledRun.omit({ result: true }).nullable() })
+export type RoutineSummary = z.infer<typeof RoutineSummary>
+
 // Parsed one by one, so a routine a newer core describes differently drops alone.
 export const RoutineList = z.array(z.unknown()).transform((routines) =>
   routines.flatMap((routine) => {
@@ -68,7 +80,7 @@ export const RoutineList = z.array(z.unknown()).transform((routines) =>
 )
 
 // What the user may set; core keeps the rest.
-export const RoutineFields = Routine.pick({ title: true, schedule: true, target: true, enabled: true }).partial({ enabled: true })
+export const RoutineFields = Routine.pick({ title: true, schedule: true, target: true, enabled: true, conversationMode: true }).partial({ enabled: true })
 export type RoutineFields = z.infer<typeof RoutineFields>
 
 // Times are local to the machine core runs on, built only through the Date(y, m, d, h, mi)

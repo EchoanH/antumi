@@ -28,6 +28,7 @@ export const SHORTCUTS = {
   'send-new-conversation': { label: 'KeyboardShortcuts.sendNewConversation', group: 'chat', scope: 'composer', defaults: primary('Enter', true) },
   'accept-suggestion': { label: 'KeyboardShortcuts.acceptSuggestion', group: 'chat', scope: 'composer', defaults: () => [...plain('Tab')(), ...plain('ArrowRight')()] },
   'interrupt-turn': { label: 'KeyboardShortcuts.interruptTurn', group: 'chat', scope: 'composer', defaults: plain('Escape') },
+  'toggle-voice-input': { label: 'KeyboardShortcuts.voiceInput', group: 'chat', scope: 'composer', defaults: primary('m', true) },
   'find-content': { label: 'KeyboardShortcuts.findContent', group: 'chat', scope: 'content', defaults: primary('f') },
   'find-next': { label: 'KeyboardShortcuts.findNext', group: 'chat', scope: 'content', defaults: findKeys(false) },
   'find-previous': { label: 'KeyboardShortcuts.findPrevious', group: 'chat', scope: 'content', defaults: findKeys(true) },

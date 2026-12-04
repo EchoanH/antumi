@@ -32,6 +32,7 @@ import {
   type ChatReference,
   type MobileAccess,
   type MobileHello,
+  type RoutineSummary,
   type RpcMethod,
   type RpcParams,
   type RpcResult,
@@ -40,10 +41,12 @@ import {
   AGENT_KINDS, agentReadiness
 } from '@antumi/protocol'
 import { connectMobile, MobileConnectError, type MobileConnection, type MobileWelcome, type NoiseKeyPair } from '@antumi/protocol/mobile'
-import { t } from './i18n'
+import { clock, t } from './i18n'
 import { requestModelCatalog } from './model-catalog'
-import { androidNotices, backgroundService, scheduleLink } from './android-connection'
+import { androidNotices, backgroundService, computerNotices, networkChanges, networkNow, scheduleLink, type NetworkSnapshot } from './android-connection'
 import { LiveListUpdates, routeNotification, samePairing, type ConversationNoticeTarget, type NotificationTarget } from './conversation-notifications'
+import { OfflineAlerts } from './offline-alerts'
+import { offlinePreference } from './offline-preferences'
 import { push, reset, useNavigation, type Route } from './navigation'
 import { reconcileDeliveries, type ChatDelivery } from './chat-deliveries'
 import { requestFailure as failure } from './request-failure'
@@ -70,6 +73,7 @@ type State = {
   backgroundState: 'stopped' | 'starting' | 'running' | 'failed'
   welcome: MobileWelcome | null
   conversations: Record<string, Conversation>
+  routines: RoutineSummary[] | null
   tasks: Record<string, Task>
   chats: Record<string, ChatView>
   providers: ModelProvider[]
@@ -94,6 +98,7 @@ export const useSession = create<State>()(() => ({
   backgroundState: 'stopped',
   welcome: null,
   conversations: {},
+  routines: null,
   tasks: {},
   chats: {},
   providers: [],
@@ -135,6 +140,130 @@ let routeTarget: NotificationTarget | null = null
 let pushRevocation = 0
 let resolvingTarget: NotificationTarget | null = null
 const forgetting = new Set<string>()
+let offlineTimer: (() => void) | undefined
+let networkRead = 0
+let networkRevision = 0
+let onlineNetwork: boolean | null = null
+const offlineLoads = new Map<string, Promise<void> | null>()
+
+function offlinePairing(computer: Computer): string {
+  return `${computer.key}:${computer.pairedAt}`
+}
+
+// One notice per outage, after the computer stays gone past the grace; and a recovery only after
+// one was shown. The phone's own network loss pauses the judgement (offline-alerts.ts).
+const offline = new OfflineAlerts({
+  token: randomUUID,
+  show: (notice) => {
+    const name = useSession.getState().computers.find((each) => offlinePairing(each) === notice.computer)?.name ?? ''
+    return notice.kind === 'recovery'
+      ? computerNotices.show(notice.computer, name, t('offlineNoticeRecovered'), notice.token, false)
+      : computerNotices.show(notice.computer, name, t('offlineNoticeBody', { when: clock(notice.lastOnlineAt) }), notice.token, true)
+  },
+  cancel: (pairing, token) => computerNotices.clear(pairing, token)
+})
+
+function loadOfflineNotice(computer: Computer): Promise<void> | null {
+  const pairing = offlinePairing(computer)
+  const known = offlineLoads.get(pairing)
+  if (known !== undefined) return known
+  if (!offlinePreference(computer).alerts) {
+    computerNotices.discard(pairing)
+    offlineLoads.set(pairing, null)
+    return null
+  }
+  const reading = computerNotices.restore(pairing).then((token) => {
+    if (offlineLoads.get(pairing) !== reading) return
+    if (token !== null) offline.restore(pairing, token)
+    offlineLoads.set(pairing, null)
+    scheduleOfflineCheck()
+  })
+  offlineLoads.set(pairing, reading)
+  return reading
+}
+
+function discardOfflineNotice(computer: Computer): void {
+  const pairing = offlinePairing(computer)
+  offlineLoads.delete(pairing)
+  offline.discard(pairing)
+  computerNotices.discard(pairing)
+}
+
+function clearOfflineTimer(): void {
+  offlineTimer?.()
+  offlineTimer = undefined
+}
+
+function scheduleOfflineCheck(): void {
+  clearOfflineTimer()
+  const state = useSession.getState()
+  const computer = computerOf(state)
+  if (!computer || !canCheckOffline()) return
+  const pairing = offlinePairing(computer)
+  if (offlineLoads.get(pairing) !== null) return
+  const wait = offline.nextCheckIn(pairing)
+  if (wait === null) return
+  // Switching computers or reconnecting invalidates a countdown that belongs to the old link.
+  const owner = generation
+  const key = computer.key
+  offlineTimer = scheduleLink(() => {
+    offlineTimer = undefined
+    if (owner !== generation || useSession.getState().current !== key || !canCheckOffline()) return
+    if (!offline.check(pairing)) scheduleOfflineCheck()
+  }, wait)
+}
+
+function canCheckOffline(): boolean {
+  const state = useSession.getState()
+  const computer = computerOf(state)
+  return Boolean(computer && !computer.paused &&
+    state.status !== 'disconnected' && state.status !== 'revoked' && mayConnect())
+}
+
+// This pairing's stored choice, applied on boot, on connect and after each change.
+function applyOfflineSettings(at = Date.now()): void {
+  const computer = computerOf()
+  if (!computer) return
+  const preference = offlinePreference(computer)
+  offline.configure(offlinePairing(computer), preference.alerts, preference.recovery, at)
+  scheduleOfflineCheck()
+}
+
+// A link that ended or failed to open: the computer is unreachable from now until it answers again.
+function markUnreachable(): void {
+  const computer = computerOf()
+  if (!computer || computer.paused) return
+  const owner = generation
+  offline.disconnected(offlinePairing(computer), Date.now(), computer.lastOnlineAt ?? null)
+  refreshNetwork(() => owner === generation)
+  scheduleOfflineCheck()
+}
+
+function networkChanged({ available, revision }: NetworkSnapshot): void {
+  if (revision <= networkRevision) return
+  networkRevision = revision
+  if (available === onlineNetwork) return
+  onlineNetwork = available
+  offline.networkChanged(available)
+  const state = useSession.getState()
+  const computer = computerOf(state)
+  if (!canCheckOffline() && computer) offline.suspend(offlinePairing(computer))
+  if (!available) {
+    clearOfflineTimer()
+    return
+  }
+  if (state.status === 'online' && connection) probe(connection)
+  else if (state.status === 'offline' || state.status === 'idle') resumeLink()
+  scheduleOfflineCheck()
+}
+
+// Subscribe before reading, and drop a snapshot that a callback has already overtaken.
+function refreshNetwork(current = () => true): void {
+  const read = ++networkRead
+  void networkNow().then((snapshot) => {
+    if (snapshot && read === networkRead && current()) networkChanged(snapshot)
+  })
+}
 
 function hello(): MobileHello {
   return {
@@ -182,6 +311,12 @@ export async function boot(): Promise<void> {
   key = await phoneKey()
   const [computers, settings] = await Promise.all([loadComputers(), loadSettings()])
   useSession.setState({ computers, settings, locked: settings.lock, ready: true })
+  // The system's own network callback, so a lost network pauses the countdown at once even without
+  // the background service. Subscribed before the first read, so a callback that arrives while the
+  // snapshot is in flight wins over it.
+  if (networkChanges.available) offline.networkChanged(false)
+  networkChanges.listen(networkChanged)
+  refreshNetwork()
   backgroundService.listen(({ type, owner }) => {
     if (service?.owner !== owner || service.computer !== useSession.getState().current) return
     if (type === 'started') {
@@ -200,6 +335,7 @@ export async function boot(): Promise<void> {
       if (backgroundAt !== null && useSession.getState().settings.lock && Date.now() - backgroundAt > 60_000) useSession.setState({ locked: true })
       backgroundAt = null
       startBackgroundConnection()
+      refreshNetwork()
       resumeLink()
     } else {
       backgroundAt ??= Date.now()
@@ -209,12 +345,16 @@ export async function boot(): Promise<void> {
   const first = computers[0]
   if (!first) return
   if (first.paused) {
+    clearOfflineTimer()
+    discardOfflineNotice(first)
     useSession.setState({ current: first.key, status: first.paused })
     if (first.paused === 'disconnected') await showCached(first.key, generation)
   } else if (mayConnect()) {
     void connectComputer(first, false)
   } else {
     useSession.setState({ current: first.key })
+    applyOfflineSettings()
+    void loadOfflineNotice(first)
     await showCached(first.key, generation)
   }
 }
@@ -242,6 +382,40 @@ export async function setConversationList(change: Partial<ConversationListSettin
 export async function setConversationAlerts(enabled: boolean): Promise<void> {
   if (!enabled) clearConversationNotices()
   await updateSettings({ conversationAlerts: enabled }).catch(() => say(t('settingsSaveFailed')))
+}
+
+// This pairing's own offline notices, kept per computer: another computer's choice never changes.
+export async function setOfflineAlerts(enabled: boolean): Promise<void> {
+  const computer = computerOf()
+  if (!computer) return
+  const pairing = offlinePairing(computer)
+  const recovery = enabled ? computer.offlineRecovery ?? false : false
+  offline.configure(pairing, enabled, recovery)
+  if (!enabled) {
+    clearOfflineTimer()
+    computerNotices.discard(pairing)
+    offlineLoads.set(pairing, null)
+  } else if (!computer.paused) {
+    void loadOfflineNotice({ ...computer, offlineAlerts: enabled })
+  }
+  scheduleOfflineCheck()
+  const saving = updateComputer(computer.key, (each) => ({ ...each, offlineAlerts: enabled, offlineRecovery: recovery }))
+    .catch(() => say(t('settingsSaveFailed')))
+  if (connection && probing !== connection) scheduleProbe(connection)
+  await saving
+}
+
+export async function setOfflineRecovery(enabled: boolean): Promise<void> {
+  const computer = computerOf()
+  if (!computer) return
+  const saving = updateComputer(computer.key, (each) => ({ ...each, offlineRecovery: enabled }))
+    .catch(() => say(t('settingsSaveFailed')))
+  applyOfflineSettings()
+  await saving
+}
+
+async function updateComputer(computerKey: string, change: (computer: Computer) => Computer): Promise<void> {
+  await updateComputers((computers) => computers.map((each) => each.key === computerKey ? change(each) : each))
 }
 
 function clearConversationNotices(computer?: string, conversation?: string): void {
@@ -430,13 +604,32 @@ function probe(link: MobileConnection): void {
     if (connection !== link) return
     probing = null
     clearProbe()
-    if (answered) scheduleProbe(link)
-    else link.close()
+    if (answered) {
+      touchOnline(link)
+      scheduleProbe(link)
+    } else link.close()
   })
 }
 
+// A successful authentication or probe: the freshest "last online" for the notice's text. Only the
+// write is throttled, per pairing, so one computer's recent write never hides another's.
+const lastOnlineWrites = new Map<string, number>()
+function touchOnline(link: MobileConnection): void {
+  if (connection !== link) return
+  const computer = computerOf()
+  if (!computer) return
+  const now = Date.now()
+  offline.touched(offlinePairing(computer), now)
+  if (now - (lastOnlineWrites.get(computer.key) ?? 0) < 60_000) return
+  lastOnlineWrites.set(computer.key, now)
+  void updateComputers((computers) => computers.map((each) => each.key === computer.key ? { ...each, lastOnlineAt: now } : each)).catch(() => {})
+}
+
 function scheduleProbe(link: MobileConnection): void {
-  if (useSession.getState().backgroundState === 'running') {
+  clearProbe()
+  const state = useSession.getState()
+  if (state.backgroundState === 'running' ||
+      (computerNotices.available && foreground() && offlinePreference(computerOf(state)).alerts)) {
     cancelProbe = scheduleLink(() => { if (connection === link) probe(link) }, 60_000)
   }
 }
@@ -481,6 +674,10 @@ function closeLink(): void {
 
 function suspendLink(): void {
   clearRetry()
+  // The app left the foreground without a background connection: nothing is owed for that.
+  clearOfflineTimer()
+  const computer = computerOf()
+  if (computer) offline.suspend(offlinePairing(computer))
   if (!connection && !handshake) return
   closeLink()
   useSession.setState({ status: 'offline' })
@@ -489,7 +686,11 @@ function suspendLink(): void {
 export async function disconnect(): Promise<void> {
   pairing?.cancel()
   const computer = computerOf()
-  if (computer) clearConversationNotices(computer.key)
+  if (computer) {
+    clearConversationNotices(computer.key)
+    discardOfflineNotice(computer)
+  }
+  clearOfflineTimer()
   closeLink()
   stopBackground()
   if (!computer || computer.paused === 'revoked') return
@@ -527,22 +728,34 @@ async function connectComputer(computer: Computer, explicit: boolean): Promise<v
   if (!staticKey || !mayConnect() || forgetting.has(computer.key)) return
   const computerKey = computer.key
   const switching = useSession.getState().current !== computerKey
-  const previous = useSession.getState().current
-  if (switching && previous) clearConversationNotices(previous)
+  const previous = computerOf()
+  if (switching && previous) {
+    clearConversationNotices(previous.key)
+    computerNotices.clear(offlinePairing(previous))
+    // The answer to a notice already asked for still belongs to that pairing's outage, so its
+    // state is kept rather than reset; only its countdown pauses while it is not being watched.
+    offline.suspend(offlinePairing(previous))
+  }
+  if (switching) clearOfflineTimer()
   closeLink()
   const owner = generation
   const abort = new AbortController()
   handshake = abort
   if (switching || explicit) attempt = 0
   if (switching) stopBackground()
-  useSession.setState({ current: computerKey, status: 'connecting', defaultPermissionMode: undefined, ...(switching ? { welcome: null, conversations: {}, tasks: {}, chats: {}, providers: [], usage: null, drafts: {}, deliveries: {} } : {}) })
+  useSession.setState({ current: computerKey, status: 'connecting', defaultPermissionMode: undefined, ...(switching ? { welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], usage: null, drafts: {}, deliveries: {} } : {}) })
   if (switching || explicit) startBackgroundConnection()
   if (switching) {
     watched.clear()
     opened.length = 0
   }
+  // The stored choice applies while the handshake runs too, so a cold start during the same outage
+  // neither counts down for a notice that was already shown nor for one that is turned off.
+  applyOfflineSettings()
+  const reading = loadOfflineNotice(computer)
   try {
     if (switching) await showCached(computerKey, owner)
+    if (reading) await reading
     if (generation !== owner) return
     const link = await connectMobile({ urls: urls(computer), mode: 'connect', staticKey, computerKey: base64Url.decode(computerKey), hello: hello(), unsupportedItemText: t('unsupported'), signal: abort.signal, schedule: scheduleLink })
     if (generation !== owner) {
@@ -559,21 +772,29 @@ async function connectComputer(computer: Computer, explicit: boolean): Promise<v
       return
     }
     useSession.setState({ status: 'offline' })
+    markUnreachable()
     retryLater(computerKey)
   }
 }
 
 function revoked(computerKey: string): void {
   clearConversationNotices(computerKey)
+  clearOfflineTimer()
+  const computer = computerOf()
+  if (computer) discardOfflineNotice(computer)
   closeLink()
   stopBackground()
   dropCache(computerKey)
   forgetPush(computerKey)
-  useSession.setState({ status: 'revoked', welcome: null, conversations: {}, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, usage: null, drafts: {}, deliveries: {} })
+  useSession.setState({ status: 'revoked', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, usage: null, drafts: {}, deliveries: {} })
   void updateComputers((computers) => computers.map((each) => each.key === computerKey ? { ...each, paused: 'revoked' } : each)).catch(() => {})
 }
 
 async function connected(link: MobileConnection, computer: Computer): Promise<void> {
+  const pairing = offlinePairing(computer)
+  computerNotices.finish(pairing)
+  offline.connected(pairing)
+  clearOfflineTimer()
   connection = link
   const updates = new LiveListUpdates<Conversation>()
   const tasks = new LiveListUpdates<Task>()
@@ -647,6 +868,9 @@ async function connected(link: MobileConnection, computer: Computer): Promise<vo
       useSession.setState({ defaultPermissionMode })
     })
   }
+  link.on('mobile.routinesChanged', ({ routines }) => {
+    if (connection === link) useSession.setState({ routines })
+  })
   link.on('tasks.reviewReady', (notice) => {
     if (connection !== link || !useSession.getState().settings.conversationAlerts) return
     const target = { computer: computer.key, pairedAt: computer.pairedAt, task: notice.taskId, pushed: false }
@@ -679,11 +903,14 @@ async function connected(link: MobileConnection, computer: Computer): Promise<vo
       return
     }
     useSession.setState({ status: 'offline' })
+    // The notice reads the last answer it saw before this; the computer list shows the drop itself.
+    markUnreachable()
     void updateComputers((computers) => computers.map((each) => each.key === computer.key ? { ...each, lastOnlineAt: Date.now() } : each)).catch(() => {})
     retryLater(computer.key)
   })
   useSession.setState({
-    status: 'online', welcome, defaultPermissionMode: welcome.features.includes('default-permission-mode') ? undefined : null
+    status: 'online', welcome, defaultPermissionMode: welcome.features.includes('default-permission-mode') ? undefined : null,
+    ...(!welcome.features.includes('mobile-routines') ? { routines: null } : {})
   })
   link.startReceiving()
   scheduleProbe(link)
@@ -781,7 +1008,37 @@ export async function refresh(): Promise<void> {
   } catch (error) {
     if (connection === link) say(failure(error))
   }
-  await loadUsage(link)
+  await Promise.all([loadUsage(link), loadRoutines(link, id)])
+}
+
+async function loadRoutines(link: MobileConnection, refresh: number): Promise<void> {
+  if (!link.welcome.features.includes('mobile-routines') || connection !== link) return
+  const before = useSession.getState().routines
+  try {
+    const routines = await link.call('mobile.routines', {})
+    if (connection === link && refresh === refreshId && useSession.getState().routines === before) useSession.setState({ routines })
+  } catch (error) {
+    if (connection === link && refresh === refreshId) say(failure(error))
+  }
+}
+
+export function routineRuns(routineId: string, before: number | null, limit: number) {
+  const link = connection
+  if (!link?.welcome.features.includes('mobile-routines')) return Promise.resolve(null)
+  return link.call('routines.runs', { routineId, before, limit }).then(
+    (runs) => connection === link ? runs : null,
+    () => null
+  )
+}
+
+export async function openRoutineConversation(id: string): Promise<void> {
+  const route = useNavigation.getState().stack.at(-1)
+  if (!useSession.getState().conversations[id]) {
+    const conversation = await call('conversations.get', { id })
+    if (!conversation || useNavigation.getState().stack.at(-1) !== route) return
+    useSession.setState((state) => ({ conversations: { ...state.conversations, [conversation.id]: conversation } }))
+  }
+  push({ name: 'chat', id })
 }
 
 // Apart from the rest: a computer that does not let phones read it still works without.
@@ -924,6 +1181,7 @@ async function call<M extends RpcMethod>(method: M, params: RpcParams<M>): Promi
   }
   try {
     const result = await link.call(method, params)
+    if (connection === link) touchOnline(link)
     return connection === link ? result : null
   } catch (error) {
     if (connection === link) say(failure(error))
@@ -1306,16 +1564,27 @@ export async function pair(text: string, onCode: (code: string) => void, route: 
     }
     pairing = null
     clearConversationNotices()
+    const previous = computerOf()
+    if (previous && previous.key !== code.key) {
+      const pairing = offlinePairing(previous)
+      computerNotices.clear(pairing)
+      offline.suspend(pairing)
+    }
+    const replaced = useSession.getState().computers.find((each) => each.key === code.key)
+    if (replaced) discardOfflineNotice(replaced)
+    clearOfflineTimer()
     closeLink()
     stopBackground()
     const computer: Computer = {
       key: code.key, name: link.welcome.computer, port: code.port, hosts: code.hosts, bridges: code.bridges ?? [], deviceId: link.welcome.deviceId,
-      access: link.welcome.access, pairedAt: Date.now(), lastOnlineAt: Date.now()
+      access: link.welcome.access, pairedAt: Math.max(Date.now(), (replaced?.pairedAt ?? 0) + 1), lastOnlineAt: Date.now(),
+      // A new pairing starts with its own choices; no other computer's notice follows it.
+      offlineAlerts: false, offlineRecovery: false
     }
     void updateComputers((computers) => [computer, ...computers.filter((each) => each.key !== code.key)]).catch(() => say(t('settingsSaveFailed')))
     watched.clear()
     opened.length = 0
-    useSession.setState({ current: code.key, status: 'connecting', welcome: null, conversations: {}, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, usage: null, drafts: {}, deliveries: {} })
+    useSession.setState({ current: code.key, status: 'connecting', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, usage: null, drafts: {}, deliveries: {} })
     startBackgroundConnection()
     if (mayConnect()) void connected(link, computer)
     else {
@@ -1358,9 +1627,12 @@ export async function forget(computerKey: string): Promise<void> {
   void closed?.catch(() => {})
   try {
     clearConversationNotices(computerKey)
+    const computer = useSession.getState().computers.find((each) => each.key === computerKey)
+    if (computer) discardOfflineNotice(computer)
     if (current) {
+      clearOfflineTimer()
       stopBackground()
-      useSession.setState({ current: null, status: 'idle', welcome: null, conversations: {}, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, usage: null, drafts: {}, deliveries: {} })
+      useSession.setState({ current: null, status: 'idle', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, usage: null, drafts: {}, deliveries: {} })
     }
     const saved = updateComputers((computers) => computers.filter((each) => each.key !== computerKey))
     try {

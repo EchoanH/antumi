@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { generate, parse, walk } from 'css-tree'
 import { describe, expect, it, vi } from 'vitest'
-import { liftMenuPopover, menuPortalHost, originScrollers, placeContextMenu, placeSubmenu } from './ContextMenu'
+import { liftMenuPopover, menuItems, menuPortalHost, originScrollers, placeContextMenu, placeSubmenu } from './ContextMenu'
 
 function menuElement({ isConnected = true, open = false } = {}) {
   return {
@@ -232,5 +232,65 @@ describe('lifted menu styles', () => {
       margin: '0',
       color: 'var(--text)'
     })
+  })
+
+  it('keeps the model menu outer frame non-scrolling with a dedicated scroller above the fixed effort footer', () => {
+    const css = parse(readFileSync(new URL('../styles.css', import.meta.url), 'utf8'))
+    const rulesFor = (target: string) => {
+      const found = new Map<string, string>()
+      walk(css, {
+        visit: 'Rule',
+        enter(rule) {
+          if (rule.prelude.type !== 'SelectorList') return
+          const selectors = rule.prelude.children.toArray().map((selector) => generate(selector))
+          if (!selectors.includes(target)) return
+          for (const node of rule.block.children) {
+            if (node.type === 'Declaration') found.set(node.property, generate(node.value))
+          }
+        }
+      })
+      return Object.fromEntries(found)
+    }
+
+    expect(rulesFor('.menu:has(>.chat-picker-scroll)')).toMatchObject({
+      display: 'flex',
+      'flex-direction': 'column',
+      overflow: 'hidden',
+      padding: '0'
+    })
+    expect(rulesFor('.chat-picker-scroll')).toMatchObject({
+      flex: '1 1 auto',
+      'min-height': '0',
+      'overflow-y': 'auto',
+      'overflow-x': 'hidden',
+      padding: '4px'
+    })
+    const efforts = rulesFor('.chat-picker-efforts')
+    expect(efforts).toMatchObject({
+      'flex-shrink': '0',
+      'border-top': '1px solid var(--border)'
+    })
+    expect(efforts.position).toBeUndefined()
+    expect(efforts.bottom).toBeUndefined()
+    expect(efforts.margin).toBeUndefined()
+    expect(efforts.background).toBeUndefined()
+  })
+})
+
+describe('menuItems', () => {
+  it('queries both direct menu items and items inside a dedicated scroll container', () => {
+    const queries: string[] = []
+    const item = { id: 'model-1' }
+    const found = menuItems({
+      querySelectorAll(selector: string) {
+        queries.push(selector)
+        return [item]
+      }
+    })
+
+    expect(found).toEqual([item])
+    expect(queries).toEqual([
+      ':scope > [role^="menuitem"]:not(:disabled), :scope > [data-menu-scroll] > [role^="menuitem"]:not(:disabled)'
+    ])
   })
 })

@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { AgentCall, RpcError, base64Url, createRpcClient, encodeChatLink, encodePairingCode, MOBILE_PROTOCOL_VERSION, type ChatPermissionMode, type Conversation, type Task } from '@antumi/protocol'
+import { AgentCall, RpcError, base64Url, createRpcClient, encodeChatLink, encodePairingCode, MOBILE_PROTOCOL_VERSION, type ChatPermissionMode, type Conversation, type RoutineSummary, type Task } from '@antumi/protocol'
 import type { MobileConnection, MobileConnectOptions } from '@antumi/protocol/mobile'
+import type { NetworkSnapshot } from './android-connection'
 import type { NotificationTarget } from './conversation-notifications'
 
-type ServiceEvent = { owner: number; type: 'started' | 'stopped' | 'network' }
+type ServiceEvent = { owner: number; type: 'started' | 'stopped' | 'network'; available?: boolean }
 const native = vi.hoisted(() => ({
   available: true, start: vi.fn(async (_owner: number) => true), stop: vi.fn(), later: vi.fn(),
   event: (_event: ServiceEvent) => {},
@@ -35,13 +36,44 @@ const pushNative = vi.hoisted(() => ({
   changed: (_event: { instance: string }) => {},
   addListener(_event: string, listener: (event: { instance: string }) => void) { this.changed = listener; return { remove() {} } }
 }))
+const computerNotices = vi.hoisted(() => ({
+  available: true, allowed: vi.fn(async () => true),
+  show: vi.fn(async (_pairing: string, _title: string, _body: string, _token: string, _offline: boolean) => true),
+  delivered: new Map<string, string>(),
+  restore: vi.fn(async (pairing: string) => computerNotices.delivered.get(pairing) ?? null),
+  finish: vi.fn((pairing: string) => { computerNotices.delivered.delete(pairing) }),
+  discard: vi.fn((pairing: string) => { computerNotices.delivered.delete(pairing) }),
+  clear: vi.fn()
+}))
+const network = vi.hoisted(() => ({
+  available: true,
+  revision: 0,
+  listener: (_available: boolean) => {},
+  listen(onChange: (snapshot: NetworkSnapshot) => void) {
+    this.listener = (available) => onChange({ available, revision: ++this.revision })
+    return { remove() {} }
+  }
+}))
+const networkNow = vi.hoisted(() => vi.fn(async (): Promise<boolean | null> => true))
 const transport = vi.hoisted(() => vi.fn<(options: MobileConnectOptions) => Promise<MobileConnection>>())
 vi.mock('react-native', () => ({ AppState: app, Platform: { OS: 'android' } }))
 vi.mock('expo', () => ({ requireOptionalNativeModule: (name: string) => name === 'AntumiPush' ? pushNative : null }))
 vi.mock('expo-application', () => ({ nativeApplicationVersion: '0.1' }))
 vi.mock('expo-device', () => ({ deviceName: 'Phone' }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }))
-vi.mock('./android-connection', () => ({ androidNotices: notices, backgroundService: native, scheduleLink: native.later }))
+vi.mock('./android-connection', () => ({
+  androidNotices: notices, backgroundService: native, scheduleLink: native.later,
+  computerNotices: {
+    ...computerNotices,
+    show: (...args: Parameters<typeof computerNotices.show>) => computerNotices.show(...args).then((shown) => shown ? args[3] : null)
+  },
+  networkNow: async () => {
+    const revision = ++network.revision
+    const available = await networkNow()
+    return available === null ? null : { available, revision }
+  },
+  networkChanges: network
+}))
 vi.mock('@antumi/protocol/mobile', async (importOriginal) => ({ ...await importOriginal<typeof import('@antumi/protocol/mobile')>(), connectMobile: transport }))
 vi.mock('./storage', () => ({
   DEFAULT_CONVERSATION_LIST: { view: 'status', sort: 'recent', folded: [] },
@@ -56,6 +88,8 @@ const computer = { key: base64Url.encode(new Uint8Array(32)), name: 'Computer', 
 const pairingCode = encodePairingCode({ v: MOBILE_PROTOCOL_VERSION, ...computer, pairing: 'pair', psk: computer.key })
 const otherKey = base64Url.encode(new Uint8Array(32).fill(1))
 const otherCode = encodePairingCode({ v: MOBILE_PROTOCOL_VERSION, ...computer, key: otherKey, pairing: 'other', psk: computer.key })
+const pairingOf = ({ key, pairedAt }: typeof computer) => `${key}:${pairedAt}`
+const other = { ...computer, key: otherKey, name: 'Other' }
 let session: typeof import('./session')
 
 function deferred<T>() {
@@ -92,6 +126,14 @@ beforeEach(async () => {
   pushNative.quotaEnabled.mockReset()
   app.listeners.clear()
   app.currentState = 'active'
+  network.listener = () => {}
+  network.revision = 0
+  networkNow.mockReset()
+  networkNow.mockResolvedValue(true)
+  computerNotices.show.mockReset()
+  computerNotices.show.mockResolvedValue(true)
+  computerNotices.clear.mockReset()
+  computerNotices.delivered.clear()
   native.later.mockImplementation((callback: () => void, delay: number) => {
     const handle = setTimeout(callback, delay)
     return () => clearTimeout(handle)
@@ -156,6 +198,54 @@ describe('conversation search on the phone', () => {
     await session.connect(computer.key)
     expect(await session.searchConversations('search')).toBeNull()
     expect(session.useSession.getState().notice).toBeNull()
+  })
+})
+
+describe('mobile routine history', () => {
+  const routine: RoutineSummary = {
+    id: '11111111-1111-4111-8111-111111111111', title: 'Daily', enabled: true, schedule: { kind: 'daily', time: '09:00' },
+    conversationMode: 'reuse', nextRunAt: 9, lastRun: null
+  }
+
+  it('keeps a routine notification that arrives while its initial list is in flight', async () => {
+    const phone = link()
+    phone.connection.welcome.features.push('mobile-routines')
+    const snapshot = deferred<RoutineSummary[]>()
+    const rpc = createRpcClient((frame) => {
+      const { id, method } = JSON.parse(frame)
+      if (method === 'mobile.routines') void snapshot.promise.then((result) => rpc.receive(JSON.stringify({ jsonrpc: '2.0', id, result })))
+      else rpc.receive(JSON.stringify({ jsonrpc: '2.0', id, result: [] }))
+    })
+    const call = vi.spyOn(rpc, 'call')
+    transport.mockResolvedValueOnce({ ...phone.connection, ...rpc })
+    await session.boot()
+    session.useSession.setState({ computers: [computer] })
+    const connected = session.connect(computer.key)
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith('mobile.routines', {}))
+    const live = { ...routine, title: 'Updated daily' }
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', method: 'mobile.routinesChanged', params: { routines: [live] } }))
+    snapshot.resolve([routine])
+    await connected
+    expect(session.useSession.getState().routines).toEqual([live])
+  })
+
+  it('keeps history and summaries with their paired computer', async () => {
+    const first = link(), second = link()
+    first.connection.welcome.features.push('mobile-routines')
+    const pending = deferred<[]>()
+    first.call.mockImplementation(async (method) => method === 'mobile.routines' ? [routine] : method === 'routines.runs' ? pending.promise : [])
+    transport.mockResolvedValueOnce(first.connection).mockResolvedValueOnce(second.connection)
+    await session.boot()
+    session.useSession.setState({ computers: [computer, { ...computer, key: otherKey }] })
+    await session.connect(computer.key)
+    expect(session.useSession.getState().routines).toEqual([routine])
+    const history = session.routineRuns(routine.id, 42, 30)
+    expect(first.call).toHaveBeenCalledWith('routines.runs', { routineId: routine.id, before: 42, limit: 30 })
+    await session.connect(otherKey)
+    pending.resolve([])
+    expect(await history).toBeNull()
+    expect(session.useSession.getState().routines).toBeNull()
+    expect(second.call).not.toHaveBeenCalledWith('mobile.routines', {})
   })
 })
 
@@ -464,6 +554,541 @@ describe('task actions from the Android session', () => {
 })
 
 describe('phone link ownership', () => {
+  describe('offline notice timing', () => {
+    it('notices an unresponsive foreground link after turning on offline alerts', async () => {
+      vi.useFakeTimers()
+      try {
+        const phone = link()
+        const probe = deferred<unknown>()
+        phone.call.mockImplementation(async (method) => method === 'system.environment' ? probe.promise : [])
+        phone.close.mockImplementation(() => phone.ended.resolve('lost'))
+        vi.mocked(loadComputers).mockResolvedValueOnce([computer])
+        transport.mockResolvedValueOnce(phone.connection).mockRejectedValue(new Error('down'))
+        await session.boot()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(session.useSession.getState().status).toBe('online')
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(phone.call).not.toHaveBeenCalledWith('system.environment', {})
+
+        await session.setOfflineAlerts(true)
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(phone.call).toHaveBeenCalledWith('system.environment', {})
+        expect(phone.close).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(phone.close).toHaveBeenCalledOnce()
+        await vi.advanceTimersByTimeAsync(89_999)
+        expect(computerNotices.show).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(computerNotices.show).toHaveBeenCalledOnce()
+        await vi.advanceTimersByTimeAsync(90_000)
+        expect(computerNotices.show).toHaveBeenCalledOnce()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    async function start(welcome: Promise<MobileConnection>, backgroundConnection = false) {
+      vi.mocked(loadComputers).mockResolvedValueOnce([{ ...computer, offlineAlerts: true, offlineRecovery: true }, other])
+      vi.mocked(loadSettings).mockResolvedValueOnce({ lock: false, backgroundConnection, conversationAlerts: false })
+      transport.mockReturnValueOnce(welcome)
+      await session.boot()
+      await vi.advanceTimersByTimeAsync(0)
+    }
+
+    async function restart() {
+      vi.clearAllTimers()
+      app.listeners.clear()
+      vi.resetModules()
+      session = await import('./session')
+    }
+
+    it('restores a native delivery even if the process never received the show result', async () => {
+      vi.useFakeTimers()
+      try {
+        const hiddenResult = deferred<boolean>()
+        computerNotices.show.mockImplementationOnce((pairing, _title, _body, token) => {
+          computerNotices.delivered.set(pairing, token)
+          return hiddenResult.promise
+        })
+        const opening = deferred<MobileConnection>()
+        await start(opening.promise)
+        transport.mockRejectedValue(new Error('down'))
+        opening.reject(new Error('down'))
+        await vi.advanceTimersByTimeAsync(90_000)
+        expect(computerNotices.show).toHaveBeenCalledTimes(1)
+        await restart()
+        await start(Promise.reject(new Error('still down')))
+        await vi.advanceTimersByTimeAsync(180_000)
+        expect(computerNotices.show).toHaveBeenCalledTimes(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('consumes a native delivery at authentication despite a blocked computer save', async () => {
+      vi.useFakeTimers()
+      const saving = deferred<void>()
+      try {
+        computerNotices.delivered.set(pairingOf(computer), 'prior-process')
+        vi.mocked(saveComputers).mockReturnValueOnce(saving.promise)
+        computerNotices.show.mockReturnValueOnce(deferred<boolean>().promise)
+        await start(Promise.resolve(link().connection))
+        expect(saveComputers).toHaveBeenCalled()
+        expect(computerNotices.finish).toHaveBeenCalledWith(pairingOf(computer))
+        expect(computerNotices.show.mock.calls[0]?.[4]).toBe(false)
+        await restart()
+        transport.mockRejectedValue(new Error('new outage'))
+        await start(Promise.reject(new Error('new outage')))
+        await vi.advanceTimersByTimeAsync(90_000)
+        expect(computerNotices.show.mock.calls.map((call) => call[4])).toEqual([false, true])
+      } finally {
+        saving.resolve()
+        vi.useRealTimers()
+      }
+    })
+
+    it('discards the replaced pairing on another computer without inheriting its notice choice', async () => {
+      const { reset, useNavigation } = await import('./navigation')
+      const old = { ...other, offlineAlerts: true, offlineRecovery: true }
+      computerNotices.delivered.set(pairingOf(old), 'prior-process')
+      vi.mocked(loadComputers).mockResolvedValueOnce([computer, old])
+      transport.mockResolvedValueOnce(link().connection)
+      await session.boot()
+      await vi.waitFor(() => expect(session.useSession.getState().status).toBe('online'))
+      const route = { name: 'pair' } as const
+      reset(route)
+      expect(useNavigation.getState().stack.at(-1)).toBe(route)
+      transport.mockResolvedValueOnce(link().connection)
+      expect(await session.pair(otherCode, () => {}, route)).toBeNull()
+      expect(computerNotices.discard).toHaveBeenCalledWith(pairingOf(old))
+      expect(computerNotices.delivered.has(pairingOf(old))).toBe(false)
+      const paired = session.useSession.getState().computers[0]!
+      expect(paired).toMatchObject({ key: old.key, offlineAlerts: false, offlineRecovery: false })
+      expect(paired.pairedAt).not.toBe(old.pairedAt)
+      await session.disconnect()
+    })
+
+    it('starts the first grace when the initial handshake fails', async () => {
+      vi.useFakeTimers()
+      try {
+        const opening = deferred<MobileConnection>()
+        await start(opening.promise)
+        await vi.advanceTimersByTimeAsync(90_000)
+        expect(computerNotices.show).not.toHaveBeenCalled()
+        transport.mockRejectedValue(new Error('down'))
+        opening.reject(new Error('down'))
+        await vi.advanceTimersByTimeAsync(89_999)
+        expect(computerNotices.show).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(computerNotices.show).toHaveBeenCalledTimes(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('ignores earlier network answers and gives a failed reconnection a full grace', async () => {
+      vi.useFakeTimers()
+      try {
+        const first = link()
+        await start(Promise.resolve(first.connection), true)
+        const owner = native.start.mock.calls.at(-1)![0]
+        native.event({ type: 'started', owner })
+        network.listener(false)
+        first.ended.resolve('lost')
+        const oldRead = deferred<boolean>()
+        networkNow.mockReturnValueOnce(oldRead.promise)
+        const reopening = deferred<MobileConnection>()
+        transport.mockReturnValue(reopening.promise)
+        await vi.advanceTimersByTimeAsync(0)
+        networkNow.mockResolvedValue(true)
+        network.listener(true)
+        native.event({ type: 'network', owner, available: false })
+        oldRead.resolve(false)
+        await vi.advanceTimersByTimeAsync(60_000)
+        transport.mockRejectedValue(new Error('down'))
+        reopening.reject(new Error('down'))
+        await vi.advanceTimersByTimeAsync(89_999)
+        expect(computerNotices.show).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(computerNotices.show).toHaveBeenCalledTimes(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('lets an old outage earn recovery across two authentications with no new loss', async () => {
+      vi.useFakeTimers()
+      try {
+        const posting = deferred<boolean>()
+        computerNotices.show.mockReturnValueOnce(posting.promise)
+        const opening = deferred<MobileConnection>()
+        await start(opening.promise)
+        transport.mockRejectedValue(new Error('down'))
+        opening.reject(new Error('down'))
+        await vi.advanceTimersByTimeAsync(90_000)
+        expect(computerNotices.show).toHaveBeenCalledTimes(1)
+        for (const key of [computer.key, other.key, computer.key]) {
+          transport.mockResolvedValueOnce(link().connection)
+          await session.connect(key)
+        }
+        posting.resolve(true)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(computerNotices.show).toHaveBeenCalledTimes(2)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('clears only the earlier outage when a recovery refusal arrives after a new card', async () => {
+      vi.useFakeTimers()
+      try {
+        const first = link()
+        await start(Promise.resolve(first.connection))
+        transport.mockRejectedValue(new Error('down'))
+        first.ended.resolve('lost')
+        await vi.advanceTimersByTimeAsync(90_000)
+        const old = computerNotices.show.mock.calls[0]!
+        const recovering = deferred<boolean>()
+        computerNotices.show.mockReturnValueOnce(recovering.promise)
+        const second = link()
+        transport.mockResolvedValueOnce(second.connection)
+        await session.connect(computer.key)
+        second.ended.resolve('lost')
+        await vi.advanceTimersByTimeAsync(90_000)
+        expect(computerNotices.show.mock.calls.map((call) => call[4])).toEqual([true, false, true])
+        recovering.resolve(false)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(computerNotices.clear).toHaveBeenCalledExactlyOnceWith(old[0], old[3])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+  })
+
+  it('keeps each pairing\'s offline notice choice apart', async () => {
+    native.later.mockImplementation(() => () => {})
+    await session.boot()
+    session.useSession.setState({ computers: [{ ...computer, offlineAlerts: false, offlineRecovery: false }, other], current: computer.key })
+    await session.setOfflineAlerts(true)
+    // Only the current pairing changes; the other stays off.
+    expect(session.useSession.getState().computers[0]).toMatchObject({ key: computer.key, offlineAlerts: true, offlineRecovery: false })
+    expect(session.useSession.getState().computers[1]?.offlineAlerts ?? false).toBe(false)
+    session.useSession.setState({ current: otherKey })
+    await session.setOfflineAlerts(true)
+    await session.setOfflineRecovery(true)
+    expect(session.useSession.getState().computers[1]).toMatchObject({ key: otherKey, offlineAlerts: true, offlineRecovery: true })
+    expect(session.useSession.getState().computers[0]).toMatchObject({ key: computer.key, offlineAlerts: true, offlineRecovery: false })
+  })
+
+  it('tries again after the system refuses an outage notice', async () => {
+    let now = 1_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const timers: { callback: () => void; delay: number }[] = []
+    native.later.mockImplementation((callback, delay) => { timers.push({ callback, delay }); return () => {} })
+    try {
+      vi.mocked(loadComputers).mockResolvedValueOnce([{ ...computer, offlineAlerts: true }])
+      computerNotices.show.mockResolvedValueOnce(false)
+      transport.mockRejectedValueOnce(new Error('down'))
+      await session.boot()
+      await vi.waitFor(() => expect(session.useSession.getState().status).toBe('offline'))
+      now += 90_000
+      timers.find((timer) => timer.delay === 90_000)!.callback()
+      await vi.waitFor(() => expect(computerNotices.show).toHaveBeenCalled())
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      transport.mockRejectedValueOnce(new Error('still down'))
+      await session.connect(computer.key)
+      now += 90_000
+      timers.filter((timer) => timer.delay === 90_000).at(-1)!.callback()
+      expect(computerNotices.show).toHaveBeenCalledTimes(2)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('records an accepted notice for the pairing it belongs to while another is on screen', async () => {
+    let now = 2_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const timers: { callback: () => void; delay: number }[] = []
+    native.later.mockImplementation((callback, delay) => { timers.push({ callback, delay }); return () => {} })
+    try {
+      vi.mocked(loadComputers).mockResolvedValueOnce([{ ...computer, offlineAlerts: true }, other])
+      const shown = deferred<boolean>()
+      computerNotices.show.mockReturnValueOnce(shown.promise)
+      transport.mockRejectedValueOnce(new Error('down'))
+      await session.boot()
+      await vi.waitFor(() => expect(session.useSession.getState().status).toBe('offline'))
+      now += 90_000
+      timers.find((timer) => timer.delay === 90_000)!.callback()
+      await vi.waitFor(() => expect(computerNotices.show).toHaveBeenCalled())
+      // The user switches to B before the system answers for A. The answer must still count for A's
+      // own outage, so returning to A while it is still unreachable does not tell again.
+      const b = link()
+      transport.mockResolvedValueOnce(b.connection)
+      await session.connect(otherKey)
+      expect(session.useSession.getState().status).toBe('online')
+      shown.resolve(true)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+
+      transport.mockRejectedValueOnce(new Error('down'))
+      await session.connect(computer.key)
+      expect(session.useSession.getState().status).toBe('offline')
+      now += 90_000
+      for (const timer of timers.filter((each) => each.delay === 90_000)) timer.callback()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(computerNotices.show).toHaveBeenCalledTimes(1)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('does not recover an outage whose notice the system refused after reconnecting', async () => {
+    let now = 3_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const timers: { callback: () => void; delay: number }[] = []
+    native.later.mockImplementation((callback, delay) => { timers.push({ callback, delay }); return () => {} })
+    try {
+      vi.mocked(loadComputers).mockResolvedValueOnce([{ ...computer, offlineAlerts: true, offlineRecovery: true }])
+      const shown = deferred<boolean>()
+      computerNotices.show.mockReturnValueOnce(shown.promise)
+      transport.mockRejectedValueOnce(new Error('down'))
+      await session.boot()
+      await vi.waitFor(() => expect(session.useSession.getState().status).toBe('offline'))
+      now += 90_000
+      timers.find((timer) => timer.delay === 90_000)!.callback()
+      await vi.waitFor(() => expect(computerNotices.show).toHaveBeenCalled())
+      const live = link()
+      transport.mockResolvedValueOnce(live.connection)
+      await session.connect(computer.key)
+      expect(session.useSession.getState().status).toBe('online')
+      shown.resolve(false)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(computerNotices.show).toHaveBeenCalledTimes(1)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('recovers a notice the system accepted only after reconnecting, unless recovery is turned off', async () => {
+    let now = 4_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const timers: { callback: () => void; delay: number }[] = []
+    native.later.mockImplementation((callback, delay) => { timers.push({ callback, delay }); return () => {} })
+    try {
+      vi.mocked(loadComputers).mockResolvedValueOnce([{ ...computer, offlineAlerts: true, offlineRecovery: true }])
+      const shown = deferred<boolean>()
+      computerNotices.show.mockReturnValueOnce(shown.promise)
+      transport.mockRejectedValueOnce(new Error('down'))
+      await session.boot()
+      await vi.waitFor(() => expect(session.useSession.getState().status).toBe('offline'))
+      now += 90_000
+      timers.find((timer) => timer.delay === 90_000)!.callback()
+      await vi.waitFor(() => expect(computerNotices.show).toHaveBeenCalled())
+      const token = computerNotices.show.mock.calls[0]![3]
+      const live = link()
+      transport.mockResolvedValueOnce(live.connection)
+      await session.connect(computer.key)
+      await session.setOfflineRecovery(false)
+      shown.resolve(true)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      // The card still went up; with recovery off it is taken down by its own token, not recovered.
+      expect(computerNotices.show).toHaveBeenCalledTimes(1)
+      expect(computerNotices.clear).toHaveBeenCalledWith(pairingOf(computer), token)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it.each([true, false])('does not let an earlier answer (accepted=%s) decide a newer segment of the same computer', async (accepted) => {
+    let now = 4_500_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const timers: { callback: () => void; delay: number }[] = []
+    native.later.mockImplementation((callback, delay) => { timers.push({ callback, delay }); return () => {} })
+    try {
+      vi.mocked(loadComputers).mockResolvedValueOnce([{ ...computer, offlineAlerts: true, offlineRecovery: true }])
+      const shown = deferred<boolean>()
+      computerNotices.show.mockReturnValueOnce(shown.promise)
+      transport.mockRejectedValueOnce(new Error('down'))
+      await session.boot()
+      await vi.waitFor(() => expect(session.useSession.getState().status).toBe('offline'))
+      now += 90_000
+      timers.find((timer) => timer.delay === 90_000)!.callback()
+      await vi.waitFor(() => expect(computerNotices.show).toHaveBeenCalledTimes(1))
+      const token = computerNotices.show.mock.calls[0]![3]
+      // The computer comes back, then drops again before the first answer arrives: that is a new
+      // segment, and the old answer belongs to the one already over.
+      const live = link()
+      transport.mockResolvedValueOnce(live.connection)
+      await session.connect(computer.key)
+      live.ended.resolve('lost')
+      await vi.waitFor(() => expect(session.useSession.getState().status).toBe('offline'))
+      shown.resolve(accepted)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      if (accepted) {
+        expect(computerNotices.clear).toHaveBeenCalledWith(pairingOf(computer), token)
+      }
+      expect(computerNotices.show).toHaveBeenCalledTimes(1)
+      now += 90_000
+      timers.filter((timer) => timer.delay === 90_000).at(-1)!.callback()
+      await vi.waitFor(() => expect(computerNotices.show).toHaveBeenCalledTimes(2))
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('discards a pending answer when the computer is forgotten', async () => {
+    let now = 4_700_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const timers: { callback: () => void; delay: number }[] = []
+    native.later.mockImplementation((callback, delay) => { timers.push({ callback, delay }); return () => {} })
+    try {
+      vi.mocked(loadComputers).mockResolvedValueOnce([{ ...computer, offlineAlerts: true }])
+      const shown = deferred<boolean>()
+      computerNotices.show.mockReturnValueOnce(shown.promise)
+      transport.mockRejectedValueOnce(new Error('down'))
+      await session.boot()
+      await vi.waitFor(() => expect(session.useSession.getState().status).toBe('offline'))
+      now += 90_000
+      timers.find((timer) => timer.delay === 90_000)!.callback()
+      await vi.waitFor(() => expect(computerNotices.show).toHaveBeenCalledTimes(1))
+      const token = computerNotices.show.mock.calls[0]![3]
+      const forgetting = session.forget(computer.key)
+      shown.resolve(true)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      await forgetting
+      expect(computerNotices.clear).toHaveBeenCalledWith(pairingOf(computer), token)
+      expect(session.useSession.getState().computers).toEqual([])
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('applies turning notices off before a slow save lands', async () => {
+    let now = 5_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const timers: { callback: () => void; delay: number }[] = []
+    native.later.mockImplementation((callback, delay) => { timers.push({ callback, delay }); return () => {} })
+    const saved = deferred<void>()
+    try {
+      vi.mocked(loadComputers).mockResolvedValueOnce([{ ...computer, offlineAlerts: true }])
+      transport.mockRejectedValueOnce(new Error('down'))
+      await session.boot()
+      await vi.waitFor(() => expect(session.useSession.getState().status).toBe('offline'))
+      vi.mocked(saveComputers).mockImplementationOnce(() => saved.promise)
+      const turningOff = session.setOfflineAlerts(false)
+      await vi.waitFor(() => expect(saveComputers).toHaveBeenCalled())
+      now += 90_000
+      for (const timer of timers.filter((each) => each.delay === 90_000)) timer.callback()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(computerNotices.show).not.toHaveBeenCalled()
+      saved.resolve()
+      await turningOff
+      expect(session.useSession.getState().computers[0]?.offlineAlerts).toBe(false)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('does not let an old network snapshot override the system callback', async () => {
+    let now = 6_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const timers: { callback: () => void; delay: number }[] = []
+    native.later.mockImplementation((callback, delay) => { timers.push({ callback, delay }); return () => {} })
+    try {
+      vi.mocked(loadComputers).mockResolvedValueOnce([{ ...computer, offlineAlerts: true }])
+      const snapshot = deferred<boolean | null>()
+      networkNow.mockReturnValueOnce(snapshot.promise)
+      transport.mockRejectedValue(new Error('down'))
+      await session.boot()
+      await vi.waitFor(() => expect(session.useSession.getState().status).toBe('offline'))
+      // The system says the phone itself has no network; the earlier snapshot then answers true.
+      network.listener(false)
+      snapshot.resolve(true)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      now += 90_000
+      for (const timer of timers.filter((each) => each.delay === 90_000)) timer.callback()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(computerNotices.show).not.toHaveBeenCalled()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('leaves a valid recovery notification alone through a short drop with no new outage', async () => {
+    let now = 7_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const timers: { callback: () => void; delay: number }[] = []
+    native.later.mockImplementation((callback, delay) => { timers.push({ callback, delay }); return () => {} })
+    try {
+      vi.mocked(loadComputers).mockResolvedValueOnce([{ ...computer, offlineAlerts: true, offlineRecovery: true }])
+      transport.mockRejectedValueOnce(new Error('down'))
+      await session.boot()
+      await vi.waitFor(() => expect(session.useSession.getState().status).toBe('offline'))
+      now += 90_000
+      timers.find((timer) => timer.delay === 90_000)!.callback()
+      await vi.waitFor(() => expect(computerNotices.show).toHaveBeenCalledTimes(1))
+      const recovering = deferred<boolean>()
+      computerNotices.show.mockReturnValueOnce(recovering.promise)
+      const first = link()
+      transport.mockResolvedValueOnce(first.connection)
+      await session.connect(computer.key)
+      await vi.waitFor(() => expect(computerNotices.show).toHaveBeenCalledTimes(2))
+      first.ended.resolve('lost')
+      await vi.waitFor(() => expect(session.useSession.getState().status).toBe('offline'))
+      const second = link()
+      transport.mockResolvedValueOnce(second.connection)
+      await session.connect(computer.key)
+      expect(session.useSession.getState().status).toBe('online')
+      recovering.resolve(true)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(computerNotices.clear).not.toHaveBeenCalled()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('shows the drop itself as last online in the computer list', async () => {
+    let now = 9_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      await session.boot()
+      session.useSession.setState({ computers: [computer] })
+      const first = link()
+      transport.mockResolvedValueOnce(first.connection)
+      await session.connect(computer.key)
+      now += 30 * 60_000
+      first.ended.resolve('lost')
+      await vi.waitFor(() => expect(session.useSession.getState().status).toBe('offline'))
+      expect(session.useSession.getState().computers.find((each) => each.key === computer.key)?.lastOnlineAt).toBe(now)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('keeps last-online throttling per computer', async () => {
+    let now = 8_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      await session.boot()
+      session.useSession.setState({ computers: [computer, other] })
+      const first = link()
+      transport.mockResolvedValueOnce(first.connection)
+      await session.connect(computer.key)
+      now += 10_000
+      await session.recentProjects()
+      expect(session.useSession.getState().computers.find((each) => each.key === computer.key)?.lastOnlineAt).toBe(now)
+
+      const second = link()
+      transport.mockResolvedValueOnce(second.connection)
+      await session.connect(otherKey)
+      now += 10_000
+      await session.recentProjects()
+      // A's write 10 seconds ago must not suppress B's first one.
+      expect(session.useSession.getState().computers.find((each) => each.key === otherKey)?.lastOnlineAt).toBe(now)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it.each(['active', 'background', null])('restores saved background connection from boot when AppState is %s', async (initial) => {
     vi.mocked(loadComputers).mockResolvedValueOnce([computer])
     vi.mocked(loadSettings).mockResolvedValueOnce({ lock: false, backgroundConnection: true, conversationAlerts: false })
@@ -1055,7 +1680,8 @@ describe('phone link ownership', () => {
 
   it.each(['replies', 'times out'])('closes only the forgotten link when push unregister %s during a pending save', async (outcome) => {
     const { reset, useNavigation } = await import('./navigation')
-    const other = { ...computer, key: otherKey, name: 'Other' }
+    const pairingOf = ({ key, pairedAt }: typeof computer) => `${key}:${pairedAt}`
+const other = { ...computer, key: otherKey, name: 'Other' }
     const chat: Conversation = {
       id: '21d98f36-e912-44ca-b990-bbac0f48895b', title: '', titleLocked: false, agent: 'claude', workspacePath: '/work',
       projectPaths: [], managedWorkspace: false, sessionId: 'session', createdAt: 0, updatedAt: 0
@@ -1504,7 +2130,7 @@ describe('phone link ownership', () => {
       './components/quota': 'QuotaScreen', './components/ui': 'Button', './components/apk-update-sheet': 'ApkUpdateSheet', './screens/ChatScreen': 'ChatScreen',
       './screens/ComputersScreen': 'ComputersScreen', './screens/ConversationsScreen': 'ConversationsScreen',
       './screens/DelegationsScreen': 'DelegationsScreen', './screens/HandoffScreen': 'HandoffScreen', './screens/NewConversationScreen': 'NewConversationScreen',
-      './screens/PairScreen': 'PairScreen', './screens/SettingsScreen': 'SettingsScreen',
+      './screens/PairScreen': 'PairScreen', './screens/RoutineScreen': 'RoutineScreen', './screens/SettingsScreen': 'SettingsScreen',
       './screens/NewTaskScreen': 'NewTaskScreen', './screens/TaskScreen': 'TaskScreen', './screens/TasksScreen': 'TasksScreen',
       'expo-local-authentication': 'authenticateAsync', './status-bar': 'restoreStatusBar', './updates': 'checkDaily'
     }

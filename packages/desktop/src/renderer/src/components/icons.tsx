@@ -1319,3 +1319,14 @@ export function DanmakuIcon() {
     </svg>
   )
 }
+
+// Linear microphone on the 20px toolbar grid, sized to sit beside Schedule and Send.
+export function MicIcon() {
+  return (
+    <svg {...stroked}>
+      <rect x="7.5" y="2.6" width="5" height="8.6" rx="2.5" />
+      <path d="M4.8 9.8a5.2 5.2 0 0 0 10.4 0" />
+      <path d="M10 15v2.4M7.2 17.4h5.6" />
+    </svg>
+  )
+}

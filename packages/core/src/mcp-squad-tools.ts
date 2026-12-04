@@ -8,7 +8,7 @@ const argumentsFor = {
 }
 const descriptions = {
   roster: '查看当前任务的团队成员、职责、工作指令和结果。',
-  dispatch: '给当前团队成员派活，立即返回工作 ID。派活后结束回合，成员完成后系统自动唤醒队长。retryOf 可替换一次失败或取消的工作。',
+  dispatch: '给当前团队成员派活，立即返回工作 ID。派活后结束回合，成员完成后系统自动唤醒队长。派新工作时不要传 retryOf；retryOf 只用于替换一次失败或取消的工作。',
   finish: '队长提交整体成果及验证摘要。所有工作须处理完毕，当前回合成功结束后任务进入待验收。'
 }
 export type SquadTools = ReturnType<typeof squadToolsOverCore>

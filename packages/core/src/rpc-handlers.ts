@@ -59,7 +59,7 @@ import type { ComputerAwakeService } from './computer-awake-service'
 import type { ChatSettingsStore } from './chat-settings'
 import type { EnvironmentService } from './environment-check'
 import type { ScheduleService } from './schedule-service'
-import type { RoutineService } from './routine-service'
+import { routineSummary, type RoutineService } from './routine-service'
 import type { SquadService } from './squad-service'
 import type { TodoStore } from './todo-store'
 import type { DiscussionService } from './discussion-service'
@@ -1310,6 +1310,7 @@ export function createRpcHandlers(
     'schedules.cancel': ({ id }) => schedules.cancel(id),
     'schedules.runNow': ({ id }) => schedules.runNow(id),
     'schedules.clear': () => { schedules.clear(); return OK },
+    'mobile.routines': () => routines.list().map(routineSummary),
     'routines.list': () => routines.list(),
     'routines.create': (fields) => routines.create(fields),
     'routines.update': ({ id, ...patch }) => routines.update(id, patch),
@@ -1317,6 +1318,7 @@ export function createRpcHandlers(
     'routines.runNow': ({ id }) => routines.runNow(id),
     'routines.runs': ({ routineId, before, limit }) => routines.runs(routineId, before ?? null, limit),
     'routines.markSeen': ({ runId }) => { routines.markSeen(runId); return OK },
+    'routines.markConversationSeen': ({ id }) => { routines.markConversationSeen(id); return OK },
     'routines.markAllSeen': ({ routineId }) => { routines.markAllSeen(routineId); return OK },
     'discussions.list': () => discussions.list(),
     'discussions.get': ({ id }) => discussions.get(id),

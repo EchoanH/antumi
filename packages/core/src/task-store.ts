@@ -582,7 +582,11 @@ export const MIGRATIONS = [
    CREATE UNIQUE INDEX discussion_opening_post ON discussion_posts(discussion_id) WHERE initial = 1;`,
   `ALTER TABLE conversations ADD COLUMN project_group_path TEXT;`,
   // A read-only member no mode fences (Conversation.readOnlyByInstruction).
-  `ALTER TABLE conversations ADD COLUMN read_only_by_instruction INTEGER NOT NULL DEFAULT 0;`
+  `ALTER TABLE conversations ADD COLUMN read_only_by_instruction INTEGER NOT NULL DEFAULT 0;`,
+  `ALTER TABLE routines ADD COLUMN conversation_mode TEXT NOT NULL DEFAULT 'new';
+   ALTER TABLE routines ADD COLUMN conversation_id TEXT;
+   ALTER TABLE scheduled_runs ADD COLUMN result TEXT;
+   CREATE INDEX scheduled_runs_routine_chat ON scheduled_runs(conversation_id) WHERE routine_id IS NOT NULL;`
 ]
 
 

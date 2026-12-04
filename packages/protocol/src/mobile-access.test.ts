@@ -16,6 +16,15 @@ describe('the phone allowlist', () => {
     expect(MOBILE_NOTIFICATIONS.has('wechatRemote.changed')).toBe(false)
   })
 
+  it('lets phones read routine summaries and history with view access', () => {
+    expect(mobileMayCall('mobile.routines', 'view')).toBe(true)
+    expect(mobileMayCall('routines.runs', 'view')).toBe(true)
+    expect(MOBILE_NOTIFICATIONS.has('mobile.routinesChanged')).toBe(true)
+    for (const method of ['routines.list', 'routines.create', 'routines.update', 'routines.runNow', 'routines.delete', 'routines.markConversationSeen'] as const) {
+      expect(mobileMayCall(method, 'operate'), method).toBe(false)
+    }
+  })
+
   it('lets a viewing phone read and nothing more, and keeps settings and terminals off every phone', () => {
     expect(mobileMayCall('conversations.list', 'view')).toBe(true)
     expect(mobileMayCall('agentCalls.list', 'view')).toBe(true)

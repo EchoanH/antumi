@@ -20,6 +20,17 @@ export function clip(text: string, max = MAX_TEXT): string {
   return text.length <= max ? text : `${text.slice(0, max)}\n…（已截断，共 ${text.length} 字）`
 }
 
+// Read the final reply as the chat shows it. Some agents store the whole turn as their answer.
+export function turnReply(items: readonly ChatItem[], turn: Pick<ChatItem, 'id' | 'stageId'>): string {
+  const end = items.findIndex((item) => item.id === turn.id && item.stageId === turn.stageId)
+  for (let index = end - 1; index >= 0; index--) {
+    const item = items[index]!
+    if (item.stageId !== turn.stageId || item.kind === 'turn' || (item.kind === 'user' && !item.steer)) break
+    if (item.kind === 'assistant' && item.text.trim()) return item.text.trim()
+  }
+  return ''
+}
+
 // One stage's items in the order they first appeared.
 export class ChatItems {
   private readonly items = new Map<string, ChatItem>()

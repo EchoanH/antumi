@@ -58,6 +58,18 @@ const REASON_PRIORITY: Record<ActionableReason, number> = { awaiting: 0, crashed
 
 const waitingOrAsking = (conversation: Conversation | undefined) => Boolean(conversation && (waiting(conversation) || asking(conversation)))
 
+export function squadMemberName(run: SquadRun, conversation: Conversation): string {
+  const work = run.works.find((each) => each.conversationId === conversation.id)
+  const member = work ? run.squad.members.find((each) => each.id === work.memberId) : undefined
+  return member?.name || conversation.profile?.name || conversation.title
+}
+
+function squadLeaderName(runs: Snapshot['squadRuns'], taskId: string, conversationId: string | null): string | null {
+  if (!conversationId || !runs) return null
+  const run = Object.values(runs).find((each) => each.taskId === taskId && each.leaderConversationId === conversationId)
+  return run?.squad.members.find((each) => each.id === run.squad.leaderId)?.name ?? null
+}
+
 function chatReasons(conversation: Conversation | undefined): ActionableReason[] {
   if (!conversation) return []
   if (waiting(conversation)) return ['awaiting']
@@ -92,10 +104,12 @@ export function actionableItems(s: Pick<Snapshot, 'tasks' | 'conversations' | 's
       !automaticResumes.has(task.conversationId ?? conversation?.id ?? '')) reasons.push('reply')
     const primaryReason = reasons[0]
     if (!primaryReason) continue
+    const conversationId = task.conversationId ?? conversation?.id ?? null
+    const leaderName = task.squadId && primaryReason === 'awaiting' ? squadLeaderName(s.squadRuns, task.id, conversationId) : null
     items.push({
-      target: { kind: 'task', id: task.id }, title: task.title, agent: task.agent,
+      target: { kind: 'task', id: task.id }, title: leaderName ? `${task.title} · ${leaderName}` : task.title, agent: task.agent,
       projectPaths: task.repos.map((repo) => repo.path),
-      conversationId: task.conversationId ?? conversation?.id ?? null,
+      conversationId,
       primaryReason, reasons, request: requestOf(conversation, reasons), updatedAt: task.updatedAt
     })
   }
@@ -106,10 +120,10 @@ export function actionableItems(s: Pick<Snapshot, 'tasks' | 'conversations' | 's
     if (conversation.squadRunId) {
       const run = s.squadRuns?.[conversation.squadRunId]
       const task = run ? s.tasks[run.taskId] : undefined
-      if (!task || task.status === 'done' || task.status === 'abandoned' || !waitingOrAsking(conversation)) continue
+      if (!run || !task || task.status === 'done' || task.status === 'abandoned' || !waitingOrAsking(conversation)) continue
       const reasons = conversation.delegation?.open && !waitingOrAsking(conversation) ? [] : chatReasons(conversation)
       const primaryReason = reasons[0]
-      if (primaryReason) items.push({ target: { kind: 'task', id: task.id }, title: `${task.title} · ${conversation.title}`, agent: conversation.agent,
+      if (primaryReason) items.push({ target: { kind: 'task', id: task.id }, title: `${task.title} · ${squadMemberName(run, conversation)}`, agent: conversation.agent,
         projectPaths: task.repos.map((repo) => repo.path), conversationId: conversation.id, primaryReason, reasons, request: requestOf(conversation, reasons), updatedAt: conversation.updatedAt })
       continue
     }
@@ -124,7 +138,7 @@ export function actionableItems(s: Pick<Snapshot, 'tasks' | 'conversations' | 's
   }
   return items.sort((a, b) =>
     REASON_PRIORITY[a.primaryReason] - REASON_PRIORITY[b.primaryReason] || a.updatedAt - b.updatedAt ||
-    targetKey(a.target).localeCompare(targetKey(b.target))
+    targetKey(a.target).localeCompare(targetKey(b.target)) || (a.conversationId ?? '').localeCompare(b.conversationId ?? '')
   )
 }
 

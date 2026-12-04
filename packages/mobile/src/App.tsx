@@ -22,6 +22,7 @@ import { ConversationsScreen } from './screens/ConversationsScreen'
 import { HandoffScreen } from './screens/HandoffScreen'
 import { NewConversationScreen } from './screens/NewConversationScreen'
 import { PairScreen } from './screens/PairScreen'
+import { RoutineScreen } from './screens/RoutineScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
 import { NewTaskScreen } from './screens/NewTaskScreen'
 import { TaskScreen } from './screens/TaskScreen'
@@ -33,6 +34,7 @@ function CurrentScreen() {
     case 'computers': return <ComputersScreen />
     case 'pair': return <PairScreen key={route.link ?? ''} route={route} />
     case 'conversations': return <ConversationsScreen />
+    case 'routine': return <RoutineScreen key={route.id} id={route.id} />
     case 'delegations': return <DelegationsScreen id={route.id} />
     case 'chat': return <ChatScreen id={route.id} />
     case 'handoff': return <HandoffScreen id={route.id} />

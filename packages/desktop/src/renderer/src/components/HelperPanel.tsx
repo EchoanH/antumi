@@ -1,6 +1,6 @@
 import { useShortcutHint } from '../keyboard-shortcuts'
 import { t } from '../i18n'
-import { useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import type { Conversation } from '@antumi/protocol'
 import { perform, useCore } from '../core-store'
 import { ensureHelper, helperModel, helperProvider, useHelper } from '../helper-conversations'
@@ -18,13 +18,24 @@ import { sendsMessage } from './ChatComposer'
 import { EnterIcon } from './icons'
 import { composerDraft, saveComposerDraft, EMPTY_DRAFT } from '../composer-drafts'
 import { askConfirm } from '../confirm-dialog'
+import { useVoiceInput } from '../voice/use-voice-input'
+import { VoiceErrorNotice, VoiceInputButton, VoicePreviewBar } from './VoiceInputButton'
 
 function HelperDraft({ parent }: { parent: Conversation }) {
   const sendLabel = useShortcutHint('send-message', t('ChatComposer.send'))
   const [text, setText] = useState(() => composerDraft(`helper:${parent.id}`).text)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   const [choice, setChoice] = useState<{ model: string | null; effort: string | null } | null>(null)
   const [picked, setPicked] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const updateText = useCallback((next: string | ((current: string) => string)) => {
+    setText((current) => {
+      const value = typeof next === 'function' ? next(current) : next
+      saveComposerDraft(`helper:${parent.id}`, { ...EMPTY_DRAFT, text: value })
+      return value
+    })
+  }, [parent.id])
+  const voice = useVoiceInput({ textarea: inputRef, setText: updateText, disabled: busy, resetKey: parent.id })
   const rpc = useCore((state) => state.rpc)
   const catalog = useHelperCatalog(parent.agent, helperProvider(parent))
   // The small model picked for the agent's own jobs means nothing on a provider.
@@ -34,7 +45,7 @@ function HelperDraft({ parent }: { parent: Conversation }) {
   const offered = helperModes(parent.agent, catalog, model)
   const permissionMode = helperMode(offered, picked)
   const send = async () => {
-    if (busy || !text.trim() || !rpc || catalog === undefined || !await confirmQuota(parent.agent, model)) return
+    if (busy || voice.active || !text.trim() || !rpc || catalog === undefined || !await confirmQuota(parent.agent, model)) return
     setBusy(true)
     const helper = await ensureHelper(parent, { model, effort, permissionMode })
     if (helper) {
@@ -48,16 +59,16 @@ function HelperDraft({ parent }: { parent: Conversation }) {
   return <div className="helper-draft chat-view" data-variant="compact" {...typeface}>
     <p className="helper-empty muted">{t('HelperPanel.askASmallModelAboutSelectedContentOr')}</p>
     <div className="chat-dock"><div className="chat-input-card">
-      <textarea className="chat-input" aria-label={t('ChatContextMenu.askHelper')} placeholder={t('ChatComposer.askHelper')} autoFocus value={text} disabled={busy} onChange={(event) => {
-        setText(event.target.value)
-        saveComposerDraft(`helper:${parent.id}`, { ...EMPTY_DRAFT, text: event.target.value })
-      }} onKeyDown={(event) => { if (sendsMessage(event)) { event.preventDefault(); void send() } }} />
+      <textarea ref={inputRef} className="chat-input" aria-label={t('ChatContextMenu.askHelper')} placeholder={t('ChatComposer.askHelper')} autoFocus value={text} disabled={busy} onChange={(event) => updateText(event.target.value)} onKeyDown={(event) => { if (voice.onKeyDown(event)) return; if (sendsMessage(event)) { event.preventDefault(); void send() } }} />
+      <VoicePreviewBar voice={voice} />
+      <VoiceErrorNotice voice={voice} />
       <div className="chat-options">
         {catalog !== undefined && <HelperModePicker agent={parent.agent} offered={offered} mode={permissionMode} disabled={busy} onMode={setPicked} />}
         <span className="chat-dock-spacer" />
         <ProviderPicker agent={parent.agent} value={helperProvider(parent) ?? null} disabled onChange={() => {}} />
         <HelperModelPicker catalog={catalog} model={model} effort={effort} disabled={busy} onModel={(model) => setChoice({ model, effort: null })} onEffort={(effort) => setChoice({ model, effort })} />
-        <button type="button" className="chat-input-button" data-tooltip-side="top-end" aria-label={sendLabel} data-tooltip={busy ? t('HelperPanel.startingHelper') : sendLabel} disabled={busy || !text.trim() || catalog === undefined} onClick={() => void send()}>
+        <VoiceInputButton voice={voice} />
+        <button type="button" className="chat-input-button" data-tooltip-side="top-end" aria-label={sendLabel} data-tooltip={busy ? t('HelperPanel.startingHelper') : sendLabel} disabled={busy || voice.active || !text.trim() || catalog === undefined} onClick={() => void send()}>
           <EnterIcon />
         </button>
       </div>

@@ -7,6 +7,7 @@ export type Route =
   // link: a pairing link the app was opened with, paired at once.
   | { name: 'pair'; link?: string }
   | { name: 'conversations' }
+  | { name: 'routine'; id: string }
   | { name: 'chat'; id: string }
   | { name: 'delegations'; id: string }
   | { name: 'handoff'; id: string }

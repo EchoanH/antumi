@@ -6,7 +6,7 @@ import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { spawn } from 'node:child_process'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, screen, session, shell, Tray, type OpenDialogOptions, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, type OpenDialogOptions, type WebContents } from 'electron'
 import { z } from 'zod'
 import { AgentPreviewRef, connectRpc, coreUrl, PLUGIN_PAGE_SCHEME, PluginPageFiles, resolveUiLocale, UiLocale } from '@antumi/protocol'
 import { AGENT_PREVIEW_SCHEME } from '../shared/agent-preview'
@@ -40,6 +40,8 @@ import { WallpaperStore } from './wallpaper-store'
 import { WALLPAPER_DIALOG_EXTENSIONS, WALLPAPER_SCHEME, MAX_WALLPAPER_BYTES } from '../shared/wallpaper'
 import { VISUALIZATION_SCHEME } from '../shared/visualization-policy'
 import { previewHtml } from './preview-html'
+import { VoiceApiKeySaveRequest, VoiceApiPreset, VoiceDownloadRequest, VoiceQuotaQueryRequest, VoiceTestApiRequest, VoiceTranscribeRequest } from '../shared/voice'
+import { VoiceService, isMainVoicePermissionAllowed } from './voice/voice-service'
 
 // The built-in browser: its tabs live here, in main, so a window closing or its renderer going
 // never touches a page an agent is on. The slot puts the one on show into the window that asked.
@@ -190,6 +192,31 @@ const visualizationPages = new VisualizationPages()
 const agentPreviewPages = new AgentPreviewPages()
 const pluginPages = new PluginPageBundles()
 const wallpaperStore = new WallpaperStore(join(app.getPath('userData'), 'wallpaper'))
+const voiceDir = join(app.getPath('userData'), 'voice')
+const voiceService = new VoiceService({
+  voiceDir,
+  secretsFile: join(voiceDir, 'secrets.json'),
+  platform: process.platform,
+  arch: process.arch,
+  cipher: {
+    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
+    encryptString: (plain) => safeStorage.encryptString(plain),
+    decryptString: (encrypted) => safeStorage.decryptString(encrypted)
+  },
+  // Uses Chromium's network stack when proxy is needed (Groq/OpenAI/GitHub), and Node's direct
+  // fetch for domestic/local endpoints so audio uploads do not detour through overseas proxies.
+  fetchImpl: (url, init) => net.fetch(url, init),
+  directFetchImpl: (url, init) => fetch(url, init),
+  microphoneAccess: process.platform === 'darwin' ? {
+    getStatus: () => systemPreferences.getMediaAccessStatus('microphone'),
+    ask: () => systemPreferences.askForMediaAccess('microphone')
+  } : undefined,
+  onInstallStateChanged: (state) => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('antumi:voice-install-state', state)
+    }
+  }
+})
 
 const PREVIEW_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8', '.svg': 'image/svg+xml', '.css': 'text/css; charset=utf-8',
@@ -581,6 +608,78 @@ ipcMain.handle('antumi:wallpaper-set-bytes', (event, bytes: unknown) => {
 ipcMain.handle('antumi:wallpaper-clear', async (event) => {
   if (!validWallpaperSender(event)) return false
   return wallpaperStore.clear().then(() => true, () => false)
+})
+
+// Built-in voice input: audio capture happens in the main window while model downloads, encrypted
+// API keys and local sherpa-onnx execution stay in main.
+const validVoiceSender = (event: Electron.IpcMainInvokeEvent) => fromMain(event.sender) && event.senderFrame === event.sender.mainFrame
+ipcMain.handle('antumi:voice-install-state', (event, customModelDir: unknown) => {
+  if (!validVoiceSender(event)) return null
+  return voiceService.getInstallState(typeof customModelDir === 'string' ? customModelDir : null)
+})
+ipcMain.handle('antumi:voice-install-start', (event, payload: unknown, customModelDir: unknown) => {
+  if (!validVoiceSender(event)) return null
+  const parsed = VoiceDownloadRequest.safeParse(payload)
+  if (!parsed.success) return null
+  return voiceService.installLocal(parsed.data.source, typeof customModelDir === 'string' ? customModelDir : null)
+})
+ipcMain.handle('antumi:voice-install-cancel', (event) => {
+  if (!validVoiceSender(event)) return
+  voiceService.cancelInstall()
+})
+ipcMain.handle('antumi:voice-uninstall', (event) => {
+  if (!validVoiceSender(event)) return null
+  return voiceService.uninstallLocal()
+})
+ipcMain.handle('antumi:voice-pick-model-dir', async (event) => {
+  if (!validVoiceSender(event)) return { ok: false, reason: 'canceled' }
+  const options: OpenDialogOptions = {
+    title: uiText('Choose SenseVoiceSmall model folder', '选择 SenseVoiceSmall 模型目录'),
+    properties: ['openDirectory']
+  }
+  const window = BrowserWindow.fromWebContents(event.sender)
+  const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
+  if (result.canceled || !result.filePaths[0]) return { ok: false, reason: 'canceled' }
+  return voiceService.validateCustomModel(result.filePaths[0])
+})
+ipcMain.handle('antumi:voice-secret-state', (event, preset: unknown) => {
+  if (!validVoiceSender(event)) return null
+  const parsed = VoiceApiPreset.safeParse(preset)
+  if (!parsed.success) return null
+  return voiceService.getSecretState(parsed.data)
+})
+ipcMain.handle('antumi:voice-save-api-key', (event, payload: unknown) => {
+  if (!validVoiceSender(event)) return null
+  const parsed = VoiceApiKeySaveRequest.safeParse(payload)
+  if (!parsed.success) return null
+  return voiceService.saveApiKey(parsed.data.preset, parsed.data.apiKey)
+})
+ipcMain.handle('antumi:voice-test-api', (event, payload: unknown) => {
+  if (!validVoiceSender(event)) return { ok: false, code: 'canceled', message: 'Invalid sender' }
+  const parsed = VoiceTestApiRequest.safeParse(payload)
+  if (!parsed.success) return { ok: false, code: 'invalid-url', message: 'Invalid voice API parameters' }
+  return voiceService.testApi(parsed.data)
+})
+ipcMain.handle('antumi:voice-api-quota', (event, payload: unknown) => {
+  if (!validVoiceSender(event)) return { ok: false, code: 'network-error', message: 'Invalid sender' }
+  const parsed = VoiceQuotaQueryRequest.safeParse(payload)
+  if (!parsed.success) return { ok: false, code: 'invalid-url', message: 'Invalid voice quota parameters' }
+  return voiceService.getApiQuota(parsed.data)
+})
+ipcMain.handle('antumi:voice-permission', (event) => {
+  if (!validVoiceSender(event)) return { granted: false, status: 'denied' }
+  return voiceService.ensureMicrophonePermission()
+})
+ipcMain.handle('antumi:voice-transcribe', (event, payload: unknown) => {
+  if (!validVoiceSender(event)) return { ok: false, code: 'canceled', message: 'Invalid sender' }
+  const parsed = VoiceTranscribeRequest.safeParse(payload)
+  if (!parsed.success) return { ok: false, code: 'invalid-response', message: 'Invalid audio payload' }
+  return voiceService.transcribe(parsed.data)
+})
+ipcMain.handle('antumi:voice-open-external', async (event, url: unknown) => {
+  if (!validVoiceSender(event) || typeof url !== 'string' || !/^https:\/\//i.test(url)) return false
+  await shell.openExternal(url)
+  return true
 })
 
 ipcMain.handle('antumi:core-endpoint', () => {
@@ -1073,6 +1172,35 @@ void app.whenReady().then(async () => {
   protocol.handle(VISUALIZATION_SCHEME, (request) => visualizationPages.serve(request))
   protocol.handle(PLUGIN_PAGE_SCHEME, (request) => pluginPages.serve(request))
   protocol.handle(WALLPAPER_SCHEME, (request) => wallpaperStore.serve(request))
+  // Only the main window's top-level frame may acquire audio-only microphone access; subframes
+  // (agent previews, visualizations, plugins) and secondary windows never receive media permission.
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, _origin, details) => {
+    const isMain = webContents !== null && fromMain(webContents)
+    const isTopFrame = details?.isMainFrame !== false
+    if (permission === 'media') {
+      return isMainVoicePermissionAllowed({
+        permission,
+        isMainWindow: isMain,
+        isMainFrame: isTopFrame,
+        mediaTypes: details?.mediaType ? [details.mediaType] : undefined
+      })
+    }
+    return isTopFrame && (permission === 'clipboard-read' || permission === 'clipboard-sanitized-write')
+  })
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const isMain = fromMain(webContents)
+    const isTopFrame = details.isMainFrame !== false
+    if (permission === 'media') {
+      callback(isMainVoicePermissionAllowed({
+        permission,
+        isMainWindow: isMain,
+        isMainFrame: isTopFrame,
+        mediaTypes: 'mediaTypes' in details && Array.isArray(details.mediaTypes) ? details.mediaTypes : undefined
+      }))
+      return
+    }
+    callback(isTopFrame && (permission === 'clipboard-read' || permission === 'clipboard-sanitized-write' || permission === 'fullscreen'))
+  })
   // Windows names a notification's sender by this id, the installer's shortcut carries the same.
   if (process.platform === 'win32') app.setAppUserModelId('dev.antumi.desktop')
   uiLocale = resolveUiLocale('system', app.getPreferredSystemLanguages())
@@ -1127,6 +1255,7 @@ app.on('before-quit', (event) => {
   // relaunch could otherwise start on the choice made just before it.
   session.defaultSession.flushStorageData()
   panelWindows.beginQuit()
+  voiceService.dispose()
   updater?.stop()
   backend.stop()
   if (browserShuttingDown || !browserHost) return

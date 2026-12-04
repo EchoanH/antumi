@@ -2,12 +2,12 @@ import { useEffect, useState } from 'react'
 import { ActivityIndicator, Alert, AppState, Linking, StyleSheet, Switch, Text, View } from 'react-native'
 import * as LocalAuthentication from 'expo-local-authentication'
 import { BatteryCharging, Bell, Download, Fingerprint, Info, Laptop, LogOut, RefreshCw, Shield, Wifi, WifiOff } from 'lucide-react-native'
-import { androidNotices, backgroundService } from '../android-connection'
+import { androidNotices, backgroundService, computerNotices } from '../android-connection'
 import { apkUpdatesAvailable, openApkUpdate } from '../apk-update'
 import { ListGroup, ListRow, Muted, Screen } from '../components/ui'
 import { t } from '../i18n'
 import { pop, reset, useNavigation } from '../navigation'
-import { computerOf, connect, disconnect, forget, pushTurnedOff, pushTurnedOn, setBackgroundConnection, setConversationAlerts, setLock, startBackgroundConnection, useSession } from '../session'
+import { computerOf, connect, disconnect, forget, pushTurnedOff, pushTurnedOn, setBackgroundConnection, setConversationAlerts, setLock, setOfflineAlerts, setOfflineRecovery, startBackgroundConnection, useSession } from '../session'
 import { quotaNotices, openAppSettings, pushAvailable, startPush, usePush, type PushState } from '../push'
 import { radius, type, useTheme } from '../theme'
 import { checkNow, currentVersion, useUpdate } from '../updates'
@@ -73,6 +73,7 @@ export function SettingsScreen({ app }: { app: boolean }) {
     : background === 'failed' ? t('backgroundFailed') : t('backgroundStopped')
   const [lockable, setLockable] = useState<boolean | null>(null)
   const [noticesAllowed, setNoticesAllowed] = useState<boolean | null>(null)
+  const [offlineAllowed, setOfflineAllowed] = useState<boolean | null>(null)
   const [quotaAllowed, setQuotaAllowed] = useState<boolean | null>(null)
   const [checked, setChecked] = useState<null | 'checking' | 'none' | { failure: string }>(null)
   // One the daily check found shows here before anything is checked by hand.
@@ -91,9 +92,20 @@ export function SettingsScreen({ app }: { app: boolean }) {
     const resumed = AppState.addEventListener('change', (state) => { if (state === 'active') checkPermission() })
     return () => resumed.remove()
   }, [])
+  useEffect(() => {
+    if (!computerNotices.available) return
+    const checkPermission = () => void computerNotices.allowed().then(setOfflineAllowed, () => setOfflineAllowed(false))
+    checkPermission()
+    const resumed = AppState.addEventListener('change', (state) => { if (state === 'active') checkPermission() })
+    return () => resumed.remove()
+  }, [])
   const toggleNotices = (enabled: boolean) => {
     void setConversationAlerts(enabled)
     if (enabled) void androidNotices.allowed(true).then(setNoticesAllowed, () => setNoticesAllowed(false))
+  }
+  const toggleOffline = (enabled: boolean) => {
+    void setOfflineAlerts(enabled)
+    if (enabled) void computerNotices.allowed(true).then(setOfflineAllowed, () => setOfflineAllowed(false))
   }
   const check = async () => {
     setChecked('checking')
@@ -147,6 +159,23 @@ export function SettingsScreen({ app }: { app: boolean }) {
             }} />} />}
           {((settings.conversationAlerts && noticesAllowed === false) || (quota && quotaAllowed === false)) ? (
             <ListRow title={t('systemNotificationSettings')} onPress={() => void Linking.openSettings()} />
+          ) : null}
+        </ListGroup>
+      ) : null}
+      {computerNotices.available && computer ? (
+        <ListGroup>
+          <ListRow leading={<RowIcon icon={WifiOff} />} title={t('offlineAlerts')}
+            subtitle={computer.offlineAlerts ? t('offlineAlertsLocal') : null} subtitleLines={3} chevron={false}
+            trailing={<Switch accessibilityLabel={t('offlineAlerts')} value={Boolean(computer.offlineAlerts)} onValueChange={toggleOffline} trackColor={{ true: theme.accent, false: theme.sunken }} />} />
+          {computer.offlineAlerts ? (
+            <ListRow leading={<RowIcon icon={Bell} />} title={t('offlineRecoveryAlerts')} chevron={false}
+              trailing={<Switch accessibilityLabel={t('offlineRecoveryAlerts')} value={Boolean(computer.offlineRecovery)} onValueChange={(enabled) => void setOfflineRecovery(enabled)} trackColor={{ true: theme.accent, false: theme.sunken }} />} />
+          ) : null}
+          {computer.offlineAlerts && offlineAllowed === false ? (
+            <>
+              <ListRow title={t('offlineNoticesBlocked')} subtitleLines={3} chevron={false} />
+              <ListRow title={t('systemNotificationSettings')} onPress={() => void Linking.openSettings()} />
+            </>
           ) : null}
         </ListGroup>
       ) : null}

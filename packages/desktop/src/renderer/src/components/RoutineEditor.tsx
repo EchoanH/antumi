@@ -4,7 +4,7 @@ import { usePreferences } from '../preferences'
 import { SupportActions } from './ContactAuthor'
 import { localized, t, tr } from '../i18n'
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import { agentDescriptor, HOURLY_EVERY, nextOccurrence, RoutineAgent, type Routine, type RoutineFields, type RoutineSchedule } from '@antumi/protocol'
+import { agentDescriptor, HOURLY_EVERY, nextOccurrence, RoutineAgent, type Routine, type RoutineConversationMode, type RoutineFields, type RoutineSchedule } from '@antumi/protocol'
 import type { RoutineTemplate } from '../routine-templates'
 import { dismissError, useChatOptionsSupported, useCore } from '../core-store'
 import { useInstalledAgents } from '../installed-agents'
@@ -28,6 +28,10 @@ const KIND_OPTIONS: readonly { value: Kind; label: string }[] = localized(() => 
   { value: 'weekly', label: t('RoutineEditor.weekly') },
   { value: 'hourly', label: t('RoutineEditor.hourly') },
   { value: 'manual', label: t('RoutineEditor.manual') }
+]))
+const CONVERSATION_MODES: readonly { value: RoutineConversationMode; label: string }[] = localized(() => ([
+  { value: 'new', label: t('RoutineEditor.newConversationEachRun') },
+  { value: 'reuse', label: t('RoutineEditor.reuseConversation') }
 ]))
 // Monday first, as the week is read here.
 const WEEK = [1, 2, 3, 4, 5, 6, 0] as const
@@ -62,7 +66,9 @@ export function RoutineEditor({ routine, template = null, onClose }: { routine: 
   const rpc = useCore((s) => s.rpc)
   const optionsSupported = useChatOptionsSupported()
   const providersSupported = rpc?.features.includes('provider-selection-v2') ?? false
+  const conversationModeSupported = rpc?.features.includes('routine-conversation-mode') ?? false
   const installed = useInstalledAgents().filter((agent) => agentDescriptor(agent).capabilities.unattended)
+  const [conversationMode, setConversationMode] = useState<RoutineConversationMode>(routine?.conversationMode ?? 'new')
   const [title, setTitle] = useState(routine?.title ?? template?.title ?? '')
   const [text, setText] = useState(routine?.target.text ?? template?.text ?? '')
   const [agent, setAgent] = useState<RoutineAgent>(routine?.target.agent ?? installed[0] ?? 'auto')
@@ -109,6 +115,7 @@ export function RoutineEditor({ routine, template = null, onClose }: { routine: 
     const fields: RoutineFields = {
       title: title.trim() || text.trim().split('\n')[0]?.slice(0, 40) || t('OverviewView.routines'),
       schedule,
+      ...(conversationModeSupported ? { conversationMode } : {}),
       target: {
         kind: 'new',
         agent,
@@ -209,8 +216,15 @@ export function RoutineEditor({ routine, template = null, onClose }: { routine: 
               <ProjectPicker projects={projectPaths.map((path) => ({ path, worktreePath: null }))} onChange={setProjectPaths} locked={busy} />
             </div>
           </div>
-          {agent === 'auto' && <span className="muted routine-editor-note">{t('RoutineEditor.useWhicheverAgentHasAvailableQuotaWhenDue')}</span>}
+          {agent === 'auto' && <span className="muted routine-editor-note">{t(conversationMode === 'reuse' ? 'RoutineEditor.pickAgentOnFirstRun' : 'RoutineEditor.useWhicheverAgentHasAvailableQuotaWhenDue')}</span>}
         </div>
+
+        {conversationModeSupported && (
+          <div className="modal-field">
+            <span className="modal-label" id={`${ids}-conversation-mode`}>{t('RoutineEditor.conversationMode')}</span>
+            <Segmented labelId={`${ids}-conversation-mode`} value={conversationMode} options={CONVERSATION_MODES} onChange={setConversationMode} />
+          </div>
+        )}
 
         <div className="modal-field">
           <span className="modal-label" id={`${ids}-when`}>{t('RoutineEditor.when')}</span>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
-import { Archive, ArrowDownWideNarrow, ChevronDown, Trash2, ListTodo, MessageSquare, Plus, Search, Settings, X } from 'lucide-react-native'
+import { Archive, ArrowDownWideNarrow, ChevronDown, Clock, Trash2, ListTodo, MessageSquare, Plus, Search, Settings, X } from 'lucide-react-native'
 import { conversationAsking, conversationCrashed, conversationWaiting, conversationWorking, conversationProject, isHelper, type Conversation } from '@antumi/protocol'
 import { canArchiveConversation, canManageConversation } from '../conversation-actions'
 import { ConversationSwipe } from '../components/conversation-swipe'
@@ -16,6 +16,7 @@ import { folderName, isCommandRequest, relativePath, where } from '../labels'
 import { pop, push } from '../navigation'
 import { archiveConversation, deleteConversation, canOperate, computerOf, refresh, respond, searchConversations, setConversationList, useSession } from '../session'
 import { mono, radius, space, type, useTheme } from '../theme'
+import { groupedUnderRoutine, runStatusLabel } from '../routines'
 
 // Recent conversations shown at a time; scrolling to the bottom shows as many more.
 const RECENT = 50
@@ -65,6 +66,7 @@ export function ConversationsScreen() {
   const theme = useTheme()
   const conversations = useSession((s) => s.conversations)
   const computer = useSession(computerOf)
+  const routines = useSession((s) => s.routines)
   const status = useSession((s) => s.status)
   const welcome = useSession((s) => s.welcome)
   const access = welcome?.access
@@ -119,12 +121,14 @@ export function ConversationsScreen() {
   // A delegated member is reached from its caller's chat, but listed while it waits on the user.
   const visible = useMemo(() => Object.values(conversations).filter((conversation) => !isHelper(conversation) && conversation.archivedAt == null
     && (!conversation.parentConversationId || conversationWaiting(conversation) || conversationAsking(conversation))), [conversations])
+  const routineIds = useMemo(() => new Set(routines?.map((routine) => routine.id)), [routines])
   const matching = useMemo(() => {
-    if (!needle) return visible
+    if (!needle) return visible.filter((conversation) => !groupedUnderRoutine(conversation, routineIds))
     const text = needle.toLocaleLowerCase()
     return visible.filter((conversation) => [conversation.title, ...conversation.projectPaths.map(folderName), folderName(conversationProject(conversation) ?? '')]
       .some((value) => value.toLocaleLowerCase().includes(text)) || snippets?.has(conversation.id))
-  }, [visible, needle, snippets])
+  }, [visible, needle, snippets, routineIds])
+  const shownRoutines = routines?.filter((routine) => !searching || routine.title.toLocaleLowerCase().includes(needle.toLocaleLowerCase())) ?? []
   const projects = useMemo(() => conversationsByProject(matching, list.sort, locale), [matching, list.sort])
   const groups = useMemo(() => {
     const shown = [...matching].sort((a, b) => b.updatedAt - a.updatedAt)
@@ -194,6 +198,13 @@ export function ConversationsScreen() {
             setSorting(false)
           }} />
       </Sheet> : null}
+      {shownRoutines.length > 0 ? <ListGroup title={t('routines')}>
+        {shownRoutines.map((routine) => <ListRow key={routine.id} leading={<Clock size={20} color={theme.textMuted} />}
+          title={routine.title}
+          subtitle={routine.lastRun ? runStatusLabel(routine.lastRun) : t(routine.conversationMode === 'reuse' ? 'routineReuseConversation' : 'routineNewConversation')}
+          trailing={routine.lastRun ? <Text style={[type.caption, { color: theme.text3 }]}>{ago(routine.lastRun.dueAt ?? routine.lastRun.createdAt)}</Text> : undefined}
+          onPress={() => push({ name: 'routine', id: routine.id })} />)}
+      </ListGroup> : null}
       {list.view === 'project' ? <View>
         {projects.map((group) => <ProjectConversations key={group.key} group={group} sort={list.sort}
           duplicateName={Boolean(group.path) && projects.some((other) => other.key !== group.key && other.path && other.name === group.name)}
@@ -234,7 +245,7 @@ export function ConversationsScreen() {
           </ListGroup>
         ) : null}
       </>}
-      {matching.length === 0 && online && (!searching || (search && !search.failed)) ? (
+      {matching.length === 0 && shownRoutines.length === 0 && online && (!searching || (search && !search.failed)) ? (
         <EmptyState icon={searching ? Search : MessageSquare} title={t(searching ? 'noSearchMatches' : 'noConversations')}
           body={!searching && access === 'operate' ? t('noConversationsHint') : undefined} />
       ) : null}

@@ -170,9 +170,57 @@ function PickerChoices({ options, value, search, onSelect }: {
 
 export type ModelOption = PickerOption & { efforts: readonly PickerOption[] }
 
-// The model and how hard it thinks, as one button: "Opus 5.5 · 高". Its menu lists the models
-// first, then the picked one's efforts as chips pinned to its foot, so a long list cannot scroll
-// them away. Picking a model that has efforts keeps the menu open for them.
+export function ChatModelMenu({ models, model, effort, switching, efforts, onPickModel, onEffort }: {
+  models: readonly ModelOption[]
+  model: string | null
+  effort: string | null
+  switching: string | null
+  efforts: readonly PickerOption[]
+  onPickModel: (option: ModelOption) => void
+  onEffort: (effort: string) => void
+}) {
+  return (
+    <>
+      <div className="chat-picker-scroll" data-menu-scroll="">
+        <div className="chat-picker-heading">{t('AgentModelPicker.model')}</div>
+        {models.map((option) => (
+          <PickerItem
+            key={option.value}
+            option={option}
+            checked={option.value === (switching ?? model)}
+            onSelect={() => onPickModel(option)}
+          />
+        ))}
+      </div>
+      {efforts.length > 0 && (
+        <div className="chat-picker-efforts">
+          <div className="chat-picker-heading">{t('ChatPicker.reasoningEffort_373')}</div>
+          <div className="chat-picker-chips">
+            {efforts.map((each) => (
+              <button
+                key={each.value}
+                type="button"
+                role="menuitemradio"
+                aria-checked={switching === null && each.value === effort}
+                className="chat-picker-chip"
+                disabled={switching !== null}
+                onClick={() => {
+                  if (each.value !== effort) onEffort(each.value)
+                }}
+              >
+                {each.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </>
+  )
+}
+
+// The model and how hard it thinks, as one button: "Opus 5.5 · 高". Its menu puts the models
+// in their own scroller above a fixed effort footer so a long list cannot scroll or shake the chips.
+// Picking a model that has efforts keeps the menu open for them.
 export function ChatModelPicker({ models, model, effort, onModel, onEffort, disabled = false, title, align = 'end', placement, size }: {
   models: readonly ModelOption[]
   model: string | null
@@ -206,43 +254,19 @@ export function ChatModelPicker({ models, model, effort, onModel, onEffort, disa
       onClose={forget}
     >
       {(close) => (
-        <>
-          <div className="chat-picker-heading">{t('AgentModelPicker.model')}</div>
-          {models.map((option) => (
-            <PickerItem
-              key={option.value}
-              option={option}
-              checked={option.value === (switching ?? model)}
-              onSelect={() => {
-                if (option.efforts.length === 0) close()
-                else setPicked(option.value)
-                if (option.value !== model) onModel(option.value)
-              }}
-            />
-          ))}
-          {efforts.length > 0 && (
-            <div className="chat-picker-efforts">
-              <div className="chat-picker-heading">{t('ChatPicker.reasoningEffort_373')}</div>
-              <div className="chat-picker-chips">
-                {efforts.map((each) => (
-                  <button
-                    key={each.value}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={switching === null && each.value === effort}
-                    className="chat-picker-chip"
-                    disabled={switching !== null}
-                    onClick={() => {
-                      if (each.value !== effort) onEffort(each.value)
-                    }}
-                  >
-                    {each.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </>
+        <ChatModelMenu
+          models={models}
+          model={model}
+          effort={effort}
+          switching={switching}
+          efforts={efforts}
+          onPickModel={(option) => {
+            if (option.efforts.length === 0) close()
+            else setPicked(option.value)
+            if (option.value !== model) onModel(option.value)
+          }}
+          onEffort={onEffort}
+        />
       )}
     </PickerShell>
   )

@@ -23,6 +23,8 @@ import { useFormatSuggestion } from '../discussion-format-suggestion'
 import { debateStances } from '../discussion-requirements'
 import { providerFor } from '../model-provider-choice'
 import { ProviderPicker } from './ProviderPicker'
+import { useVoiceInput } from '../voice/use-voice-input'
+import { VoiceErrorNotice, VoiceInputButton, VoicePreviewBar } from './VoiceInputButton'
 
 // A member as picked: name is null while it follows the agent and model.
 type Draft = { key: string; agent: AgentKind; modelProvider?: string; model?: string; effort?: string; name: string | null; role: string }
@@ -169,6 +171,7 @@ export function DiscussionDraft({ from }: { from: Discussion | null }) {
     return carry?.format ? { ...base, choice: carry.format, rounds: null } : base
   })
   const [topic, setTopic] = useState(() => carry?.text ?? '')
+  const topicInput = useRef<HTMLTextAreaElement>(null)
   const [projectPaths, setProjectPaths] = useState<string[]>(() => [...(from?.projectPaths ?? carry?.projects ?? requested?.paths ?? [])])
   const [choice, setChoice] = useState<FormatChoice>(settings.choice)
   const [members, setMembers] = useState<Draft[]>(settings.members)
@@ -178,6 +181,7 @@ export function DiscussionDraft({ from }: { from: Discussion | null }) {
   const [requirements, setRequirements] = useState(settings.requirements)
   const [optionsOpen, setOptionsOpen] = useState(false)
   const [busy, setBusy] = useState(false)
+  const voice = useVoiceInput({ textarea: topicInput, setText: setTopic, disabled: busy, resetKey: from?.id ?? 'new-discussion' })
   useEffect(() => { if (!from) kept = { choice, members, chair, rounds: roundsPicked, anonymous, requirements } }, [from, choice, members, chair, roundsPicked, anonymous, requirements])
   const formatsSupported = useDiscussionFormatsSupported()
   const available: readonly DiscussionFormat[] = formatsSupported ? ['roundtable', 'review', 'research'] : ['roundtable']
@@ -212,7 +216,7 @@ export function DiscussionDraft({ from }: { from: Discussion | null }) {
   const names = members.map((member) => (member.name ?? defaultMemberName(member.agent, member.model ?? null)).trim())
   const clash = names.find((name, index) => names.indexOf(name) !== index)
   const attachments = useDiscussionAttachments(busy)
-  const canStart = !busy && !attachments.waiting && (!attachments.hasAttachments || attachments.enabled)
+  const canStart = !busy && !voice.active && !attachments.waiting && (!attachments.hasAttachments || attachments.enabled)
     && (topic.trim() !== '' || attachments.hasAttachments) && members.length >= MIN_DISCUSSION_MEMBERS && !clash && names.every(Boolean)
 
   const update = (index: number, next: Draft) => setMembers(members.map((each, at) => (at === index ? next : each)))
@@ -367,6 +371,7 @@ export function DiscussionDraft({ from }: { from: Discussion | null }) {
             <div className="chat-input-card" data-working={busy || undefined} {...attachments.handlers}>
               {attachments.preview}
               <textarea
+                ref={topicInput}
                 className="chat-input"
                 rows={3}
                 autoFocus
@@ -377,16 +382,20 @@ export function DiscussionDraft({ from }: { from: Discussion | null }) {
                 placeholder={reviewing ? t('DiscussionDraft.whatShouldBeDrafted') : researching ? t('DiscussionDraft.whatShouldBeResearched') : t('DiscussionDraft.whatShouldBeDiscussedDescribeTheQuestionAnd')}
                 onChange={(event) => setTopic(event.target.value)}
                 onKeyDown={(event) => {
+                  if (voice.onKeyDown(event)) return
                   if (!sendsMessage(event)) return
                   event.preventDefault()
                   void start()
                 }}
               />
+              <VoicePreviewBar voice={voice} />
+              <VoiceErrorNotice voice={voice} />
               <div className="chat-options">
                 {attachments.picker}
                 <span className="discussion-draft-readonly" data-tooltip={t('DiscussionDraft.membersReadOnlyHint')}>{t('DiscussionDraft.membersReadOnly')}</span>
                 {!researching && <span className="chat-options-note muted">{reviewing ? t('DiscussionDraft.revisions', { value1: rounds }) : t('DiscussionDraft.rounds_823', { value1: rounds })}</span>}
                 <span className="chat-dock-spacer" />
+                <VoiceInputButton voice={voice} />
                 <button type="button" className="button primary discussion-draft-start" data-tooltip={startLabel} data-tooltip-side="top-end" disabled={!canStart} onClick={() => void start()}>
                   {busy ? t('DiscussionDraft.starting') : reviewing ? t('DiscussionDraft.startReview') : researching ? t('DiscussionDraft.startResearch') : t('DiscussionDraft.startDiscussion')}
                   <EnterIcon />

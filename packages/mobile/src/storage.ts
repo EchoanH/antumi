@@ -22,6 +22,9 @@ export const Computer = z.object({
   access: MobileAccess.nullable(),
   pairedAt: z.number(),
   lastOnlineAt: z.number().nullable(),
+  // This pairing's own notice choice, kept per computer so one pairing never changes another's.
+  offlineAlerts: z.boolean().optional(),
+  offlineRecovery: z.boolean().optional(),
   paused: z.enum(['disconnected', 'revoked']).optional()
 })
 export type Computer = z.infer<typeof Computer>

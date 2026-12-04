@@ -29,7 +29,7 @@ export function startNotifications(): void {
   let prev = useCore.getState()
   let badge = -1
   useCore.subscribe((next) => {
-    if (next.conversations !== prev.conversations || next.tasks !== prev.tasks || next.unseen !== prev.unseen || next.routines !== prev.routines) {
+    if (next.conversations !== prev.conversations || next.tasks !== prev.tasks || next.unseen !== prev.unseen || next.routines !== prev.routines || next.squadRuns !== prev.squadRuns) {
       const count = attentionCount(next)
       if (count !== badge) {
         badge = count
@@ -209,7 +209,7 @@ function startRequestPopup(): void {
     if (next.conversations !== prev.conversations && popupOn() && !document.hasFocus() && newlyWaiting(prev.conversations, next.conversations)) {
       if (!desktopPetHandlesPermissions()) wantRequestPopup(true)
     }
-    if (next.conversations !== prev.conversations || next.unseen !== prev.unseen || next.tasks !== prev.tasks) tellUnseen(next)
+    if (next.conversations !== prev.conversations || next.unseen !== prev.unseen || next.tasks !== prev.tasks || next.squadRuns !== prev.squadRuns) tellUnseen(next)
   })
   usePreferences.subscribe((next, prev) => {
     if (next.island === prev.island) return
