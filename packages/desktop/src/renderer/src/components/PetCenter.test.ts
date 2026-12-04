@@ -1,14 +1,17 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CodexPetManifest } from '@antumi/protocol'
+import { CodexPetManifest, PetCommunityEntry } from '@antumi/protocol'
 import { setLocale } from '../i18n'
-import { BUILTIN_PET } from '../pet-library'
+import * as petLibrary from '../pet-library'
 import { DEFAULT_PREFERENCES, usePreferences } from '../preferences'
+import * as codexSprite from './CodexPetSprite'
+import { PetCommunityBrowser } from './PetCommunityBrowser'
 import { PetCreationGuide } from './PetCreationGuide'
 import { PetDetailModal } from './PetDetailModal'
 import { PetSettings } from './PetSettings'
 import { petSkin } from './PetSprite'
+import { CommunityPetThumb } from './PetThumbnail'
 
 const codexManifest = CodexPetManifest.parse({
   id: 'rem--l1',
@@ -28,6 +31,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   setLocale('zh-CN')
 })
@@ -47,7 +51,7 @@ describe('Pet Center and dual-format skin integration', () => {
   })
 
   it('builds a unified PetSkin for both Antumi native and Codex V1/V2 resources', () => {
-    const nativeSkin = petSkin(BUILTIN_PET, 96)
+    const nativeSkin = petSkin(petLibrary.BUILTIN_PET, 96)
     expect(nativeSkin.id).toBe('clay')
     expect(nativeSkin.width).toBe(96)
     const nativeHtml = renderToStaticMarkup(
@@ -77,6 +81,43 @@ describe('Pet Center and dual-format skin integration', () => {
     expect(html).toContain('Antumi 原生宠物创作指南')
     expect(html).toContain('Codex Pet 导入与创作说明')
     expect(html).toContain('poses.webp')
+  })
+
+  it.each([
+    ['zh-CN', '以下宠物由 Petdex 社区用户上传，Antumi 不审核，也不代表角色版权方授权。', '申请下架'],
+    ['en', 'These pets are uploaded by Petdex community users. Antumi does not review them and is not affiliated with or licensed by any character rights holders.', 'Request takedown']
+  ] as const)('renders the third-party notice and an external Petdex takedown link in %s', (locale, notice, takedown) => {
+    setLocale(locale)
+    const html = renderToStaticMarkup(createElement(PetCommunityBrowser, {
+      libraryState: { catalog: [], installed: [], downloads: [] },
+      selectedId: 'clay',
+      ecosystemSupported: true,
+      onPreview: () => {}
+    }))
+    expect(html).toContain(notice)
+    expect(html).toContain(`<a href="https://petdex.dev/legal/takedown" target="_blank" rel="noreferrer">${takedown}</a>`)
+    expect(html.indexOf('pet-community-filters')).toBeLessThan(html.indexOf(notice))
+    expect(html.indexOf(notice)).toBeLessThan(html.indexOf('pet-community-empty'))
+  })
+
+  it.each([false, true])('plays idle by default and forwards reduced motion (%s)', (reduced) => {
+    vi.stubGlobal('IntersectionObserver', undefined)
+    vi.stubGlobal('matchMedia', () => ({ matches: reduced }))
+    const entry = PetCommunityEntry.parse({
+      slug: '002', id: 'pet-002', displayName: 'Numeric Pet', description: null, kind: null, vibes: [], tags: [],
+      author: null, authorAvatarUrl: null, license: null, spriteVersion: 2, spritesheetUrl: 'https://assets.petdex.dev/pets/002/sprite.webp',
+      petJsonUrl: null, zipUrl: null, pageUrl: 'https://petdex.dev/pets/002', dominantColor: null, dexNumber: null,
+      installCount: null, likeCount: null, approvedAt: null
+    })
+    const grid = { ...codexManifest.codex, columns: 6, rows: 1, spriteVersion: entry.spriteVersion }
+    const preview = vi.spyOn(petLibrary, 'useCommunityPreview').mockReturnValue({
+      asset: { slug: entry.slug, spritesheet: 'blob:thumb', grid }, loading: false, error: false
+    })
+    const sprite = vi.spyOn(codexSprite, 'CodexPetSprite')
+    const html = renderToStaticMarkup(createElement(CommunityPetThumb, { entry }))
+    expect(html).toContain('data-codex-state="idle"')
+    expect(preview).toHaveBeenCalledExactlyOnceWith(entry.slug, entry.spritesheetUrl, entry.spriteVersion, true, false, true)
+    expect(sprite.mock.calls[0]?.[0]).toMatchObject({ pose: 'idle', grid, walking: false, reduced, paused: false })
   })
 
   it('renders PetDetailModal without fabricating missing license metadata', () => {

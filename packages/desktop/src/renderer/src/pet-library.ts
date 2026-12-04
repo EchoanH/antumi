@@ -218,17 +218,20 @@ export function useCommunityPreview(
   spritesheetUrl?: string,
   spriteVersion?: 1 | 2,
   enabled = true,
-  priority = false
+  priority = false,
+  thumbnail = false
 ): { asset: CommunityPreviewAsset | null; loading: boolean; error: boolean } {
   const rpc = useCore((s) => s.rpc)
   const supported = rpc?.features.includes('pets-ecosystem') ?? false
+  const thumbnailSupported = rpc?.features.includes('pets-community-thumbnails') ?? false
+  const wantThumbnail = thumbnail && thumbnailSupported
   const [state, setState] = useState<{ key: string; asset: CommunityPreviewAsset | null; loading: boolean; error: boolean }>({
     key: '',
     asset: null,
     loading: false,
     error: false
   })
-  const key = slug ? `${slug}|${spritesheetUrl ?? ''}|${spriteVersion ?? ''}` : ''
+  const key = slug ? JSON.stringify([wantThumbnail ? 'thumb' : 'full', slug, spritesheetUrl ?? '', spriteVersion]) : ''
 
   useEffect(() => {
     if (!enabled || !slug || !rpc || !supported) return
@@ -250,7 +253,8 @@ export function useCommunityPreview(
           void rpc.call('pets.communityPreview', {
             slug,
             ...(spritesheetUrl ? { spritesheetUrl } : {}),
-            ...(spriteVersion ? { spriteVersion } : {})
+            ...(spriteVersion ? { spriteVersion } : {}),
+            ...(wantThumbnail ? { thumbnail: true } : {})
           }).then((result) => {
             const url = URL.createObjectURL(new Blob([base64ToBytes(result.data)], { type: result.mimeType }))
             if (map.get(key) !== current && current.refs === 0) {
@@ -298,6 +302,7 @@ export function useCommunityPreview(
       }
     }
     entry.refs++
+    evictIdlePreviews(map)
     const active = entry
     let live = true
     if (active.asset) {
@@ -321,7 +326,7 @@ export function useCommunityPreview(
       }
       evictIdlePreviews(map)
     }
-  }, [key, slug, spritesheetUrl, spriteVersion, enabled, priority, rpc, supported])
+  }, [key, slug, spritesheetUrl, spriteVersion, enabled, priority, rpc, supported, wantThumbnail])
 
   if (!enabled || !slug || !supported) return { asset: null, loading: false, error: false }
   if (state.key !== key) return { asset: null, loading: true, error: false }

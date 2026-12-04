@@ -1,14 +1,17 @@
 import { mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
-import { PetCommunityEntry, PetCommunitySearchResult, type PetCommunitySearchParams, type PetCommunityPreviewResult } from '@antumi/protocol'
+import { PetCommunityEntry, PetCommunitySearchResult, type CodexPetGrid, type PetCommunitySearchParams, type PetCommunityPreviewResult } from '@antumi/protocol'
 import { readJsonIfExists, writePrivateJson } from '@antumi/protocol/node'
-import { CodexPetJson, createCodexPackage, MAX_CODEX_ASSET_BYTES, normalizePetId, petDigest, resolveCodexLayout, validateCodexImage, type PetPackage } from './pet-package'
+import { CodexPetJson, createCodexPackage, MAX_CODEX_ASSET_BYTES, normalizePetId, petDigest, resolveCodexLayout, resolveCodexThumbnailLayout, validateCodexImage, type PetPackage } from './pet-package'
 import { Rejection } from './rejection'
 
 const TTL = 5 * 60_000
 // A whole download's deadline: spritesheets run to several MiB, and a slow link must still finish one.
 export const PETDEX_DOWNLOAD_LIMIT_MS = 5 * 60_000
+export const MAX_COMMUNITY_PREVIEW_CACHE = 64
+export const MAX_COMMUNITY_THUMBNAIL_CACHE = 128
+const IMAGE_CACHE_LIMITS = { previews: MAX_COMMUNITY_PREVIEW_CACHE, thumbnails: MAX_COMMUNITY_THUMBNAIL_CACHE }
 const NullableText = z.string().nullable().optional()
 const RemoteEntry = z.object({
   slug: z.string(), displayName: z.string(), description: NullableText, kind: NullableText, vibes: z.array(z.string()).optional(), tags: z.array(z.string()).optional(),
@@ -21,7 +24,7 @@ const RemoteSearch = z.object({ pets: z.array(RemoteEntry), total: z.number(), n
 const CacheRecord = z.object({ at: z.number(), result: PetCommunitySearchResult })
 const DiskCache = z.record(z.string(), CacheRecord)
 type CacheRecord = z.infer<typeof CacheRecord>
-export type CommunityPreviewParams = { slug: string; spritesheetUrl?: string; spriteVersion?: 1 | 2 }
+export type CommunityPreviewParams = { slug: string; spritesheetUrl?: string; spriteVersion?: 1 | 2; thumbnail?: boolean }
 export type CommunityInstallParams = { slug: string; entry?: PetCommunityEntry }
 
 function allowedUrl(value: string): URL {
@@ -29,6 +32,14 @@ function allowedUrl(value: string): URL {
   try { url = new URL(value) } catch { throw new Rejection('pet-invalid-format', 'Invalid Petdex resource URL') }
   if (url.protocol !== 'https:' || !['petdex.dev', 'assets.petdex.dev'].includes(url.hostname) || url.port || url.username || url.password) throw new Rejection('pet-invalid-format', 'Petdex resource host is not allowed')
   return url
+}
+
+export function communityThumbnailUrl(slug: string): string {
+  if (!slug || /(^|[/\\])\.{1,2}(?=$|[/\\])/.test(slug)) throw new Rejection('pet-invalid-format', 'Invalid Petdex thumbnail slug')
+  const pathname = `/pets/${encodeURIComponent(slug)}/preview.webp`
+  const url = allowedUrl(`https://assets.petdex.dev${pathname}`)
+  if (url.hostname !== 'assets.petdex.dev' || url.pathname !== pathname) throw new Rejection('pet-invalid-format', 'Invalid Petdex thumbnail URL')
+  return url.href
 }
 
 export class PetCommunity {
@@ -111,37 +122,56 @@ export class PetCommunity {
     return { displayName: raw.pet.displayName, spritesheetUrl: raw.pet.spritesheetUrl, ...(raw.pet.petJsonUrl ? { petJsonUrl: raw.pet.petJsonUrl } : {}) }
   }
 
-  private async image(url: string, signal: AbortSignal, progress?: (received: number, total: number) => void, meta: CodexPetJson = {}): Promise<Buffer> {
+  private async cachedImage(
+    url: string, signal: AbortSignal, cache: keyof typeof IMAGE_CACHE_LIMITS,
+    layout: (width: number, height: number) => CodexPetGrid, progress?: (received: number, total: number) => void
+  ): Promise<{ data: Buffer; width: number; height: number; grid: CodexPetGrid }> {
     allowedUrl(url)
-    const folder = path.join(this.directory, 'previews'), file = path.join(folder, `${petDigest(Buffer.from(url))}.webp`)
+    const folder = path.join(this.directory, cache), file = path.join(folder, `${petDigest(Buffer.from(url))}.webp`)
+    const validate = (data: Buffer) => {
+      const { width, height } = validateCodexImage(data)
+      return { data, width, height, grid: layout(width, height) }
+    }
     try {
       const info = await stat(file)
       if (info.isFile() && info.size <= MAX_CODEX_ASSET_BYTES) {
-        const data = await readFile(file), { width, height } = validateCodexImage(data)
-        resolveCodexLayout(width, height, meta); signal.throwIfAborted()
-        await utimes(file, new Date(), new Date()); progress?.(data.length, data.length); return data
+        const image = validate(await readFile(file))
+        signal.throwIfAborted()
+        const now = new Date()
+        await utimes(file, now, now)
+        progress?.(image.data.length, image.data.length)
+        return image
       }
     } catch (error) { if (signal.aborted) throw error }
     const data = await this.bytes(url, MAX_CODEX_ASSET_BYTES, signal, progress)
-    const { width, height } = validateCodexImage(data)
-    resolveCodexLayout(width, height, meta)
+    const image = validate(data)
     await mkdir(folder, { recursive: true, mode: 0o700 })
     // The cached bytes are validated again when read; a concurrent write can only cause a re-fetch.
     await writeFile(file, data, { mode: 0o600 })
     const names = (await readdir(folder)).filter((name) => /^[a-f0-9]{64}\.webp$/.test(name))
     const entries = await Promise.all(names.map(async (name) => ({ name, time: (await stat(path.join(folder, name)).catch(() => null))?.mtimeMs ?? 0 })))
     entries.sort((a, b) => b.time - a.time)
-    await Promise.all(entries.slice(64).map((item) => rm(path.join(folder, item.name), { force: true })))
-    return data
+    await Promise.all(entries.slice(IMAGE_CACHE_LIMITS[cache]).map((item) => rm(path.join(folder, item.name), { force: true })))
+    return image
+  }
+
+  private async preview(params: CommunityPreviewParams, thumbnail: boolean): Promise<PetCommunityPreviewResult> {
+    const signal = AbortSignal.timeout(PETDEX_DOWNLOAD_LIMIT_MS)
+    const url = thumbnail ? communityThumbnailUrl(params.slug) : params.spritesheetUrl ?? (await this.installInfo(params.slug, signal)).spritesheetUrl
+    if (!url) throw new Rejection('pet-missing-files')
+    const { data, width, height, grid } = await this.cachedImage(url, signal, thumbnail ? 'thumbnails' : 'previews', (width, height) => (
+      thumbnail ? resolveCodexThumbnailLayout(width, height, params.spriteVersion) : resolveCodexLayout(width, height, { spriteVersionNumber: params.spriteVersion })
+    ))
+    return { slug: params.slug, mimeType: 'image/webp', data: data.toString('base64'), width, height, ...grid }
   }
 
   async fetchPreview(params: CommunityPreviewParams): Promise<PetCommunityPreviewResult> {
     try {
-      const signal = AbortSignal.timeout(PETDEX_DOWNLOAD_LIMIT_MS), info = params.spritesheetUrl ? params : await this.installInfo(params.slug, signal)
-      if (!info.spritesheetUrl) throw new Rejection('pet-missing-files')
-      const data = await this.image(info.spritesheetUrl, signal, undefined, { spriteVersionNumber: params.spriteVersion }), { width, height } = validateCodexImage(data)
-      const grid = resolveCodexLayout(width, height, { spriteVersionNumber: params.spriteVersion })
-      return { slug: params.slug, mimeType: 'image/webp', data: data.toString('base64'), width, height, ...grid }
+      if (params.spritesheetUrl !== undefined) allowedUrl(params.spritesheetUrl)
+      if (params.thumbnail === true) {
+        try { return await this.preview(params, true) } catch { /* Petdex's thumbnail URL is a site convention. */ }
+      }
+      return await this.preview(params, false)
     } catch (error) {
       if (error instanceof Rejection) throw error
       throw new Rejection('pet-community-unavailable', error instanceof Error ? error.message : 'Cannot preview pet')
@@ -152,7 +182,7 @@ export class PetCommunity {
     if (params.entry && params.entry.slug !== params.slug) throw new Rejection('pet-invalid-format', 'Petdex entry slug mismatch')
     const entry = params.entry, info = entry?.petJsonUrl && entry.spritesheetUrl ? { displayName: entry.displayName, petJsonUrl: entry.petJsonUrl, spritesheetUrl: entry.spritesheetUrl } : await this.installInfo(params.slug, signal)
     const raw = info.petJsonUrl ? CodexPetJson.parse(await this.json(info.petJsonUrl, signal)) : {}
-    const data = await this.image(info.spritesheetUrl, signal, progress, raw)
+    const { data } = await this.cachedImage(info.spritesheetUrl, signal, 'previews', (width, height) => resolveCodexLayout(width, height, raw), progress)
     const pack = createCodexPackage(data, {
       ...raw, id: params.slug, displayName: raw.displayName ?? info.displayName, description: raw.description ?? entry?.description ?? undefined,
       spriteVersionNumber: raw.spriteVersionNumber ?? entry?.spriteVersion,

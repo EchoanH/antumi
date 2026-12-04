@@ -56,7 +56,6 @@ export function PetCommunityBrowser({
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [installError, setInstallError] = useState<string | null>(null)
-  const [hoveredSlug, setHoveredSlug] = useState<string | null>(null)
   const requestId = useRef(0)
 
   useEffect(() => {
@@ -209,6 +208,11 @@ export function PetCommunityBrowser({
         )}
       </div>
 
+      <p className="settings-note pet-community-disclaimer">
+        {t('Pet.communityDisclaimer')}{' '}
+        <a href="https://petdex.dev/legal/takedown" target="_blank" rel="noreferrer">{t('Pet.communityTakedown')}</a>
+      </p>
+
       {stale && <p className="pet-import-notice" role="status">{t('Pet.communityOfflineStale')}</p>}
       {error && (
         <div className="pet-community-error" role="alert">
@@ -236,8 +240,6 @@ export function PetCommunityBrowser({
                 <div
                   key={entry.slug}
                   className={`pet-style-card pet-community-card${active ? ' active' : ''}`}
-                  onPointerEnter={() => setHoveredSlug(entry.slug)}
-                  onPointerLeave={() => setHoveredSlug((current) => (current === entry.slug ? null : current))}
                 >
                   <button
                     type="button"
@@ -245,7 +247,7 @@ export function PetCommunityBrowser({
                     aria-checked={active}
                     onClick={() => onPreview(entry)}
                   >
-                    <CommunityPetThumb entry={entry} size={88} animate={hoveredSlug === entry.slug} />
+                    <CommunityPetThumb entry={entry} size={88} />
                     <span className="pet-style-name">
                       <span className="pet-card-title-text">{entry.displayName}</span>
                       <span className="pet-style-check" aria-hidden="true">{active ? '✓' : ''}</span>

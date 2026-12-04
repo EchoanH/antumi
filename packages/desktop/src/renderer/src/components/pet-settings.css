@@ -89,6 +89,9 @@
 .pet-chip.active { background: var(--accent-bg); color: var(--accent); border-color: var(--accent); font-weight: 500; }
 .pet-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .pet-community-total { font-size: var(--chat-font-small); color: var(--text-3); }
+.settings-note.pet-community-disclaimer { padding: 0; font-size: var(--chat-font-small); }
+.pet-community-disclaimer a { color: var(--accent); text-decoration: underline; }
+.pet-community-disclaimer a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .pet-community-loading, .pet-community-empty { padding: 28px 16px; border: 1px dashed var(--border-2); border-radius: var(--radius-lg); text-align: center; color: var(--text-muted); font-size: var(--chat-font-small); }
 .pet-community-error { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--border-2); border-radius: var(--radius); background: var(--fill); color: var(--danger); font-size: var(--chat-font-small); }
 .pet-community-more { display: flex; justify-content: center; padding-top: 4px; }

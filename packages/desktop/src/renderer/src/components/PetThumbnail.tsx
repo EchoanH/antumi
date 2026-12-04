@@ -55,33 +55,31 @@ export function InstalledPetThumb({ entry, catalog, size = 88 }: {
   return <span className="pet-style-art pet-thumb-placeholder" style={{ width: size, height: size }} aria-hidden="true" />
 }
 
-export function CommunityPetThumb({ entry, size = 88, animate = false }: {
+export function CommunityPetThumb({ entry, size = 88 }: {
   entry: PetCommunityEntry
   size?: number
-  animate?: boolean
 }) {
   const reduced = useReducedMotion()
   const hostRef = useRef<HTMLSpanElement>(null)
-  const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined')
+  const [inView, setInView] = useState(typeof IntersectionObserver === 'undefined')
+  const [visible, setVisible] = useState(inView)
 
   useEffect(() => {
-    if (visible || typeof IntersectionObserver === 'undefined') return
+    if (typeof IntersectionObserver === 'undefined') return
     const node = hostRef.current
     if (!node) return
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((item) => item.isIntersecting)) {
-          setVisible(true)
-          observer.disconnect()
-        }
+        setInView(entries.at(-1)?.isIntersecting ?? false)
+        if (entries.some((item) => item.isIntersecting)) setVisible(true)
       },
       { rootMargin: '160px' }
     )
     observer.observe(node)
     return () => observer.disconnect()
-  }, [visible])
+  }, [])
 
-  const { asset, loading, error } = useCommunityPreview(entry.slug, entry.spritesheetUrl, entry.spriteVersion, visible)
+  const { asset, loading, error } = useCommunityPreview(entry.slug, entry.spritesheetUrl, entry.spriteVersion, visible, false, true)
 
   return (
     <span ref={hostRef} className="pet-style-art pet-thumb-codex" style={{ width: size, height: size }}>
@@ -93,7 +91,8 @@ export function CommunityPetThumb({ entry, size = 88, animate = false }: {
           walking={false}
           lookX={0}
           lookY={0}
-          reduced={reduced || !animate}
+          reduced={reduced}
+          paused={!inView}
           size={size}
         />
       ) : (

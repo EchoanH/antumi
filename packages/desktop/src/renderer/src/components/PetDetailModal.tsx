@@ -112,7 +112,8 @@ export function PetDetailModal({
     target.kind === 'community' ? target.entry.spritesheetUrl : undefined,
     target.kind === 'community' ? target.entry.spriteVersion : undefined,
     target.kind === 'community',
-    true
+    true,
+    false
   )
 
   const displayName = target.kind === 'community'

@@ -1,12 +1,12 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CodexPetResourceData, isCodexPetResource, PetCommunityEntry, type PetCommunitySearchResult } from '@antumi/protocol'
 import nativeManifest from '../../desktop/src/renderer/src/assets/pets/clay-manifest.json'
 import { PetLibrary } from './pet-library'
-import { PetCommunity } from './pet-community'
-import { createCodexPackage, normalizePetId, petDigest, readLocalPet, resolveCodexLayout, validateCodexImage } from './pet-package'
+import { communityThumbnailUrl, MAX_COMMUNITY_PREVIEW_CACHE, MAX_COMMUNITY_THUMBNAIL_CACHE, PetCommunity } from './pet-community'
+import { createCodexPackage, MAX_CODEX_ASSET_BYTES, normalizePetId, petDigest, readLocalPet, resolveCodexLayout, resolveCodexThumbnailLayout, validateCodexImage } from './pet-package'
 import { scanLocalPets } from './pet-local-scan'
 
 // Minimal static lossless headers; decoding pixels is the browser's responsibility.
@@ -38,6 +38,40 @@ const entry = PetCommunityEntry.parse({
   slug: '002', id: 'pet-002', displayName: 'Numeric Pet', description: null, kind: null, vibes: [], tags: [], author: null, authorAvatarUrl: null, license: null,
   spriteVersion: 2, spritesheetUrl: remote.spritesheetPath, petJsonUrl: 'https://assets.petdex.dev/pets/002/pet.json', zipUrl: null,
   pageUrl: 'https://petdex.dev/pets/002', dominantColor: null, dexNumber: null, installCount: null, likeCount: null, approvedAt: null
+})
+const previewParams = { slug: remote.slug, spritesheetUrl: remote.spritesheetPath, spriteVersion: entry.spriteVersion }
+const thumbnailUrl = 'https://assets.petdex.dev/pets/002/preview.webp'
+const thumbnailImage = () => image(1152, 208)
+
+function animatedThumbnail() {
+  const bytes = Buffer.concat([thumbnailImage(), Buffer.from('ANIM\0\0\0\0')])
+  bytes.writeUInt32LE(bytes.length - 8, 4)
+  return bytes
+}
+
+describe('Petdex thumbnail format', () => {
+  it.each([
+    ['002', '002'],
+    ['cat/dog?a=1#b', 'cat%2Fdog%3Fa%3D1%23b'],
+    ['%20', '%2520'],
+    ['space pet', 'space%20pet'],
+    ['//evil.example', '%2F%2Fevil.example']
+  ])('encodes %s as a single path segment on the Petdex asset host', (slug, segment) => {
+    expect(communityThumbnailUrl(slug)).toBe(`https://assets.petdex.dev/pets/${segment}/preview.webp`)
+  })
+
+  it.each(['', '.', '..', 'cat/../dog', '..\\dog'])('rejects an empty slug or traversal component (%j)', (slug) => {
+    expect(() => communityThumbnailUrl(slug)).toThrowError(expect.objectContaining({ reason: 'pet-invalid-format' }))
+  })
+
+  it('resolves a six-frame strip at native and scaled sizes', () => {
+    expect(resolveCodexThumbnailLayout(1152, 208)).toEqual({ columns: 6, rows: 1, frameWidth: 192, frameHeight: 208, spriteVersion: 1 })
+    expect(resolveCodexThumbnailLayout(576, 104, 2)).toEqual({ columns: 6, rows: 1, frameWidth: 96, frameHeight: 104, spriteVersion: 2 })
+  })
+
+  it.each([[1152, 209], [1153, 208], [1536, 1872], [33 * 192, 208]])('rejects a %i × %i image outside the strip layout', (width, height) => {
+    expect(() => resolveCodexThumbnailLayout(width, height)).toThrowError(expect.objectContaining({ reason: 'pet-invalid-image' }))
+  })
 })
 
 describe('shared pet resource ecosystem', () => {
@@ -212,12 +246,79 @@ describe('shared pet resource ecosystem', () => {
     await expect(library.communityInstall({ slug: '002', entry })).rejects.toMatchObject({ reason: 'pet-conflict' })
     expect((await library.communityInstall({ slug: '002', entry, conflict: 'rename' })).pet.id).toBe('pet-002-2')
   })
+  it('returns the thumbnail without fetching the full sheet or install metadata', async () => {
+    fetcher.mockResolvedValueOnce(new Response(new Uint8Array(thumbnailImage())))
+    const preview = await library.communityPreview({ slug: '002', spriteVersion: 2, thumbnail: true })
+    expect(preview).toEqual({
+      slug: '002', mimeType: 'image/webp', data: thumbnailImage().toString('base64'), width: 1152, height: 208,
+      columns: 6, rows: 1, frameWidth: 192, frameHeight: 208, spriteVersion: 2
+    })
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(thumbnailUrl, expect.objectContaining({ redirect: 'error' }))
+  })
+  it.each([
+    ['404', () => new Response(null, { status: 404 })],
+    ['redirect', () => new Response(null, { status: 302, headers: { location: remote.spritesheetPath } })],
+    ['over the byte limit', () => new Response(new Uint8Array(thumbnailImage()), { headers: { 'content-length': String(MAX_CODEX_ASSET_BYTES + 1) } })],
+    ['invalid WebP', () => new Response(new Uint8Array(thumbnailImage().subarray(0, 29)))],
+    ['animated WebP', () => new Response(new Uint8Array(animatedThumbnail()))],
+    ['invalid dimensions', () => new Response(new Uint8Array(image()))]
+  ] as const)('falls back to the full sheet when a thumbnail is %s', async (_reason, thumbnailResponse) => {
+    fetcher.mockResolvedValueOnce(thumbnailResponse())
+    expect(await library.communityPreview({ ...previewParams, thumbnail: true })).toMatchObject({
+      rows: 11, columns: 8, data: image(1536, 2288).toString('base64')
+    })
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([thumbnailUrl, remote.spritesheetPath])
+  })
+  it('falls back to the full sheet after the thumbnail stalls', async () => {
+    fetcher.mockImplementationOnce(async (_url, options) => new Response(new ReadableStream({
+      start(controller) {
+        options?.signal?.addEventListener('abort', () => controller.error(options.signal?.reason), { once: true })
+      }
+    })))
+    const community = new PetCommunity(root, fetcher, 50)
+    expect(await community.fetchPreview({ ...previewParams, thumbnail: true })).toMatchObject({ rows: 11 })
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([thumbnailUrl, remote.spritesheetPath])
+  })
+  it('reports the full sheet error if both requests fail', async () => {
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 404 })).mockResolvedValueOnce(new Response(new Uint8Array(image(100, 100))))
+    await expect(library.communityPreview({ ...previewParams, thumbnail: true })).rejects.toMatchObject({ reason: 'pet-invalid-image' })
+  })
+  it('reuses cached thumbnails across instances, bounds them by recent use, and keeps full sheets for installation', async () => {
+    fetcher.mockResolvedValueOnce(new Response(new Uint8Array(thumbnailImage())))
+    const thumbParams = { ...previewParams, thumbnail: true }
+    const thumbnail = await library.communityPreview(thumbParams)
+    await library.communityPreview(previewParams)
+    const folder = path.join(root, '.community-cache', 'thumbnails')
+    const thumbFile = path.join(folder, `${petDigest(Buffer.from(thumbnailUrl))}.webp`)
+    const unused = `${petDigest(Buffer.from('unused'))}.webp`
+    for (let index = 0; index < MAX_COMMUNITY_THUMBNAIL_CACHE - 1; index++) {
+      const file = path.join(folder, index === 0 ? unused : `${petDigest(Buffer.from(String(index)))}.webp`)
+      await writeFile(file, thumbnailImage())
+      await utimes(file, 100 + index, 100 + index)
+    }
+    await utimes(thumbFile, 99, 99)
+    const community = new PetCommunity(root, fetcher)
+    expect(await community.fetchPreview(thumbParams)).toEqual(thumbnail)
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([thumbnailUrl, remote.spritesheetPath])
+
+    fetcher.mockResolvedValueOnce(new Response(new Uint8Array(thumbnailImage())))
+    await library.communityPreview({ slug: 'another', thumbnail: true })
+    const files = await readdir(folder)
+    expect(files).toHaveLength(MAX_COMMUNITY_THUMBNAIL_CACHE)
+    expect(files).toContain(path.basename(thumbFile))
+    expect(files).not.toContain(unused)
+
+    await library.communityInstall({ slug: '002', entry })
+    expect(fetcher.mock.calls.filter(([url]) => url === remote.spritesheetPath)).toHaveLength(1)
+    expect(CodexPetResourceData.parse(await library.read('pet-002')).assets['spritesheet.webp']).toBe(image(1536, 2288).toString('base64'))
+  })
   it('uses install metadata when URLs are absent and rejects SSRF and redirects', async () => {
     await library.communityInstall({ slug: '002' })
     expect(fetcher.mock.calls.some(([url]) => String(url).includes('/api/install-pet/002'))).toBe(true)
     fetcher.mockClear()
     for (const spritesheetUrl of ['http://assets.petdex.dev/a.webp', 'https://localhost/a.webp', 'https://assets.petdex.dev.evil/a.webp', 'https://user@petdex.dev/a.webp', 'https://assets.petdex.dev:444/a.webp']) {
       await expect(library.communityPreview({ slug: 'bad', spritesheetUrl })).rejects.toMatchObject({ reason: 'pet-invalid-format' })
+      await expect(library.communityPreview({ slug: 'bad', spritesheetUrl, thumbnail: true })).rejects.toMatchObject({ reason: 'pet-invalid-format' })
     }
     expect(fetcher).not.toHaveBeenCalled()
     fetcher.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/' } }))
@@ -263,8 +364,8 @@ describe('shared pet resource ecosystem', () => {
   })
   it('bounds preview cache to 64 files', async () => {
     const previews = path.join(root, '.community-cache', 'previews'); await mkdir(previews, { recursive: true })
-    for (let index = 0; index < 66; index++) await writeFile(path.join(previews, `${petDigest(Buffer.from(String(index)))}.webp`), image())
+    for (let index = 0; index < MAX_COMMUNITY_PREVIEW_CACHE + 2; index++) await writeFile(path.join(previews, `${petDigest(Buffer.from(String(index)))}.webp`), image())
     await library.communityPreview({ slug: '002', spritesheetUrl: remote.spritesheetPath })
-    expect(await readdir(previews)).toHaveLength(64)
+    expect(await readdir(previews)).toHaveLength(MAX_COMMUNITY_PREVIEW_CACHE)
   })
 })

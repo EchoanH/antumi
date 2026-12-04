@@ -58,8 +58,16 @@ describe('pet ecosystem protocol compatibility', () => {
     expect(rpcSchemas['pets.scanLocal'].params.parse({})).toEqual({})
     expect(rpcSchemas['pets.importLocal'].params.safeParse({ path: 'pets/002', conflict: 'rename' }).success).toBe(true)
     for (const params of [{ path: '' }, { path: 'a'.repeat(4097) }, { path: 'pet', conflict: 'overwrite' }]) expect(rpcSchemas['pets.importLocal'].params.safeParse(params).success).toBe(false)
-    expect(rpcSchemas['pets.communityPreview'].params.safeParse({ slug: '002', spriteVersion: 2 }).success).toBe(true)
     expect(rpcSchemas['pets.communityInstall'].params.safeParse({ slug: '002', conflict: 'replace' }).success).toBe(true)
     expect(rpcSchemas['pets.communitySearch'].params.safeParse({ query: '002', sort: 'curated', limit: 12 }).success).toBe(true)
+  })
+
+  it('advertises community thumbnails and accepts an optional boolean preview flag', () => {
+    expect(CORE_FEATURES).toContain('pets-community-thumbnails')
+    const schema = rpcSchemas['pets.communityPreview'].params
+    const params = { slug: '002', spriteVersion: 2 }
+    expect(schema.parse(params)).toEqual(params)
+    for (const thumbnail of [true, false]) expect(schema.parse({ ...params, thumbnail })).toEqual({ ...params, thumbnail })
+    for (const thumbnail of ['true', 1, null]) expect(schema.safeParse({ ...params, thumbnail }).success).toBe(false)
   })
 })

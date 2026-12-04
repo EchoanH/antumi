@@ -117,6 +117,17 @@ export function resolveCodexLayout(width: number, height: number, meta: CodexPet
   return result.data
 }
 
+export function resolveCodexThumbnailLayout(width: number, height: number, spriteVersion: 1 | 2 = 1): CodexPetGrid {
+  const scaledWidth = height * 192
+  const frameWidth = scaledWidth / 208
+  const columns = width / frameWidth
+  const result = CodexPetGrid.safeParse({ columns, rows: 1, frameWidth, frameHeight: height, spriteVersion })
+  if (scaledWidth % 208 !== 0 || width % frameWidth !== 0 || !result.success || columns * frameWidth !== width) {
+    throw new Rejection('pet-invalid-image', 'Thumbnail dimensions do not match a Codex strip')
+  }
+  return result.data
+}
+
 // Walk every RIFF chunk: a valid first header alone must not hide animation or truncation.
 export function validateCodexImage(data: Buffer): { width: number; height: number } {
   if (data.length > MAX_CODEX_ASSET_BYTES) throw new Rejection('pet-too-large', 'Spritesheet exceeds 8 MiB')
