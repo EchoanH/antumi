@@ -47,6 +47,7 @@ Antumi 将 Qoder 国际版与 Qoder CN（国内版）作为两个独立的外部
 
 - **Qoder（国际版）**：验证 CLI 检测与版本/登录读取、ACP 握手、动态读取 19 个模型与分模型 `reasoning_effort`、真实对话与多轮继续、工具审批允许与拒绝、`AskUserQuestion` 表单提问、stdio MCP 工具发现与调用、`--plugin-dir` 技能加载、图片输入、`session/cancel`、`session/resume` 跨进程上下文恢复及无效会话 ID 判定。
 - **Qoder CN（国内版）**：验证 CLI 检测与版本/登录读取、ACP 握手、新建会话、`yolo` 模式切换、`session/resume`、以及 `QODERCN_CONFIG_DIR` 与 `QODER_CONFIG_DIR` 双向完全隔离。本机国内版账号为免费版（`personal_standard`），`availableModels` 为空且推理接口返回 403 套餐升级提示，因此已额外验证空模型目录探测快速返回、不阻塞。
+- **macOS**：用 npm 安装的 `1.1.106` 验证了两个版本的检测（含 `qoder` / `qodercn` 入口经 `--help` 识别）、未登录状态读取，以及未登录时模型探测在超时前返回空目录；登录后的链路未在 macOS 上实测。
 - 脱敏回归样本与录制说明位于 `packages/core/src/agents/qoder/fixtures/`。
 
 [Qoder 国际版官网](https://qoder.com) · [Qoder CN 官网](https://qoder.com.cn)

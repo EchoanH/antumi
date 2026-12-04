@@ -53,7 +53,8 @@ describe('Qoder CLI detection and status', () => {
     })
   })
 
-  it('skips Windows shell-only .cmd dispatchers and falls back to a runnable native binary', async () => {
+  // path.win32 joins only resolve against a real Windows file system.
+  it.runIf(process.platform === 'win32')('skips Windows shell-only .cmd dispatchers and falls back to a runnable native binary', async () => {
     // Official Windows installer writes entry/qoder.cmd delegating to qoder-dispatcher.ps1, which
     // launchFile refuses because it would need cmd.exe.
     const entryDir = path.join(root, '.qoder', 'entry')

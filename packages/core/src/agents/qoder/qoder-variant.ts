@@ -1,3 +1,5 @@
+import { AGENT_DESCRIPTORS } from '@antumi/protocol'
+
 export type QoderKind = 'qoder' | 'qodercn'
 
 // What separates Qoder Global from Qoder CN: distinct command names, native binaries, config
@@ -20,7 +22,7 @@ export type QoderVariant = {
 export const QODER_VARIANTS: Record<QoderKind, QoderVariant> = {
   qoder: {
     kind: 'qoder',
-    label: 'Qoder（国际版）',
+    label: AGENT_DESCRIPTORS.qoder.label,
     idPrefix: 'qoder',
     cli: 'qoder',
     binaryName: 'qodercli',
@@ -34,7 +36,7 @@ export const QODER_VARIANTS: Record<QoderKind, QoderVariant> = {
   },
   qodercn: {
     kind: 'qodercn',
-    label: 'Qoder CN（国内版）',
+    label: AGENT_DESCRIPTORS.qodercn.label,
     idPrefix: 'qodercn',
     cli: 'qodercn',
     binaryName: 'qoderclicn',

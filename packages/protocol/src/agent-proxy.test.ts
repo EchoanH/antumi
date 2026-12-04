@@ -30,7 +30,7 @@ describe('proxy addresses', () => {
     expect(hasEffectiveManualProxy({ ...settings.manual, url: 'localhost:80' })).toBe(true)
     expect(hasEffectiveManualProxy({ ...settings.manual, advanced: true, allProxy: 'socks5h://localhost:1080' })).toBe(true)
     // Services in mainland China go direct by default; the rest follow the global proxy.
-    for (const agent of AGENT_KINDS) expect(agentProxyPolicy(undefined, agent)).toBe(agent === 'kimi' || agent === 'codearts' ? 'noProxy' : 'followGlobal')
+    for (const agent of AGENT_KINDS) expect(agentProxyPolicy(undefined, agent)).toBe(agent === 'kimi' || agent === 'codearts' || agent === 'qodercn' ? 'noProxy' : 'followGlobal')
     expect(agentProxyPolicy(AgentProxySettings.parse({ agents: { kimi: 'followGlobal' } }), 'kimi')).toBe('followGlobal')
   })
 })
