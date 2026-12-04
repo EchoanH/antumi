@@ -60,7 +60,7 @@ let useSeq = 0
 let stopStoreWatcher: (() => void) | null = null
 
 function disposeEntry(entry: PooledTerminal): void {
-  pool.delete(entry.sessionId)
+  if (pool.get(entry.sessionId) === entry) pool.delete(entry.sessionId)
   entry.onActiveLayoutChange = null
   entry.stopAppearance()
   entry.webgl.dispose()
@@ -102,7 +102,7 @@ function ensureStoreWatcher(): void {
   if (stopStoreWatcher) return
   stopStoreWatcher = useCore.subscribe((next, previous) => {
     if (next.rpc !== previous.rpc && next.rpc !== poolRpc) {
-      disposeAllPooledTerminals()
+      retireAll()
       poolRpc = next.rpc
       return
     }
@@ -115,6 +115,15 @@ function ensureStoreWatcher(): void {
       }
     }
   })
+}
+
+// A terminal still on screen goes when it is released: disposing it now would leave its
+// SessionTerminal cleaning up a dead xterm.
+function retireAll(): void {
+  for (const entry of [...pool.values()]) {
+    if (entry.active) entry.evicted = true
+    else disposeEntry(entry)
+  }
 }
 
 export function disposeAllPooledTerminals(): void {
@@ -131,7 +140,7 @@ export function pooledTerminalCount(): number {
 export function acquirePooledTerminal(rpc: RpcConnection, sessionId: string, slot: Pick<HTMLElement, 'replaceChildren'>): AcquiredTerminal {
   ensureStoreWatcher()
   if (poolRpc !== rpc) {
-    disposeAllPooledTerminals()
+    retireAll()
     poolRpc = rpc
   }
 

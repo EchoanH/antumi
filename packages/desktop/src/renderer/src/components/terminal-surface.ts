@@ -1,7 +1,6 @@
 import { FitAddon } from '@xterm/addon-fit'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal } from '@xterm/xterm'
-import type { RpcConnection } from '@antumi/protocol'
 import { onThemeChange } from '../appearance'
 import { BUNDLED_CODE_FONT, codeFontStack } from '../code-font'
 import { usePreferences } from '../preferences'
@@ -207,54 +206,5 @@ export function followTerminalAppearance({ term, onLayoutChange }: { term: Termi
     disposed = true
     stopTheming()
     stopFontSizing()
-  }
-}
-
-export function createTerminalSurface(element: HTMLElement, rpc: RpcConnection, sessionId: string | null) {
-  const { term, fit } = createTerminalInstance(sessionId)
-  term.open(element)
-  const webgl = attachWebglRenderer(term)
-  let lastSentCols = 0
-  let lastSentRows = 0
-  const sendSize = (force = false) => {
-    if (!sessionId || term.cols <= 0 || term.rows <= 0) return
-    if (!force && term.cols === lastSentCols && term.rows === lastSentRows) return
-    lastSentCols = term.cols
-    lastSentRows = term.rows
-    void rpc.call('sessions.resize', { sessionId, cols: term.cols, rows: term.rows }).catch(() => {})
-  }
-  if (element.clientWidth > 0 && element.clientHeight > 0) fit.fit()
-  if (sessionId) registerShownTerminal(sessionId, term)
-  let resizeFrame: number | null = null
-  let resizeTimer: ReturnType<typeof setTimeout> | undefined
-  const scheduleFit = (immediateSend: boolean) => {
-    if (resizeFrame !== null) return
-    resizeFrame = requestAnimationFrame(() => {
-      resizeFrame = null
-      if (element.clientWidth <= 0 || element.clientHeight <= 0) return
-      fit.fit()
-      if (immediateSend) {
-        sendSize()
-      } else {
-        clearTimeout(resizeTimer)
-        resizeTimer = setTimeout(() => sendSize(), 48)
-      }
-    })
-  }
-  const stopAppearance = followTerminalAppearance({ term, onLayoutChange: () => scheduleFit(true) })
-  const observer = new ResizeObserver(() => scheduleFit(false))
-  observer.observe(element)
-  return {
-    term,
-    sendSize,
-    dispose: () => {
-      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame)
-      clearTimeout(resizeTimer)
-      stopAppearance()
-      observer.disconnect()
-      webgl.dispose()
-      if (sessionId) unregisterShownTerminal(sessionId, term)
-      term.dispose()
-    }
   }
 }

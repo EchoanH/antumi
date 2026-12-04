@@ -3853,8 +3853,9 @@ div.inspector-empty > p { margin: 0 0 8px; }
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  /* Keeps xterm DOM/layout measurements from invalidating layout across the rest of the window. */
-  contain: strict;
+  /* Keeps xterm's measuring reflows inside the terminal. Not size containment: it leaves the WebGL
+     renderer's canvas blank. */
+  contain: content;
 }
 
 /* What a mouse selection offers, floating by where it ended. */

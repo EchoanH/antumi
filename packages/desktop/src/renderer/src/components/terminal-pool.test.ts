@@ -203,4 +203,20 @@ describe('terminal-pool', () => {
     expect(pooledTerminalCount()).toBe(0)
     expect(mocks.instances.every((item) => item.disposed)).toBe(true)
   })
+
+  it('keeps the terminal on screen through an RPC reconnect until it is released', () => {
+    const { rpc: rpc1 } = fakeRpc()
+    useCore.setState({ rpc: rpc1 })
+    const shown = acquirePooledTerminal(rpc1, 'sess-1', makeElement())
+
+    const { rpc: rpc2 } = fakeRpc()
+    useCore.setState({ rpc: rpc2 })
+    expect(mocks.instances[0]!.disposed).toBe(false)
+    shown.release()
+    expect(mocks.instances[0]!.disposed).toBe(true)
+
+    const again = acquirePooledTerminal(rpc2, 'sess-1', makeElement())
+    expect(again.reused).toBe(false)
+    again.release()
+  })
 })
