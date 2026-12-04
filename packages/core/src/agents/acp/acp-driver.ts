@@ -1021,7 +1021,9 @@ export class AcpDriver implements ChatDriver {
 
   // Clear deferred choices and any unsent initial requests derived from them (e.g., when replaying
   // an older log where a prompt or manual config change was already sent before model setup).
+  // Only asyncLoadModels dialects defer them; the rest keep their initial choices as before.
   private clearDeferredInitial(): void {
+    if (!this.dialect.asyncLoadModels) return
     this.deferredChoices = []
     this.initialChoices = this.initialChoices.filter((choice) => choice.option !== 'model' && choice.option !== 'effort')
     for (const option of ['model', 'effort'] as const) {

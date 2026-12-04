@@ -70,7 +70,8 @@ describe('Kiro CLI discovery, detection, and catalog isolation', () => {
     expect(await detectKiroCli(path.join(root, 'empty'), process.platform)).toEqual({ status: 'missing', version: null, path: null, signedIn: null })
   }, 15_000)
 
-  it('finds Windows default install under %LOCALAPPDATA%\\Kiro-Cli when absent from PATH', async () => {
+  // Windows paths only resolve on Windows.
+  it.skipIf(process.platform !== 'win32')('finds Windows default install under %LOCALAPPDATA%\\Kiro-Cli when absent from PATH', async () => {
     const localAppData = path.join(root, 'CustomLocal')
     const exeDir = path.join(localAppData, 'Kiro-Cli')
     mkdirSync(exeDir, { recursive: true })
