@@ -1,4 +1,4 @@
-import { AGENT_KINDS, type AgentKind, type Conversation, type Discussion, type Task } from '@antumi/protocol'
+import { AGENT_KINDS, compareConversations, conversationProject, type AgentKind, type Conversation, type Discussion, type Task } from '@antumi/protocol'
 import { getLocale, t } from './i18n'
 import { agentLabel } from './labels'
 import { conversationState, delegationNeedsInput } from './conversation-state'
@@ -91,18 +91,12 @@ export function groupActivity(items: readonly ListItem[], unseen: Readonly<Recor
   return counts
 }
 
-const COMPARE: Record<SortBy, (a: ListItem, b: ListItem) => number> = {
-  recent: (a, b) => fields(b).updatedAt - fields(a).updatedAt,
-  created: (a, b) => fields(b).createdAt - fields(a).createdAt,
-  title: (a, b) => fields(a).title.localeCompare(fields(b).title, getLocale())
-}
-
 export function sortItems(items: readonly ListItem[], sort: SortBy): ListItem[] {
-  return [...items].sort(COMPARE[sort])
+  return [...items].sort((a, b) => compareConversations(fields(a), fields(b), sort, getLocale()))
 }
 
 function primaryProject(item: ListItem): string | undefined {
-  return (item.kind === 'conversation' ? item.conversation.projectGroupPath : undefined) ?? fields(item).projectPaths[0]
+  return conversationProject(item.kind === 'conversation' ? item.conversation : fields(item))
 }
 
 // Projects go by name, with what has no project last.

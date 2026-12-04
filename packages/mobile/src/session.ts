@@ -48,7 +48,7 @@ import { push, reset, useNavigation, type Route } from './navigation'
 import { reconcileDeliveries, type ChatDelivery } from './chat-deliveries'
 import { requestFailure as failure } from './request-failure'
 import { quotaNotices, conversationOnScreen, forgetPush, onPushChanged, pushOwnsAlert, stopPush, syncPush } from './push'
-import { dropCache, loadComputers, loadSettings, phoneKey, readCache, saveComputers, saveSettings, writeCache, type Computer, type Settings } from './storage'
+import { dropCache, loadComputers, loadSettings, phoneKey, readCache, saveComputers, saveSettings, writeCache, type Computer, type ConversationListSettings, type Settings, DEFAULT_CONVERSATION_LIST } from './storage'
 
 // The phone's one link to a computer at a time, and what it holds of it. After every connect it
 // reads everything again rather than catching up (docs/MOBILE.md, 断线恢复与冲突).
@@ -224,6 +224,14 @@ export function openComputer(computerKey: string): boolean {
 
 export function unlock(): void {
   useSession.setState({ locked: false })
+}
+
+export async function setConversationList(change: Partial<ConversationListSettings>): Promise<void> {
+  const { current, settings } = useSession.getState()
+  if (!current) return
+  const lists = settings.conversationLists ?? {}
+  await updateSettings({ conversationLists: { ...lists, [current]: { ...DEFAULT_CONVERSATION_LIST, ...lists[current], ...change } } })
+    .catch(() => say(t('settingsSaveFailed')))
 }
 
 export async function setConversationAlerts(enabled: boolean): Promise<void> {
