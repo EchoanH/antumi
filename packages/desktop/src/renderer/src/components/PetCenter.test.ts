@@ -1,15 +1,15 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CodexPetManifest, PetCommunityEntry } from '@antumi/protocol'
+import { CodexPetManifest, PetCatalogEntry, PetCommunityEntry, PetMetadata } from '@antumi/protocol'
 import { setLocale } from '../i18n'
 import * as petLibrary from '../pet-library'
 import { DEFAULT_PREFERENCES, usePreferences } from '../preferences'
 import * as codexSprite from './CodexPetSprite'
-import { PetCommunityBrowser } from './PetCommunityBrowser'
+import { PetCommunityBrowser, planCommunitySearchSubmit, shouldSubmitCommunitySearch } from './PetCommunityBrowser'
 import { PetCreationGuide } from './PetCreationGuide'
 import { PetDetailModal } from './PetDetailModal'
-import { PetSettings } from './PetSettings'
+import { nextPreviewAfterRemove, PetSettings } from './PetSettings'
 import { petSkin } from './PetSprite'
 import { CommunityPetThumb } from './PetThumbnail'
 
@@ -206,5 +206,120 @@ describe('Pet Center and dual-format skin integration', () => {
     )
     expect(html).toContain('安装并使用')
     expect(html).not.toContain('使用中')
+  })
+
+  it('does not show a broken install action or loading state when an installed local pet is removed', () => {
+    const localPet = PetMetadata.parse({
+      id: 'local-cat',
+      version: '1.0.0',
+      name: { zh: '本地小猫', en: 'Local Cat' },
+      description: { zh: '本地导入的宠物', en: 'Locally imported pet' },
+      format: 'codex',
+      source: 'local',
+      spriteVersion: 1
+    })
+    const html = renderToStaticMarkup(
+      createElement(PetDetailModal, {
+        target: { kind: 'installed', entry: localPet },
+        selectedId: 'clay',
+        installedEntry: undefined,
+        download: undefined,
+        busy: false,
+        error: null,
+        onClose: () => {},
+        onUse: () => {},
+        onInstall: () => {},
+        onCancelDownload: () => {},
+        onRemove: () => {}
+      })
+    )
+    expect(html).not.toContain('安装并使用')
+    expect(html).not.toContain('正在加载社区预览')
+    expect(html).not.toContain('移除')
+  })
+
+  it('falls back to catalog preview art when an installed official pet loses its installed record', () => {
+    const preview = 'data:image/png;base64,iVBORw0KGgo='
+    const officialCatalog = PetCatalogEntry.parse({
+      id: 'pixel-fox',
+      version: '1.0.0',
+      name: { zh: '像素狐狸', en: 'Pixel Fox' },
+      description: { zh: '官方宠物', en: 'Official pet' },
+      url: 'https://example.com/pixel-fox.zip',
+      sha256: 'b'.repeat(64),
+      size: 4096,
+      preview
+    })
+    const officialInstalled = PetMetadata.parse({
+      id: 'pixel-fox',
+      version: '1.0.0',
+      name: { zh: '像素狐狸', en: 'Pixel Fox' },
+      description: { zh: '官方宠物', en: 'Official pet' },
+      format: 'antumi',
+      source: 'official'
+    })
+    const html = renderToStaticMarkup(
+      createElement(PetDetailModal, {
+        target: { kind: 'installed', entry: officialInstalled, catalog: officialCatalog },
+        selectedId: 'clay',
+        installedEntry: undefined,
+        download: undefined,
+        busy: false,
+        error: null,
+        onClose: () => {},
+        onUse: () => {},
+        onInstall: () => {},
+        onCancelDownload: () => {}
+      })
+    )
+    expect(html).toContain(`src="${preview}"`)
+    expect(html).not.toContain('安装并使用')
+    expect(html).not.toContain('正在加载社区预览')
+  })
+
+  it('closes installed pet modals after removing that pet while keeping catalog and community modals open', () => {
+    const installedPet = PetMetadata.parse({
+      id: 'local-cat',
+      version: '1.0.0',
+      name: { zh: '本地小猫', en: 'Local Cat' },
+      description: { zh: '本地宠物', en: 'Local pet' },
+      format: 'codex',
+      source: 'local',
+      spriteVersion: 1
+    })
+    const catalogPet = PetCatalogEntry.parse({
+      id: 'pixel-fox',
+      version: '1.0.0',
+      name: { zh: '像素狐狸', en: 'Pixel Fox' },
+      description: { zh: '官方宠物', en: 'Official pet' },
+      url: 'https://example.com/pixel-fox.zip',
+      sha256: 'b'.repeat(64),
+      size: 4096,
+      preview: 'data:image/png;base64,iVBORw0KGgo='
+    })
+    const communityPet = PetCommunityEntry.parse({
+      slug: 'sakiko', id: 'sakiko', displayName: 'Sakiko', description: null, kind: null, vibes: [], tags: [],
+      author: null, authorAvatarUrl: null, license: null, spriteVersion: 2, spritesheetUrl: 'https://assets.petdex.dev/pets/sakiko/sprite.webp',
+      petJsonUrl: null, zipUrl: null, pageUrl: 'https://petdex.dev/pets/sakiko', dominantColor: null, dexNumber: null,
+      installCount: null, likeCount: null, approvedAt: null
+    })
+
+    expect(nextPreviewAfterRemove({ kind: 'installed', entry: installedPet }, 'local-cat')).toBeNull()
+    expect(nextPreviewAfterRemove({ kind: 'installed', entry: installedPet }, 'other-pet')).toEqual({ kind: 'installed', entry: installedPet })
+    expect(nextPreviewAfterRemove({ kind: 'catalog', entry: catalogPet }, 'pixel-fox')).toEqual({ kind: 'catalog', entry: catalogPet })
+    expect(nextPreviewAfterRemove({ kind: 'community', entry: communityPet }, 'sakiko')).toEqual({ kind: 'community', entry: communityPet })
+  })
+
+  it('ignores IME composition Enter and submits changed community search queries without stale reloads', () => {
+    expect(shouldSubmitCommunitySearch({ key: 'Enter', isComposing: false, keyCode: 13 })).toBe(true)
+    expect(shouldSubmitCommunitySearch({ key: 'Enter', isComposing: true, keyCode: 13 })).toBe(false)
+    expect(shouldSubmitCommunitySearch({ key: 'Enter', isComposing: false, keyCode: 229 })).toBe(false)
+    expect(shouldSubmitCommunitySearch({ key: 'a', isComposing: false, keyCode: 65 })).toBe(false)
+
+    expect(planCommunitySearchSubmit('  cat  ', '')).toEqual({ nextQuery: 'cat', reloadImmediately: false })
+    expect(planCommunitySearchSubmit('  cat  ', 'dog')).toEqual({ nextQuery: 'cat', reloadImmediately: false })
+    expect(planCommunitySearchSubmit('  cat  ', 'cat')).toEqual({ nextQuery: 'cat', reloadImmediately: true })
+    expect(planCommunitySearchSubmit('   ', 'cat')).toEqual({ nextQuery: '', reloadImmediately: false })
+    expect(planCommunitySearchSubmit('   ', '')).toEqual({ nextQuery: '', reloadImmediately: true })
   })
 })

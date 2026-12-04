@@ -31,6 +31,17 @@ const DEFAULT_VIBES = [
   'mystical', 'heroic', 'edgy', 'mischievous', 'chaotic', 'melancholic'
 ]
 
+export function shouldSubmitCommunitySearch(event: { key: string; isComposing?: boolean; keyCode?: number }): boolean {
+  return event.key === 'Enter' && !event.isComposing && event.keyCode !== 229
+}
+
+// Updating `query` already triggers the search effect with the new term; calling loadPage
+// in the same event handler would read the stale `query` closure and fire a duplicate search.
+export function planCommunitySearchSubmit(queryInput: string, activeQuery: string): { nextQuery: string; reloadImmediately: boolean } {
+  const nextQuery = queryInput.trim()
+  return { nextQuery, reloadImmediately: nextQuery === activeQuery }
+}
+
 export function PetCommunityBrowser({
   libraryState,
   selectedId,
@@ -44,6 +55,7 @@ export function PetCommunityBrowser({
 }) {
   const [queryInput, setQueryInput] = useState('')
   const [query, setQuery] = useState('')
+  const [composing, setComposing] = useState(false)
   const [kind, setKind] = useState('')
   const [vibe, setVibe] = useState('')
   const [sort, setSort] = useState<PetCommunitySort>('popular')
@@ -59,9 +71,10 @@ export function PetCommunityBrowser({
   const requestId = useRef(0)
 
   useEffect(() => {
+    if (composing) return
     const timer = setTimeout(() => setQuery(queryInput.trim()), 260)
     return () => clearTimeout(timer)
-  }, [queryInput])
+  }, [queryInput, composing])
 
   const loadPage = useCallback(async (cursor: number, append: boolean, refresh = false) => {
     if (!ecosystemSupported) return
@@ -142,10 +155,23 @@ export function PetCommunityBrowser({
             placeholder={t('Pet.communitySearchPlaceholder')}
             aria-label={t('Pet.communitySearchPlaceholder')}
             onChange={(event) => setQueryInput(event.target.value)}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={(event) => {
+              setComposing(false)
+              setQueryInput(event.currentTarget.value)
+            }}
             onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                setQuery(queryInput.trim())
+              if (!shouldSubmitCommunitySearch({
+                key: event.key,
+                isComposing: composing || event.nativeEvent.isComposing,
+                keyCode: event.nativeEvent.keyCode
+              })) return
+              event.preventDefault()
+              const plan = planCommunitySearchSubmit(event.currentTarget.value, query)
+              if (plan.reloadImmediately) {
                 void loadPage(0, false, false)
+              } else {
+                setQuery(plan.nextQuery)
               }
             }}
           />

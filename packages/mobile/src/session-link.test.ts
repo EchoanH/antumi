@@ -534,6 +534,175 @@ it('keeps an explicitly rejected message and its references when new images fill
   }
 })
 
+describe('Android chat attachments and sending', () => {
+  const id = '21d98f36-e912-44ca-b990-bbac0f48895b'
+  const image = { id: 'a'.repeat(64) + '.png', width: 10, height: 20 }
+  const base64 = 'iVBORw0KGgo='
+  const info = { ...image, mime: 'image/png', size: 8 }
+  const uri = 'data:image/png;base64,' + base64
+
+  it('uploads the picked image after returning from Android’s photo picker', async () => {
+    const first = link()
+    const resumed = link()
+    first.connection.welcome.access = resumed.connection.welcome.access = 'operate'
+    resumed.call.mockImplementation(async (method) => {
+      if (method === 'attachments.begin') return { uploadId: 'upload' }
+      if (method === 'attachments.append') return { ok: true }
+      if (method === 'attachments.commit') return info
+      return []
+    })
+    const reconnect = deferred<MobileConnection>()
+    await session.boot()
+    session.useSession.setState({ computers: [{ ...computer, access: 'operate' }] })
+    transport.mockResolvedValueOnce(first.connection).mockReturnValueOnce(reconnect.promise)
+    try {
+      await session.connect(computer.key)
+      foreground('background')
+      expect(first.close).toHaveBeenCalledOnce()
+      const upload = session.uploadImage(base64)
+      foreground('active')
+      expect(resumed.call).not.toHaveBeenCalledWith('attachments.begin', expect.anything())
+      reconnect.resolve(resumed.connection)
+      await expect(upload).resolves.toMatchObject(info)
+      expect(resumed.call).toHaveBeenCalledWith('attachments.append', { uploadId: 'upload', offset: 0, data: base64 })
+      expect(await session.imageUri(image.id)).toBe(uri)
+      expect(resumed.call).not.toHaveBeenCalledWith('attachments.stat', expect.anything())
+    } finally {
+      await session.disconnect()
+    }
+  })
+
+  it('retries loading a history image that was first shown offline', async () => {
+    await session.boot()
+    session.useSession.setState({ computers: [computer] })
+    const phone = link()
+    phone.call.mockImplementation(async (method) => {
+      if (method === 'attachments.stat') return info
+      if (method === 'attachments.read') return { data: base64 }
+      return []
+    })
+    transport.mockResolvedValueOnce(phone.connection)
+    try {
+      expect(await session.imageUri(image.id)).toBeNull()
+      await session.connect(computer.key)
+      expect(await session.imageUri(image.id)).toBe(uri)
+      expect(phone.call).toHaveBeenCalledWith('attachments.read', { id: image.id, offset: 0, length: info.size })
+    } finally {
+      await session.disconnect()
+    }
+  })
+
+  it('loads the stored image when the upload removed metadata', async () => {
+    const phone = link()
+    phone.connection.welcome.access = 'operate'
+    phone.call.mockImplementation(async (method) => {
+      if (method === 'attachments.begin') return { uploadId: 'upload' }
+      if (method === 'attachments.commit' || method === 'attachments.stat') return info
+      if (method === 'attachments.read') return { data: base64 }
+      return []
+    })
+    await session.boot()
+    session.useSession.setState({ computers: [{ ...computer, access: 'operate' }] })
+    transport.mockResolvedValueOnce(phone.connection)
+    try {
+      await session.connect(computer.key)
+      const original = btoa(atob(base64) + 'private metadata')
+      await expect(session.uploadImage(original)).resolves.toMatchObject(info)
+      expect(await session.imageUri(image.id)).toBe(uri)
+      expect(phone.call).toHaveBeenCalledWith('attachments.read', { id: image.id, offset: 0, length: info.size })
+    } finally {
+      await session.disconnect()
+    }
+  })
+
+  it('discards a picker result after the computer changes', async () => {
+    const first = link()
+    const second = link()
+    first.connection.welcome.access = second.connection.welcome.access = 'operate'
+    await session.boot()
+    session.useSession.setState({ computers: [{ ...computer, access: 'operate' }, { ...other, access: 'operate' }] })
+    transport.mockResolvedValueOnce(first.connection).mockResolvedValueOnce(second.connection)
+    try {
+      await session.connect(computer.key)
+      const pickedOn = session.computerOf()
+      await session.connect(other.key)
+      await expect(session.uploadImage(base64, pickedOn)).resolves.toBeNull()
+      expect(second.call).not.toHaveBeenCalledWith('attachments.begin', expect.anything())
+    } finally {
+      await session.disconnect()
+    }
+  })
+
+  it('sends a queued image once after reconnecting', async () => {
+    const first = link()
+    const resumed = link()
+    first.connection.welcome.access = resumed.connection.welcome.access = 'operate'
+    resumed.call.mockImplementation(async (method) => method === 'conversations.send' ? { ok: true } : [])
+    const reconnect = deferred<MobileConnection>()
+    await session.boot()
+    session.useSession.setState({ computers: [{ ...computer, access: 'operate' }] })
+    transport.mockResolvedValueOnce(first.connection).mockReturnValueOnce(reconnect.promise)
+    try {
+      await session.connect(computer.key)
+      session.setDraft(id, () => ({ text: '', images: [image] }))
+      foreground('background')
+      foreground('active')
+      session.submitDraft(id)
+      reconnect.resolve(resumed.connection)
+      await vi.waitFor(() => expect(session.useSession.getState().deliveries[id]?.[0]?.phase).toBe('sent'))
+      const { ref } = session.useSession.getState().deliveries[id]![0]!
+      const requests = resumed.call.mock.calls.filter(([method]) => method === 'conversations.send')
+      expect(requests).toEqual([['conversations.send', {
+        id, ref, text: '', images: [image.id], queue: true
+      }]])
+    } finally {
+      await session.disconnect()
+    }
+  })
+
+  it('inserts a draft or a queued message through the current link', async () => {
+    const phone = link()
+    phone.connection.welcome.access = 'operate'
+    await session.boot()
+    session.useSession.setState({ computers: [{ ...computer, access: 'operate' }] })
+    transport.mockResolvedValueOnce(phone.connection)
+    try {
+      await session.connect(computer.key)
+      session.setDraft(id, () => ({ text: 'Look at the screenshot', images: [image] }))
+      session.submitDraft(id, undefined, true)
+      await vi.waitFor(() => expect(session.useSession.getState().deliveries[id]?.[0]?.phase).toBe('sent'))
+      const { ref } = session.useSession.getState().deliveries[id]![0]!
+      expect(phone.call).toHaveBeenCalledWith('conversations.send', { id, ref, text: 'Look at the screenshot', images: [image.id], steer: true })
+      await session.releaseQueued(id, 'queued', true)
+      expect(phone.call).toHaveBeenCalledWith('conversations.sendQueued', { id, ref: 'queued', now: true })
+    } finally {
+      await session.disconnect()
+    }
+  })
+
+  it('does not deliver an insert on a replacement connection', async () => {
+    const first = link()
+    const resumed = link()
+    first.connection.welcome.access = resumed.connection.welcome.access = 'operate'
+    const reconnect = deferred<MobileConnection>()
+    await session.boot()
+    session.useSession.setState({ computers: [{ ...computer, access: 'operate' }] })
+    transport.mockResolvedValueOnce(first.connection).mockReturnValueOnce(reconnect.promise)
+    try {
+      await session.connect(computer.key)
+      session.setDraft(id, () => ({ text: 'Look at the screenshot', images: [image] }))
+      foreground('background')
+      foreground('active')
+      session.submitDraft(id, undefined, true)
+      reconnect.resolve(resumed.connection)
+      await vi.waitFor(() => expect(session.useSession.getState().deliveries[id]?.[0]?.phase).toBe('failed'))
+      expect(resumed.call).not.toHaveBeenCalledWith('conversations.send', expect.anything())
+    } finally {
+      await session.disconnect()
+    }
+  })
+})
+
 describe('task actions from the Android session', () => {
   it.each([false, true])('does not retry through a legacy task path (safe feature=%s)', async (supported) => {
     const phone = link()
