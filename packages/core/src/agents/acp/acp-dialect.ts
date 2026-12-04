@@ -98,7 +98,7 @@ export interface AcpDialect {
   readonly models?: { method: string; parse(result: unknown): AcpModel[] | null }
   // The tool a call runs, where its input or the name it gives (an extension) says more than its
   // kind: null leaves it to the kind.
-  toolName?(rawInput: unknown, name: string | undefined, title?: string, toolCallId?: string, previous?: string): string | null
+  toolName?(rawInput: unknown, name: string | undefined, title?: string, toolCallId?: string, context?: { previous?: string; kind?: string }): string | null
   // The input worth showing, where the agent wraps a call's arguments. context.name is the wire name.
   toolInput?(rawInput: unknown, context: { name?: string; kind?: string; title?: string; locations?: { path: string; line?: number }[] }): unknown
   // Title, description and output use the resolved Antumi name; rawName is the wire name.

@@ -184,24 +184,26 @@ describe('Antigravity captured activity frames', () => {
   })
 
   it('fences PascalCase Path, normalized locations and diffs, including paths announced before bare permission requests', () => {
-    const { driver, update, permission, due, replay } = activity(antigravityAgyCliDialect, { references: ['C:\\project\\src'] })
+    // A drive-letter path is absolute only on Windows; elsewhere the same fields carry POSIX paths.
+    const [reference, shown, wire] = process.platform === 'win32' ? ['C:\\project\\src', filePath, wirePath] : ['/project/src', '/project/src/math.ts', '/project/src/math.ts']
+    const { driver, update, permission, due, replay } = activity(antigravityAgyCliDialect, { references: [reference] })
     const calls = [
-      { name: 'write_file', rawInput: { Path: filePath } },
-      { name: 'edit_file', rawInput: { Path: wirePath } },
-      { rawInput: { AbsolutePath: wirePath } },
-      { rawInput: { absolute_path: wirePath } },
-      { locations: [{ path: wirePath }] },
-      { content: [{ type: 'diff', path: wirePath, oldText: 'a', newText: 'b' }] }
+      { name: 'write_file', rawInput: { Path: shown } },
+      { name: 'edit_file', rawInput: { Path: wire } },
+      { rawInput: { AbsolutePath: wire } },
+      { rawInput: { absolute_path: wire } },
+      { locations: [{ path: wire }] },
+      { content: [{ type: 'diff', path: wire, oldText: 'a', newText: 'b' }] }
     ]
     calls.forEach((call, index) => {
       permission(82 + index, { toolCallId: `fenced-${index}`, kind: 'edit', ...call })
       expect(due()).toContainEqual(expect.objectContaining({ id: 82 + index, result: { outcome: { outcome: 'selected', optionId: 'no' } } }))
     })
-    update({ sessionUpdate: 'tool_call', toolCallId: 'announced', name: 'write_file', kind: 'edit', rawInput: { Path: wirePath } })
+    update({ sessionUpdate: 'tool_call', toolCallId: 'announced', name: 'write_file', kind: 'edit', rawInput: { Path: wire } })
     permission(92, { toolCallId: 'announced' })
     expect(due()).toContainEqual(expect.objectContaining({ id: 92, result: { outcome: { outcome: 'selected', optionId: 'no' } } }))
     expect(items(driver, 'approval')).toHaveLength(7)
-    for (const item of items(driver, 'approval')) expect(item).toMatchObject({ resolution: 'denied', detail: expect.stringContaining(filePath) })
+    for (const item of items(driver, 'approval')) expect(item).toMatchObject({ resolution: 'denied', detail: expect.stringContaining(shown) })
     replay()
   })
 
@@ -240,6 +242,14 @@ describe('Antigravity captured activity frames', () => {
     expect(items(driver, 'tool')[0]).toMatchObject({ name: 'webSearch', title: 'ACP docs', status: 'done' })
     for (const name of ['manage_task', 'schedule', 'read_resource', 'mcp_third_party_search']) update({ sessionUpdate: 'tool_call', toolCallId: name, name, kind: 'other', title: `Run ${name}` })
     expect(items(driver, 'tool').map((tool) => tool.name)).toEqual(['webSearch', 'manage_task', 'schedule', 'read_resource', 'mcp_third_party_search'])
+    replay()
+  })
+
+  it('names built-ins of a kind the chat knows by that kind, through bare updates', () => {
+    const { driver, update, replay } = activity()
+    for (const [name, kind] of [['grep_search', 'search'], ['view_file', 'read'], ['read_url_content', 'fetch']]) update({ sessionUpdate: 'tool_call', toolCallId: name, name, kind, title: `Run ${name}` })
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'grep_search', name: 'grep_search', status: 'completed' })
+    expect(items(driver, 'tool').map((tool) => tool.name)).toEqual(['search', 'read', 'fetch'])
     replay()
   })
 

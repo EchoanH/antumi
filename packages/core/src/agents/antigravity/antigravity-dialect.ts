@@ -48,6 +48,8 @@ const previousTitle = (context: { title?: string; previousTitle?: string }) => c
 
 const fileTool = (name: string | undefined, kind?: string) => name === 'read' || name === 'fileChange' || ['read', 'edit', 'delete', 'move'].includes(kind ?? '')
 const antumiPrefix = `mcp_${RESERVED_MCP_SERVER_NAME}_`
+// The chat names, counts and draws these kinds itself; any other kind leaves a named tool its name.
+const namedKinds = new Set(['read', 'edit', 'delete', 'move', 'search', 'execute', 'fetch'])
 
 // Google's Antigravity ACP server: standard ACP with its models and thinking levels in the session
 // config. Sign-in is its Google login, which opens the browser the first time.
@@ -82,19 +84,20 @@ export const antigravityAgyCliDialect: AcpDialect = {
   formQuestions: true,
   formFieldTitles: true,
   normalizePath: normalizeAntigravityPath,
-  toolName: (rawInput, name, _title, _toolCallId, previous) => {
+  toolName: (rawInput, name, _title, _toolCallId, context) => {
+    const previous = context?.previous
     if (name === 'call_mcp_tool') {
       const input = Mcp.safeParse(rawInput).data
       const server = input?.ServerName?.trim()
       const tool = input?.ToolName?.trim()
       return server && tool ? `${server}.${tool}` : previous ?? 'call_mcp_tool'
     }
-    if (!name && previous) return previous
-    if (name?.startsWith(antumiPrefix)) return `${RESERVED_MCP_SERVER_NAME}.${name.slice(antumiPrefix.length)}`
+    if (!name || (previous && !context?.kind)) return previous ?? null
+    if (name.startsWith(antumiPrefix)) return `${RESERVED_MCP_SERVER_NAME}.${name.slice(antumiPrefix.length)}`
     if (name === 'invoke_subagent') return 'Task'
     if (name === 'ask_question') return 'AskUserQuestion'
     if (name === 'search_web') return 'webSearch'
-    return !name || ['read_file', 'edit_file', 'write_file', 'run_command'].includes(name) ? null : name
+    return namedKinds.has(context?.kind ?? '') || ['read_file', 'edit_file', 'write_file', 'run_command'].includes(name) ? null : name
   },
   toolInput: (rawInput, context) => {
     if (rawInput === undefined) return undefined

@@ -394,11 +394,11 @@ describe('ACP agents that run a little off the standard', () => {
 
   it.each([{ name: 'call_mcp_tool' }, { kind: 'execute' }])('passes the previous resolved name and output context on an incremental $name $kind frame', (patch) => {
     const dialect: AcpDialect = { ...plain,
-      toolName: (raw, name, _title, _id, previous) => {
+      toolName: (raw, name, _title, _id, context) => {
         if (raw !== undefined) return 'antumi.show_preview'
-        expect(previous).toBe('antumi.show_preview')
+        expect(context?.previous).toBe('antumi.show_preview')
         expect(name).toBe(patch.name)
-        return previous ?? null
+        return context?.previous ?? null
       },
       toolOutput: (_raw, context) => {
         expect(context?.name).toBe('antumi.show_preview')
