@@ -124,8 +124,11 @@ async function diskUsage(root: string): Promise<number | null> {
 
   const record = (st: BigIntStats) => {
     if (!st.isFile()) return
+    // Blocks allocated, as du counts them; a file with none (resident in NTFS's MFT, or a file
+    // system that reports none) goes by its length.
+    const bytes = st.blocks > 0n ? st.blocks * 512n : st.size
     if (st.nlink <= 1n || st.ino === 0n) {
-      total += st.size
+      total += bytes
       return
     }
     const key = `${st.dev}:${st.ino}`
@@ -135,7 +138,7 @@ async function diskUsage(root: string): Promise<number | null> {
       // Track latest nlink in case external links change during the walk.
       prev.nlink = st.nlink
     } else {
-      linked.set(key, { size: st.size, nlink: st.nlink, seen: 1n })
+      linked.set(key, { size: bytes, nlink: st.nlink, seen: 1n })
     }
   }
 
