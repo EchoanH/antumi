@@ -9938,6 +9938,10 @@ export const MESSAGES = {
     "zh": "正在连接 Antumi core，断开后会自动重连",
     "en": "Connecting to Antumi core; reconnects automatically after disconnection"
   },
+  "StatusBar.lastConnectionFailure": {
+    "zh": "上次失败：{value1}",
+    "en": "Last attempt failed: {value1}"
+  },
   "StatusBar.noRunningAntumiCoreFoundStartPnpmDev": {
     "zh": "没有找到正在运行的 Antumi core，先启动 pnpm dev:core",
     "en": "No running Antumi core found. Start pnpm dev:core first"

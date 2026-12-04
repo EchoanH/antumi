@@ -299,12 +299,12 @@ ANTUMI_HOME=~/.antumi-demo pnpm dev
       <img src="docs/assets/wechat-group.jpg" alt="Antumi WeChat group" width="200" />
     </td>
     <td align="center">
-      <img src="docs/assets/wechat-contact.jpg" alt="Mr.Wang’s personal WeChat QR code" width="260" />
+      <img src="packages/desktop/src/renderer/src/assets/wechat-contact.jpg" alt="Mr.Wang’s personal WeChat QR code" width="260" />
     </td>
   </tr>
   <tr>
     <td align="center"><sub>Scan to join for tips, feedback, and updates.</sub></td>
-    <td align="center"><sub>Scan to add me on WeChat.</sub></td>
+    <td align="center"><sub>Scan to add me on WeChat. Please mention why you’re reaching out.</sub></td>
   </tr>
 </table>
 

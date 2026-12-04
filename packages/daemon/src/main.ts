@@ -62,6 +62,14 @@ const server = net.createServer((socket) => {
   socket.on('error', () => clients.delete(socket))
 })
 
+// claimEndpoint skips Windows, where a pipe leaves no stale file, so a daemon already serving it
+// shows up only here: leave as the claim would elsewhere, not crash on an unhandled error.
+server.on('error', (error: NodeJS.ErrnoException) => {
+  if (error.code !== 'EADDRINUSE') throw error
+  console.error(`[antumi-daemon] another Antumi daemon is already serving ${paths.daemonSocket}`)
+  process.exit(1)
+})
+
 server.listen(paths.daemonSocket, async () => {
   if (process.platform !== 'win32') {
     await chmod(paths.daemonSocket, 0o600)

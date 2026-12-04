@@ -658,6 +658,7 @@ function GitRow() {
 
 function AboutSettings() {
   const connection = useCore((s) => s.connection)
+  const failure = useCore((s) => s.connectionError)
   // What runs, not what the renderer was built from: a beta build sets its own version.
   const [version, setVersion] = useState(packageJson.version)
   useEffect(() => {
@@ -670,6 +671,8 @@ function AboutSettings() {
       <SettingsRow label={t('SettingsPage.protocolVersion')} control={() => <span className="mono">{PROTOCOL_VERSION}</span>} />
       <SettingsRow
         label="Antumi core"
+        // Selectable here, unlike the status bar's tooltip, so it can go into a bug report.
+        description={connection === 'connecting' && failure ? t('StatusBar.lastConnectionFailure', { value1: failure }) : undefined}
         control={() => (
           <span className="connection" data-state={connection}>
             <span className="connection-dot" aria-hidden="true" />

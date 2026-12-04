@@ -304,12 +304,12 @@ ANTUMI_HOME=~/.antumi-demo pnpm dev
       <img src="docs/assets/wechat-group.jpg" alt="Antumi 微信交流群" width="200" />
     </td>
     <td align="center">
-      <img src="docs/assets/wechat-contact.jpg" alt="Mr.Wang 个人微信二维码" width="260" />
+      <img src="packages/desktop/src/renderer/src/assets/wechat-contact.jpg" alt="Mr.Wang 个人微信二维码" width="260" />
     </td>
   </tr>
   <tr>
     <td align="center"><sub>扫码加入，聊用法、提反馈、看更新。</sub></td>
-    <td align="center"><sub>扫码添加好友。</sub></td>
+    <td align="center"><sub>扫码添加好友，请注明来意。</sub></td>
   </tr>
 </table>
 

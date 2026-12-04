@@ -71,6 +71,7 @@ import { focusBrowserConversation, focusBrowserTab, receiveBrowserTabs } from '.
 import type { InspectorTab } from './components/Inspector'
 import type { ChatEdit, InspectorFile } from './inspector-file'
 import { resolveCoreEndpoint } from './core-endpoint'
+import { connectionFailure } from './connection-failure'
 import { agentLabel, reasonText } from './labels'
 import { accountName } from './agent-accounts'
 import { askProjectTrust } from './project-trust'
@@ -109,6 +110,8 @@ export type LoginState = {
 
 export type CoreState = {
   connection: ConnectionState
+  // Why the last attempt to reach core failed; null once connected.
+  connectionError: string | null
   rpc: RpcConnection | null
   quotaAlert: QuotaAlert | null
   workFailure: WorkFailureNotice | null
@@ -282,6 +285,7 @@ export type CoreState = {
 
 export const useCore = create<CoreState>()(() => ({
   connection: 'connecting',
+  connectionError: null,
   rpc: null,
   quotaAlert: null,
   workFailure: null,
@@ -1886,13 +1890,15 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
     for (;;) {
       const endpoint = await resolveCoreEndpoint()
       if (!endpoint) {
-        useCore.setState({ connection: 'waiting-for-core', rpc: null })
+        useCore.setState({ connection: 'waiting-for-core', connectionError: null, rpc: null })
         await sleep(RETRY_MS)
         continue
       }
+      let opened: RpcConnection | null = null
       try {
         useCore.setState({ connection: 'connecting' })
         const rpc = await connectRpc(coreUrl(endpoint))
+        opened = rpc
         let initialized = false
         const taskChanges = new Map<string, Task | null>()
         const conversationChanges = new Map<string, Conversation | null>()
@@ -2077,6 +2083,7 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
         useCore.setState((s) => ({
           rpc,
           connection: 'connected',
+          connectionError: null,
           tasks: replaySummaryChanges(tasks, taskChanges),
           conversations: replaySummaryChanges(Object.values(conversations ?? s.conversations), conversationChanges),
           schedules: changedSchedules ?? schedules,
@@ -2107,8 +2114,13 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
         taskChanges.clear()
         conversationChanges.clear()
         await rpc.closed
-      } catch {
-        // Fall through to retry; the badge already shows we're not connected.
+      } catch (error) {
+        // A connection that failed while loading stays open otherwise, one more for every retry.
+        opened?.close()
+        const failure = connectionFailure(error)
+        // Said once per reason, not every second.
+        if (failure !== useCore.getState().connectionError) console.warn('[antumi] cannot use core', error)
+        useCore.setState({ connectionError: failure })
       }
       // A sign-in belongs to the connection that started it; core has dropped it.
       useCore.setState({ rpc: null, connection: 'connecting', login: null, environment: null })

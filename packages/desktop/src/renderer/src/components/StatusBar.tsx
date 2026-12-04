@@ -36,14 +36,16 @@ const CONNECTION_HINT: Record<ConnectionIssue, string> = localized(() => ({
 // Only interruptions need a status-bar indicator; healthy is the default.
 function ConnectionStatus() {
   const connection = useCore((s) => s.connection)
+  const failure = useCore((s) => s.connectionError)
   if (connection === 'connected') return null
+  const hint = failure && connection === 'connecting' ? `${CONNECTION_HINT[connection]}\n${t('StatusBar.lastConnectionFailure', { value1: failure })}` : CONNECTION_HINT[connection]
   return (
     <span
       className="connection"
       data-state={connection}
       role="status"
-      title={CONNECTION_HINT[connection]}
-      aria-label={CONNECTION_HINT[connection]}
+      title={hint}
+      aria-label={hint}
     >
       <span className="connection-dot" aria-hidden="true" />
       <span>{CONNECTION_LABEL[connection]}</span>
