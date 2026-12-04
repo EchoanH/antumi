@@ -43,7 +43,7 @@ function KpiCard({ kpi, range }: { kpi: Kpi; range: number }) {
 
 // The headline numbers of the range: what the agents spent from their own logs, then Antumi's own work
 // against the range before it.
-export function DashboardKpis({ stats, days, range, usage }: { stats: DashboardStats; days: readonly DashboardDay[]; range: number; usage: UsageHistory | null }) {
+export function DashboardKpis({ stats, days, range, usage, usageSupported = usage !== null }: { stats: DashboardStats; days: readonly DashboardDay[]; range: number; usage: UsageHistory | null; usageSupported?: boolean }) {
   const { current, previous } = stats
   const rate = acceptance(current.accepted, current.decided)
   const hit = usage ? cacheHit(usage.totals) : null
@@ -54,6 +54,10 @@ export function DashboardKpis({ stats, days, range, usage }: { stats: DashboardS
       note: usage.totals.requests > 0 ? t('DashboardKpis.pricedRequests', { share: finePercent(usage.totals.priced / usage.totals.requests) }) : undefined, trend: usage.days.map((day) => day.costUsd ?? 0)
     },
     { label: t('DashboardKpis.cacheHit'), title: t('DashboardKpis.shareOfInputReadFromTheCache'), value: hit === null ? '—' : finePercent(hit), note: t('DashboardKpis.cacheRead', { tokens: compact(usage.totals.cacheRead) }) }
+  ] : usageSupported ? [
+    { label: t('DashboardKpis.totalTokens'), title: t('DashboardKpis.tokensTheAgentsReadAndWrote'), value: '—', note: '' },
+    { label: t('UsageRings.cost'), title: t('UsageDays.pricedCost'), value: '—', note: '' },
+    { label: t('DashboardKpis.cacheHit'), title: t('DashboardKpis.shareOfInputReadFromTheCache'), value: '—', note: '' }
   ] : [
     { label: t('DashboardKpis.totalTokens'), title: t('DashboardKpis.tokensReadAndWrittenByTaskRunsConversation'), value: compact(current.tokens), change: change(current.tokens, previous.tokens), trend: days.map(dayTokens) }
   ]
@@ -87,7 +91,7 @@ export function DashboardKpis({ stats, days, range, usage }: { stats: DashboardS
       value: `${current.failedTurns} / ${current.interruptedTurns}`,
       note: current.turns > 0 ? t('DashboardKpis.ofTurns', { value1: percent(current.failedTurns + current.interruptedTurns, current.turns) }) : t('DashboardKpis.noTurns')
     },
-    ...(usage ? [] : small ? [medianRun] : [])
+    ...(usage || usageSupported ? [] : small ? [medianRun] : [])
   ]
   return (
     <div className="dashboard-kpis">

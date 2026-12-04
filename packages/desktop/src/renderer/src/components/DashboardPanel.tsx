@@ -1,7 +1,7 @@
 import { getLocale, localized, t, tr } from '../i18n'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AGENT_KINDS, TASK_STATUSES, type AgentKind, type DashboardStats } from '@antumi/protocol'
-import { perform, useCore } from '../core-store'
+import { useCallback, useMemo, useState } from 'react'
+import { AGENT_KINDS, TASK_STATUSES, type AgentKind } from '@antumi/protocol'
+import { useCore } from '../core-store'
 import { DASHBOARD_RANGES, type DashboardRange } from '../dashboard-model'
 import { STATUS_LABEL } from '../labels'
 import { percent } from '../stat-format'
@@ -13,7 +13,7 @@ import { UsageDays } from './UsageDays'
 import { AgentUsage, TokenMix } from './UsageRings'
 import { UsageAccounts, UsageModels, useAccountName } from './UsageTables'
 import { agentLabel } from '../labels'
-import { agentShares, useUsageHistory, type UsageDrill } from '../usage-report'
+import { agentShares, mergeAccountDrill, mergeModelDrill, sameDrill, useDashboardReport, type UsageDrill } from '../usage-report'
 import { AgentIcon, RefreshIcon } from './icons'
 import { ModelBreakdown } from './ModelBreakdown'
 import { Segmented } from './SettingsControls'
@@ -24,24 +24,6 @@ const SOURCE_OPTIONS = localized(() => [
 ] as const)
 const RANGE_OPTIONS = localized(() => DASHBOARD_RANGES.map((range) => ({ value: String(range), label: t('DashboardPanel.days', { range }) })))
 const reportTime = (at: number) => new Intl.DateTimeFormat(getLocale(), { hour: '2-digit', minute: '2-digit', hour12: false }).format(at)
-
-// Asked for on opening, on a new range and on refresh: the numbers move only as runs and turns end.
-function useDashboard(range: DashboardRange) {
-  const connected = useCore((s) => s.connection === 'connected')
-  const [report, setReport] = useState<{ stats: DashboardStats; at: number } | null>(null)
-  const [loading, setLoading] = useState(false)
-  const load = useCallback(async () => {
-    setLoading(true)
-    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
-    const stats = await perform((rpc) => rpc.call('dashboard.stats', { range, timeZone, ...(rpc.features.includes('small-model-stats') ? { includeSmallModels: true, includeTitleCosts: true } : {}), ...(rpc.features.includes('agent-memory-review') ? { includeMemoryCosts: true } : {}), ...(rpc.features.includes('danmaku') ? { includeDanmakuCosts: true } : {}) }))
-    setLoading(false)
-    if (stats) setReport({ stats, at: Date.now() })
-  }, [range])
-  useEffect(() => {
-    if (connected) void load()
-  }, [connected, load])
-  return { report, loading, load }
-}
 
 // What the tasks are now: the range does not apply, a task has no history of its statuses.
 function TaskStatuses() {
@@ -110,32 +92,26 @@ function AgentSwitch({ agents, value, onChange }: { agents: readonly AgentKind[]
 export function DashboardPanel() {
   const [range, setRange] = useState<DashboardRange>(7)
   const [drill, setDrill] = useState<UsageDrill>({})
-  const { report, loading, load } = useDashboard(range)
-  const usage = useUsageHistory(range, drill)
-  const days = report?.stats.days.slice(-range) ?? []
-  const empty = report !== null && report.stats.days.every((day) => day.runs === 0 && day.turns === 0 && (day.quickRequests ?? 0) === 0)
-  const spent = usage.report
+  const updateDrill = useCallback((next: UsageDrill) => setDrill((current) => (sameDrill(current, next) ? current : next)), [])
+  const { usageSupported, snapshot, statsError, loading, scanning, refresh } = useDashboardReport(range, drill)
+  const spent = snapshot?.usage ?? null
+  const days = snapshot ? snapshot.stats.days.slice(-snapshot.range) : []
+  const empty = snapshot !== null && snapshot.stats.days.every((day) => day.runs === 0 && day.turns === 0 && (day.quickRequests ?? 0) === 0)
   const agents = useMemo(() => agentShares(spent?.models ?? []), [spent])
-  // The switch keeps the agents of the last report not narrowed to one. Keyed on the report alone: a
-  // render with a new drill still holds the old report until the new one comes.
-  const [used, setUsed] = useState<readonly AgentKind[]>([])
-  useEffect(() => {
-    if (spent && drill.agent === undefined) setUsed(agentShares(spent.models).map((row) => row.agent))
-  }, [spent])
-  const refresh = () => { void load(); void usage.scan() }
+  const busy = loading || scanning || spent?.scan.running === true
   return (
     <div className="dashboard-stats">
       <div className="dashboard-toolbar">
-        <p className="muted">{report && t('DashboardPanel.updated', { value1: reportTime(report.at) })}</p>
-        <DrillChip drill={drill} onClear={() => setDrill({ source: drill.source, agent: drill.agent })} />
-        {usage.supported && (
+        <p className="muted">{snapshot && t('DashboardPanel.updated', { value1: reportTime(snapshot.at) })}</p>
+        <DrillChip drill={drill} onClear={() => updateDrill({ source: drill.source, agent: drill.agent })} />
+        {usageSupported && (
           <>
-            <AgentSwitch agents={used} value={drill.agent} onChange={(agent) => setDrill({ source: drill.source, agent })} />
+            <AgentSwitch agents={snapshot?.usedAgents ?? []} value={drill.agent} onChange={(agent) => updateDrill({ source: drill.source, agent })} />
             <Segmented
               labelId="dashboard-source"
               value={drill.source ?? 'all'}
               options={SOURCE_OPTIONS}
-              onChange={(value) => setDrill({ ...drill, source: value === 'all' ? undefined : value })}
+              onChange={(value) => updateDrill({ ...drill, source: value === 'all' ? undefined : value })}
             />
             <span id="dashboard-source" hidden>{t('UsageAnalytics.source')}</span>
           </>
@@ -147,26 +123,27 @@ export function DashboardPanel() {
           onChange={(value) => setRange(DASHBOARD_RANGES.find((option) => String(option) === value) ?? 7)}
         />
         <span id="dashboard-range" hidden>{t('DashboardPanel.timeRange')}</span>
-        <button type="button" className="tool-button" aria-label={t('DashboardPanel.scanAndRefresh')} data-tooltip={t('DashboardPanel.scanAndRefresh')} disabled={loading || usage.scanning} onClick={refresh}>
-          <span className="dashboard-refresh" data-loading={loading || usage.scanning || undefined}><RefreshIcon /></span>
+        <button type="button" className="tool-button" aria-label={t('DashboardPanel.scanAndRefresh')} data-tooltip={t('DashboardPanel.scanAndRefresh')} disabled={busy} onClick={() => void refresh()}>
+          <span className="dashboard-refresh" data-loading={busy || undefined}><RefreshIcon /></span>
         </button>
       </div>
-      {report === null ? (
-        <p className="dashboard-empty muted">{t('DashboardPanel.loading')}</p>
+      {snapshot === null ? (
+        <p className="dashboard-empty muted" role="status">{t(statsError ? 'DashboardPanel.failed' : 'DashboardPanel.loading')}</p>
       ) : (
-        <div className="dashboard-grid">
-          {empty && !spent?.totals.requests && (
+        <div className="dashboard-grid" aria-busy={loading || undefined}>
+          {statsError && <p className="dashboard-empty muted" role="status">{t('DashboardPanel.failed')}</p>}
+          {empty && !statsError && !snapshot.usageError && !spent?.totals.requests && (
             <p className="dashboard-empty dashboard-empty-all muted">{t('DashboardPanel.noRunHistoryYetCompletedTaskRunsConversation')}</p>
           )}
-          {usage.error && !spent && <p className="dashboard-empty muted">{t('UsageAnalytics.failed')}</p>}
+          {snapshot.usageError && !spent && <p className="dashboard-empty muted" role="status">{t('UsageAnalytics.failed')}</p>}
           <div className="dashboard-row dashboard-row-wide">
-            <DashboardKpis stats={report.stats} days={days} range={range} usage={spent} />
-            {spent && <UsageDays days={spent.days} range={range} />}
+            <DashboardKpis stats={snapshot.stats} days={days} range={snapshot.range} usage={spent} usageSupported={usageSupported} />
+            {spent && <UsageDays days={spent.days} range={snapshot.range} />}
           </div>
           {spent && (
             <div className="dashboard-row">
               <TokenMix totals={spent.totals} />
-              <AgentUsage agents={agents} totals={spent.totals} onPick={(agent) => setDrill({ source: drill.source, agent })} />
+              <AgentUsage agents={agents} totals={spent.totals} onPick={(agent) => updateDrill({ source: drill.source, agent })} />
             </div>
           )}
           <div className="dashboard-row dashboard-row-wide">
@@ -175,13 +152,19 @@ export function DashboardPanel() {
           </div>
           {spent && (
             <div className="dashboard-row dashboard-row-wide">
-              <UsageModels report={spent} drill={drill} onDrill={setDrill} />
-              <UsageAccounts report={spent} drill={drill} onDrill={setDrill} />
+              <UsageModels report={spent} drill={snapshot.drill} onDrill={(next) => setDrill((current) => {
+                const merged = mergeModelDrill(current, next)
+                return sameDrill(current, merged) ? current : merged
+              })} />
+              <UsageAccounts report={spent} drill={snapshot.drill} onDrill={(next) => setDrill((current) => {
+                const merged = mergeAccountDrill(current, next)
+                return sameDrill(current, merged) ? current : merged
+              })} />
             </div>
           )}
-          <ModelBreakdown models={report.stats.models} />
-          {report.stats.smallModels && <SmallModelStats stats={report.stats.smallModels} />}
-          <ActivityHeatmap days={report.stats.days} />
+          <ModelBreakdown models={snapshot.stats.models} />
+          {snapshot.stats.smallModels && <SmallModelStats stats={snapshot.stats.smallModels} />}
+          <ActivityHeatmap days={snapshot.stats.days} />
         </div>
       )}
     </div>

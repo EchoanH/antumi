@@ -14093,6 +14093,7 @@ export const MESSAGES = {
   "DashboardKpis.shareOfInputReadFromTheCache": {"zh": "输入 token 里从缓存读取的比例", "en": "Share of input tokens read from the cache"},
   "DashboardKpis.cacheRead": {"zh": "读取 {tokens}", "en": "{tokens} read"},
   "DashboardPanel.scanAndRefresh": {"zh": "扫描日志并刷新", "en": "Scan logs and refresh"},
+  "DashboardPanel.failed": {"zh": "读取统计失败，可刷新重试", "en": "Could not load statistics. Refresh to retry."},
   "UsageAnalytics.all": {"zh": "全部", "en": "All"},
   "UsageAnalytics.external": {"zh": "外部", "en": "External"},
   "UsageAnalytics.source": {"zh": "用量来源", "en": "Usage source"},
