@@ -266,14 +266,164 @@ describe('ACP agents that run a little off the standard', () => {
     { type: 'select', id: 'mode', name: 'Mode', category: 'mode', currentValue: 'default', options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }] },
     { type: 'boolean', id: 'multitask', name: 'Multitask', currentValue: false }
   ]
-  function openedWith(dialect: AcpDialect): AcpDriver {
-    const driver = new AcpDriver(dialect, 'stage', OPTIONS)
+  function openedWith(dialect: AcpDialect, options: ChatStageOptions = OPTIONS): AcpDriver {
+    const driver = new AcpDriver(dialect, 'stage', options)
     due(driver)
     receive(driver, { id: `${dialect.idPrefix}-init`, result: { protocolVersion: 1 } })
     due(driver)
     receive(driver, { id: `${dialect.idPrefix}-session`, result: { sessionId: 'session', configOptions: config } })
     return driver
   }
+
+  it('accepts tool-only todos without swallowing JSON-RPC responses that have no method', () => {
+    const dialect: AcpDialect = { ...plain, createTodos: () => ({
+      tool: (value) => z.looseObject({ name: z.literal('steps') }).safeParse(value).success ? [{ content: 'Look', status: 'pending', activeForm: null }] : null,
+      update: () => { throw new Error('Tool-only todos have no RPC method') }
+    }) }
+    const driver = openedWith(dialect)
+    expect(driver.ready()).toBe(true)
+    prompt(driver)
+    update(driver, { sessionUpdate: 'tool_call', toolCallId: 'steps', name: 'steps', kind: 'other' })
+    expect(items(driver, 'state').at(-1)?.todos).toEqual([{ content: 'Look', status: 'pending', activeForm: null }])
+    expect(items(driver, 'tool')).toEqual([])
+    receive(driver, { id: 70, method: 'custom/request', params: { steps: [] } })
+    expect(due(driver)).toContainEqual(expect.objectContaining({ id: 70, error: expect.objectContaining({ code: -32601 }) }))
+    expect(items(driver, 'state').at(-1)?.todos).toEqual([{ content: 'Look', status: 'pending', activeForm: null }])
+    receive(driver, { id: 'plain-prompt-1', result: { stopReason: 'end_turn' } })
+    expect(items(driver, 'turn')[0]?.state).toBe('completed')
+  })
+
+  it('uses optional title and description hooks for calls and approvals, retaining them on bare updates', () => {
+    const dialect: AcpDialect = { ...plain,
+      toolTitle: (raw, context) => {
+        if (raw === undefined) {
+          expect(context.previousTitle).toBe('rg files')
+          return context.previousTitle ?? null
+        }
+        expect(context).toMatchObject({ name: 'commandExecution', rawName: 'shell', kind: 'execute', title: 'Run shell' })
+        return 'rg files'
+      },
+      toolDescription: (raw) => {
+        expect(raw).not.toBeUndefined()
+        return '  Search files  '
+      },
+      toolInput: (raw, context) => {
+        if (raw !== undefined) expect(context.name).toBe('shell')
+        return raw === undefined ? undefined : { command: 'rg files', description: 'Search files' }
+      }
+    }
+    const driver = openedWith(dialect)
+    prompt(driver)
+    const call = { toolCallId: 'run', name: 'shell', title: 'Run shell', kind: 'execute', rawInput: {} }
+    update(driver, { sessionUpdate: 'tool_call', ...call })
+    receive(driver, { id: 71, method: 'session/request_permission', params: { toolCall: call, options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }] } })
+    expect(items(driver, 'approval')[0]).toMatchObject({ title: 'rg files', detail: 'Search files' })
+    receive(driver, { id: 77, method: 'session/request_permission', params: { toolCall: { toolCallId: 'run', title: 'Run shell' }, options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }] } })
+    expect(items(driver, 'approval')[1]?.title).toBe('rg files')
+    update(driver, { sessionUpdate: 'tool_call_update', toolCallId: 'run', status: 'completed' })
+    expect(items(driver, 'tool')[0]).toMatchObject({ title: 'rg files', description: 'Search files', input: 'rg files', status: 'done' })
+  })
+
+  it('normalizes locations, diffs and saved file contents before a bare completion', () => {
+    const dialect: AcpDialect = { ...plain,
+      normalizePath: (filePath) => filePath.replace(/^\/wire/, ''),
+      toolInput: (raw, context) => {
+        if (context.locations) expect(context.locations[0]?.path).toBe('/work/p.md')
+        return raw
+      },
+      toolTitle: (_raw, context) => context.locations?.[0]?.path ?? null,
+      permissionPrompt: () => ({ kind: 'plan', path: '/work/p.md', runMode: 'ask' })
+    }
+    const driver = openedWith(dialect)
+    prompt(driver)
+    update(driver, { sessionUpdate: 'tool_call', toolCallId: 'edit', kind: 'edit', locations: [{ path: '/wire/work/p.md', line: 2 }], content: [{ type: 'diff', path: '/wire/work/p.md', oldText: 'old', newText: '# Plan' }] })
+    update(driver, { sessionUpdate: 'tool_call_update', toolCallId: 'edit', status: 'completed' })
+    expect(items(driver, 'tool')[0]).toMatchObject({ title: '/work/p.md', diffs: [{ path: '/work/p.md', patch: '@@\n-old\n+# Plan' }] })
+    receive(driver, { id: 72, method: 'session/request_permission', params: { toolCall: { toolCallId: 'review' }, options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }] } })
+    expect(items(driver, 'approval')[0]?.detail).toBe('# Plan')
+  })
+
+  it('normalizes every write path before fencing reference project permissions', () => {
+    const dialect: AcpDialect = { ...plain, normalizePath: (filePath) => filePath.replace(/^\/wire/, '') }
+    const driver = new AcpDriver(dialect, 'stage', { ...OPTIONS, references: ['/refs/docs'] })
+    due(driver)
+    receive(driver, { id: 'plain-init', result: { protocolVersion: 1 } })
+    due(driver)
+    receive(driver, { id: 'plain-session', result: { sessionId: 'session', modes } })
+    prompt(driver)
+    const calls = [
+      { rawInput: { Path: '/wire/refs/docs/a.md' } },
+      { rawInput: { AbsolutePath: '/wire/refs/docs/a.md' } },
+      { rawInput: { absolute_path: '/wire/refs/docs/a.md' } },
+      { locations: [{ path: '/wire/refs/docs/a.md' }] },
+      { content: [{ type: 'diff', path: '/wire/refs/docs/a.md', oldText: 'a', newText: 'b' }] }
+    ]
+    calls.forEach((call, index) => {
+      receive(driver, { id: 73 + index, method: 'session/request_permission', params: { toolCall: { toolCallId: `edit-${index}`, kind: 'edit', ...call }, options: [{ optionId: 'no', name: 'Reject', kind: 'reject_once' }] } })
+      expect(due(driver)).toContainEqual({ jsonrpc: '2.0', id: 73 + index, result: { outcome: { outcome: 'selected', optionId: 'no' } } })
+    })
+    expect(items(driver, 'approval')).toHaveLength(5)
+    for (const approval of items(driver, 'approval')) expect(approval).toMatchObject({ resolution: 'denied', detail: expect.stringContaining('/refs/docs/a.md') })
+  })
+
+  it('fences announced writes without normalizing adapted paths a second time', () => {
+    const normalize = (filePath: string) => {
+      expect(filePath).toMatch(/^\/wire\//)
+      return filePath.replace(/^\/wire/, '')
+    }
+    const dialect: AcpDialect = { ...plain, normalizePath: normalize,
+      toolInput: (raw) => {
+        const input = z.looseObject({ wirePath: z.string() }).safeParse(raw).data
+        return input ? { path: normalize(input.wirePath), content: 'new' } : raw
+      }
+    }
+    const driver = openedWith(dialect, { ...OPTIONS, references: ['/refs/docs'] })
+    prompt(driver)
+    const calls = [
+      { locations: [{ path: '/wire/refs/docs/a.md' }] },
+      { content: [{ type: 'diff', path: '/wire/refs/docs/a.md', oldText: 'a', newText: 'b' }] },
+      { rawInput: { wirePath: '/wire/refs/docs/a.md' } }
+    ]
+    calls.forEach((call, index) => {
+      update(driver, { sessionUpdate: 'tool_call', toolCallId: `edit-${index}`, kind: 'edit', ...call })
+      receive(driver, { id: 80 + index, method: 'session/request_permission', params: { toolCall: { toolCallId: `edit-${index}` }, options: [{ optionId: 'no', name: 'Reject', kind: 'reject_once' }] } })
+      expect(due(driver)).toContainEqual({ jsonrpc: '2.0', id: 80 + index, result: { outcome: { outcome: 'selected', optionId: 'no' } } })
+    })
+    for (const approval of items(driver, 'approval')) expect(approval).toMatchObject({ resolution: 'denied', detail: expect.stringContaining('/refs/docs/a.md') })
+  })
+
+  it.each([{ name: 'call_mcp_tool' }, { kind: 'execute' }])('passes the previous resolved name and output context on an incremental $name $kind frame', (patch) => {
+    const dialect: AcpDialect = { ...plain,
+      toolName: (raw, name, _title, _id, previous) => {
+        if (raw !== undefined) return 'antumi.show_preview'
+        expect(previous).toBe('antumi.show_preview')
+        expect(name).toBe(patch.name)
+        return previous ?? null
+      },
+      toolOutput: (_raw, context) => {
+        expect(context?.name).toBe('antumi.show_preview')
+        return undefined
+      }
+    }
+    const driver = openedWith(dialect)
+    prompt(driver)
+    update(driver, { sessionUpdate: 'tool_call', toolCallId: 'mcp', name: 'call_mcp_tool', kind: 'execute', rawInput: {} })
+    update(driver, { sessionUpdate: 'tool_call_update', toolCallId: 'mcp', ...patch, status: 'completed', rawOutput: { exit_code: 0, ok: true }, content: [{ type: 'content', content: { type: 'text', text: 'Preview ready' } }] })
+    expect(items(driver, 'tool')[0]).toMatchObject({ name: 'antumi.show_preview', output: 'Preview ready', status: 'done' })
+    expect(items(driver, 'tool')[0]?.execution).toBeUndefined()
+  })
+
+  it('uses field titles as questions only when the dialect opts into formFieldTitles', () => {
+    for (const formFieldTitles of [false, true] as const) {
+      const driver = openedWith({ ...plain, formQuestions: true, formFieldTitles })
+      prompt(driver)
+      receive(driver, { id: 76, method: 'elicitation/create', params: { mode: 'form', message: 'Question from message', requestedSchema: { properties: {
+        q1: { title: 'Question from field', description: 'Field description', oneOf: [{ const: '1', title: 'Yes' }] },
+        q1_other: { title: 'Other' }
+      } } } })
+      expect(items(driver, 'question')[0]?.questions).toMatchObject([{ id: 'q1', header: formFieldTitles ? '' : 'Question from field', question: formFieldTitles ? 'Question from field' : 'Question from message' }])
+    }
+  })
 
   it('opens past a config option of a kind it cannot read, rather than calling the session invalid', () => {
     const driver = openedWith(plain)

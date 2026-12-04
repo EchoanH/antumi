@@ -116,6 +116,8 @@ Antumi 会根据当前运行时返回的 ACP `configOptions` 动态展示可用�
 ## 已知边界
 
 - agy 原生 ACP 在等待审批或回答时不能插话；独立 ACP Server 1.4.1 全程不开放插话，可排队或用「打断并发送」。
+- 实时活动以实际上报为准：agy 原生 ACP（1.5.x）和独立 ACP Server（1.4.1）均不在命令运行中增量推送 stdout，子智能体的执行过程也不经 ACP 上报。
+- 独立 ACP Server 1.4.1 不发送 Thought（`agent_thought_chunk`），且 `view_file` 的完成帧延迟到回合结束前才发送，期间仍显示进行中。已安装 `agy` 时，建议选用「agy 原生 ACP」或「自动」，以显示其实际提供的思考与活动更新。
 
 以下服务内部行为以独立 ACP Server 1.4.1 为准：
 

@@ -6,7 +6,7 @@ import type { AgentMcpServer } from '../../agent-command'
 export const ACP_LITERAL_PROMPT = 'antumi/literalPrompt'
 
 export interface AcpTodos {
-  readonly method: string
+  readonly method?: string
   tool(update: unknown): ChatTodo[] | null
   update(params: unknown): ChatTodo[] | null
 }
@@ -95,12 +95,16 @@ export interface AcpDialect {
   readonly models?: { method: string; parse(result: unknown): AcpModel[] | null }
   // The tool a call runs, where its input or the name it gives (an extension) says more than its
   // kind: null leaves it to the kind.
-  toolName?(rawInput: unknown, name: string | undefined, title?: string, toolCallId?: string): string | null
-  // The input worth showing, where the agent wraps a call's arguments.
-  toolInput?(rawInput: unknown, context: { kind?: string; title?: string; locations?: { path: string; line?: number }[] }): unknown
+  toolName?(rawInput: unknown, name: string | undefined, title?: string, toolCallId?: string, previous?: string): string | null
+  // The input worth showing, where the agent wraps a call's arguments. context.name is the wire name.
+  toolInput?(rawInput: unknown, context: { name?: string; kind?: string; title?: string; locations?: { path: string; line?: number }[] }): unknown
+  // Title, description and output use the resolved Antumi name; rawName is the wire name.
+  toolTitle?(rawInput: unknown, context: { name: string; rawName?: string; kind?: string; title?: string; previousTitle?: string; locations?: { path: string; line?: number }[] }): string | null
+  toolDescription?(rawInput: unknown, context: { name: string; rawName?: string; kind?: string; title?: string }): string | null
+  normalizePath?(filePath: string): string
   // What a finished call printed and how it exited, where the agent reports them in rawOutput
   // fields of its own rather than as content; undefined leaves the output to the content.
-  toolOutput?(rawOutput: unknown): { text: string; exitCode: number | null } | undefined
+  toolOutput?(rawOutput: unknown, context?: { name: string }): { text: string; exitCode: number | null } | undefined
   // A checklist carried by tools and an extension rather than ACP's standard plan update.
   createTodos?(): AcpTodos
   // Some agents carry questions and plan reviews over the standard permission request.

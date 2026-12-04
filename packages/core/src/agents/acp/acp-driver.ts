@@ -108,11 +108,12 @@ const AUTH_REQUIRED = -32000
 
 // The files a request would write, as ACP names them: its diffs, its locations, its input's path.
 // Only an edit, a delete or a move writes; a command's own effects cannot be told from it.
-function writtenPaths(tool: z.infer<typeof Permission>['toolCall']): string[] {
+function writtenPaths(tool: z.infer<typeof Permission>['toolCall'], normalize?: (filePath: string) => string): string[] {
   const diffs = z.array(z.looseObject({ type: z.string(), path: z.string().optional() })).safeParse(tool.content).data?.flatMap((entry) => (entry.type === 'diff' && entry.path ? [entry.path] : [])) ?? []
   if (!['edit', 'delete', 'move'].includes(String(tool.kind)) && diffs.length === 0) return []
-  const input = z.looseObject({ path: z.string().optional(), filePath: z.string().optional(), file_path: z.string().optional(), TargetFile: z.string().optional(), targetFile: z.string().optional(), target_file: z.string().optional() }).safeParse(tool.rawInput).data
-  return [...diffs, ...(tool.locations ?? []).map((location) => location.path), ...[input?.path, input?.filePath, input?.file_path, input?.TargetFile, input?.targetFile, input?.target_file].filter((each) => each !== undefined)]
+  const input = z.looseObject({ Path: z.string().optional(), path: z.string().optional(), AbsolutePath: z.string().optional(), absolute_path: z.string().optional(), filePath: z.string().optional(), file_path: z.string().optional(), TargetFile: z.string().optional(), targetFile: z.string().optional(), target_file: z.string().optional() }).safeParse(tool.rawInput).data
+  const paths = [...diffs, ...(tool.locations ?? []).map((location) => location.path), ...[input?.Path, input?.path, input?.AbsolutePath, input?.absolute_path, input?.filePath, input?.file_path, input?.TargetFile, input?.targetFile, input?.target_file].filter((each) => each !== undefined)]
+  return normalize ? paths.map(normalize) : paths
 }
 // A notification has no id to clear it by once sent, so it goes under this key.
 const READ_ONLY_CANCEL = 'read-only-cancel'
@@ -276,7 +277,7 @@ export class AcpDriver implements ChatDriver {
     return this.allowProcessBypass() && this.options.preferred?.permissionMode === 'bypass'
   }
   private toolName(update: Pick<z.infer<typeof Update>, 'kind' | 'rawInput' | 'name' | 'title' | 'toolCallId'>, old: string | undefined): string {
-    return this.dialect.toolName?.(update.rawInput, update.name, update.title, update.toolCallId) ?? (update.kind === 'execute' ? 'commandExecution' : update.kind === 'edit' ? 'fileChange' : old ?? update.kind ?? 'tool')
+    return this.dialect.toolName?.(update.rawInput, update.name, update.title, update.toolCallId, old) ?? (update.kind === 'execute' ? 'commandExecution' : update.kind === 'edit' ? 'fileChange' : old ?? update.kind ?? 'tool')
   }
   // The agent's own requests Antumi answers by asking the user.
   private asked(method: string | undefined): boolean {
@@ -809,7 +810,7 @@ export class AcpDriver implements ChatDriver {
   }
 
   private receive(frame: Frame, at: number): void {
-    if (this.todos && frame.method === this.todos.method) {
+    if (this.todos?.method && frame.method === this.todos.method) {
       const scope = z.looseObject({ sessionId: z.string().optional() }).safeParse(frame.params).data?.sessionId
       if (this.turn && (!scope || scope === this.session)) {
         const todos = this.todos.update(frame.params)
@@ -1257,7 +1258,8 @@ export class AcpDriver implements ChatDriver {
     const id = `tool:${update.toolCallId}`
     const previous = this.items.get(id)
     const old = previous?.kind === 'tool' ? previous : null
-    const content = z.array(z.looseObject({ type: z.string(), content: z.unknown().optional(), path: z.string().optional(), oldText: z.string().nullish(), newText: z.string().optional() })).safeParse(update.content).data ?? []
+    const locations = update.locations?.map((location) => ({ ...location, path: this.dialect.normalizePath?.(location.path) ?? location.path }))
+    const content = (z.array(z.looseObject({ type: z.string(), content: z.unknown().optional(), path: z.string().optional(), oldText: z.string().nullish(), newText: z.string().optional() })).safeParse(update.content).data ?? []).map((entry) => entry.type === 'diff' && entry.path && this.dialect.normalizePath ? { ...entry, path: this.dialect.normalizePath(entry.path) } : entry)
     const blocks = content.flatMap((entry) => entry.type === 'content' ? [entry.content] : [])
     const images = this.options.keepImage ? keepImageBlocks(blocks, this.options.keepImage) : []
     if (images.length && frame) {
@@ -1268,8 +1270,11 @@ export class AcpDriver implements ChatDriver {
     }
     const output = takeImageMarkers(blocks.map((block) => Content.safeParse(block).data?.text ?? '').filter(Boolean).join('\n'))
     const raw = z.looseObject({ command: z.string().optional(), path: z.string().optional() }).safeParse(update.rawInput).data
-    const input = this.dialect.toolInput ? this.dialect.toolInput(update.rawInput, update) : update.rawInput
-    const writes = writtenPaths({ ...update, rawInput: input })
+    const input = this.dialect.toolInput ? this.dialect.toolInput(update.rawInput, { ...update, locations }) : update.rawInput
+    const writes = [...new Set([
+      ...writtenPaths({ kind: update.kind, content: update.content, locations: update.locations, rawInput: update.rawInput }, this.dialect.normalizePath),
+      ...(input !== update.rawInput ? writtenPaths({ kind: update.kind, rawInput: input }) : [])
+    ])]
     if (writes.length) this.toolWrites.set(update.toolCallId, writes)
     // The diff may come with the call and its completion bare after it, as CodeBuddy's does.
     const proposed = content.flatMap((entry) => entry.type === 'diff' && entry.path && entry.newText !== undefined ? [{ path: entry.path, text: entry.newText }] : [])
@@ -1279,6 +1284,8 @@ export class AcpDriver implements ChatDriver {
       this.proposedContents.delete(update.toolCallId)
     }
     const name = this.toolName(update, old?.name)
+    const title = this.dialect.toolTitle?.(update.rawInput, { name, rawName: update.name, kind: update.kind, title: update.title, previousTitle: old?.title, locations })
+    const description = update.rawInput === undefined ? old?.description : this.dialect.toolDescription?.(update.rawInput, { name, rawName: update.name, kind: update.kind, title: update.title })?.trim() || old?.description || undefined
     // A subagent's later updates send its brief back as { prompt: null } and close with its time,
     // not its report, which the agent keeps to the parent agent. Its first may come before the brief
     // is streamed, as {} (CodeBuddy's).
@@ -1286,10 +1293,11 @@ export class AcpDriver implements ChatDriver {
     const task = subagent ? z.looseObject({ description: z.string().optional() }).safeParse(update.rawInput).data : undefined
     const timing = subagent ? z.looseObject({ durationMs: z.number() }).safeParse(update.rawOutput).data : undefined
     const status = update.status === 'completed' ? 'done' : update.status === 'failed' ? 'failed' : old?.status ?? 'running'
-    const reported = update.rawOutput !== undefined ? this.dialect.toolOutput?.(update.rawOutput) : undefined
+    const reported = update.rawOutput !== undefined ? this.dialect.toolOutput?.(update.rawOutput, { name }) : undefined
     const exitCode = reported ? reported.exitCode : z.looseObject({ exitCode: z.number().int().nullish() }).safeParse(update.rawOutput).data?.exitCode ?? null
     this.items.put({
-      id, kind: 'tool', name, title: raw?.command ?? raw?.path ?? task?.description ?? update.title ?? old?.title ?? name,
+      id, kind: 'tool', name, title: title ?? raw?.command ?? raw?.path ?? task?.description ?? update.title ?? old?.title ?? name,
+      ...(description ? { description } : {}),
       input: input === undefined || (subagent && old?.input && old.input !== '{}') ? old?.input ?? null : shownInput(name, input), status,
       // A result the dialect reads replaces whatever the call showed before, as the approval's words.
       output: reported ? (reported.text ? clip(reported.text) : null) : output.text ? clip(output.text) : update.rawOutput !== undefined && !subagent ? clip(typeof update.rawOutput === 'string' ? update.rawOutput : JSON.stringify(update.rawOutput)) : old?.output ?? null,
@@ -1351,6 +1359,7 @@ export class AcpDriver implements ChatDriver {
       if (request.success) {
         const itemId = `a:${id}`
         const tool = request.data.toolCall
+        const locations = tool.locations?.map((location) => ({ ...location, path: this.dialect.normalizePath?.(location.path) ?? location.path }))
         const prompt = this.dialect.permissionPrompt?.(frame.params)
         if (prompt?.kind === 'question') {
           this.pending.set(id, { rawId: frame.id, itemId, kind: 'permissionQuestion', options: request.data.options })
@@ -1364,6 +1373,7 @@ export class AcpDriver implements ChatDriver {
         const toolItem = tool.toolCallId ? this.items.get(`tool:${tool.toolCallId}`) : null
         const child = tool.toolCallId ? this.subagentCalls.get(tool.toolCallId) : undefined
         const name = prompt?.kind === 'plan' ? 'ExitPlanMode' : toolItem?.kind === 'tool' ? toolItem.name : child?.name ?? this.toolName(tool, undefined)
+        const toolTitle = this.dialect.toolTitle?.(tool.rawInput, { name, rawName: tool.name, kind: tool.kind, title: tool.title, previousTitle: toolItem?.kind === 'tool' ? toolItem.title : undefined, locations }) || undefined
         // An edit of a reference project is refused here, whoever would have answered it.
         // Kimi's permission frame may omit the path its preceding tool_call already named.
         const announcedWrites = [...(tool.toolCallId ? this.toolWrites.get(tool.toolCallId) ?? [] : []), ...(toolItem?.kind === 'tool' && toolItem.name === 'fileChange' ? toolItem.diffs.map((diff) => diff.path) : [])]
@@ -1372,7 +1382,7 @@ export class AcpDriver implements ChatDriver {
           try { input = JSON.parse(toolItem.input) } catch { /* A non-JSON input carries no file fields. */ }
           announcedWrites.push(...writtenPaths({ kind: 'edit', rawInput: input }))
         }
-        const writePaths = [...writtenPaths(tool), ...announcedWrites]
+        const writePaths = [...writtenPaths(tool, this.dialect.normalizePath), ...announcedWrites]
         const hasDiff = z.array(z.looseObject({ type: z.string() })).safeParse(tool.content).data?.some((entry) => entry.type === 'diff') ?? false
         const isFileWrite = ['edit', 'delete', 'move'].includes(String(tool.kind)) || ['fileChange', 'delete', 'move'].includes(name) || hasDiff || writePaths.length > 0
         const reject = request.data.options.find((option) => option.kind === 'reject_once')
@@ -1381,13 +1391,13 @@ export class AcpDriver implements ChatDriver {
           const refusal = reject ?? request.data.options.find((option) => option.kind === 'reject_always')
           this.owed.set(id, result(frame.id, { outcome: refusal ? { outcome: 'selected', optionId: refusal.optionId } : { outcome: 'cancelled' } }))
           const target = writePaths[0]
-          this.items.put({ id: itemId, kind: 'approval', requestId: id, tool: name, title: tool.title ?? target ?? `${this.name} 文件修改`, detail: target ? `只读模式，Antumi 已拒绝修改 ${target}` : '只读模式，Antumi 已拒绝修改文件', toolItemId: tool.toolCallId ? `tool:${tool.toolCallId}` : null, decisions: ['allow', 'deny'], resolution: 'denied' }, at)
+          this.items.put({ id: itemId, kind: 'approval', requestId: id, tool: name, title: toolTitle ?? tool.title ?? target ?? `${this.name} 文件修改`, detail: target ? `只读模式，Antumi 已拒绝修改 ${target}` : '只读模式，Antumi 已拒绝修改文件', toolItemId: tool.toolCallId ? `tool:${tool.toolCallId}` : null, decisions: ['allow', 'deny'], resolution: 'denied' }, at)
           return
         }
         const fenced = referencePathIn(this.options.references ?? [], writePaths, this.options.cwd)
         if (fenced) {
           this.owed.set(id, result(frame.id, { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } }))
-          this.items.put({ id: itemId, kind: 'approval', requestId: id, tool: name, title: tool.title ?? fenced, detail: `参考项目只读，Antumi 已拒绝修改 ${fenced}`, toolItemId: tool.toolCallId ? `tool:${tool.toolCallId}` : null, decisions: ['allow', 'deny'], resolution: 'denied' }, at)
+          this.items.put({ id: itemId, kind: 'approval', requestId: id, tool: name, title: toolTitle ?? tool.title ?? fenced, detail: `参考项目只读，Antumi 已拒绝修改 ${fenced}`, toolItemId: tool.toolCallId ? `tool:${tool.toolCallId}` : null, decisions: ['allow', 'deny'], resolution: 'denied' }, at)
           return
         }
         this.pending.set(id, { rawId: frame.id, itemId, kind: 'permission', options: request.data.options, ...(prompt?.kind === 'plan' ? { planRunMode: prompt.runMode } : {}) })
@@ -1398,10 +1408,10 @@ export class AcpDriver implements ChatDriver {
         const promptText = prompt && 'path' in prompt ? this.fileContents.get(prompt.path) ?? `计划文件：${prompt.path}` : prompt?.text
         // The input as the call's card shows it, where the dialect unwraps it (TRAE's request carries
         // its thread and turn ids around the command).
-        const shown = tool.rawInput === undefined ? undefined : this.dialect.toolInput ? this.dialect.toolInput(tool.rawInput, { ...tool, locations: tool.locations }) : tool.rawInput
+        const shown = tool.rawInput === undefined ? undefined : this.dialect.toolInput ? this.dialect.toolInput(tool.rawInput, { ...tool, name: tool.name, locations }) : tool.rawInput
         // A command quoted in backticks (as Cursor does); the bare command is what the request line names.
         // Without a title of its own (CodeBuddy's), the call it announced names it.
-        const title = tool.title?.match(/^`([\s\S]+)`$/)?.[1] ?? tool.title ?? (toolItem?.kind === 'tool' ? toolItem.title : null) ?? child?.title ?? `${this.name} 工具调用`
+        const title = toolTitle ?? tool.title?.match(/^`([\s\S]+)`$/)?.[1] ?? tool.title ?? (toolItem?.kind === 'tool' ? toolItem.title : null) ?? child?.title ?? `${this.name} 工具调用`
         // Where the title is already the command (TRAE's), its description alone says the rest; a
         // title naming only the tool (CodeArts' "bash") keeps the command in the detail.
         const words = z.looseObject({ command: z.string(), description: z.string().optional() }).safeParse(shown).data

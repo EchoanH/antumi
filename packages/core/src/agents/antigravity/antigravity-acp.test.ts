@@ -3,13 +3,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { agentDescriptor, agentSupportsReadOnly, type ChatItem } from '@antumi/protocol'
+import { agentDescriptor, agentSupportsReadOnly, subagentBrief, type ChatItem } from '@antumi/protocol'
 import type { AgentLaunch } from '../agent-adapter'
 import { antigravityAccounts } from './antigravity-account'
 import type { ChatRecord, ChatStageOptions } from '../../chat-driver'
 import { AcpDriver } from '../acp/acp-driver'
+import type { AcpDialect } from '../acp/acp-dialect'
 import { parseChatRecord } from '../../chat-log'
-import { antigravityDialect, antigravityAgyCliDialect, dialectForBackend } from './antigravity-dialect'
+import { antigravityDialect, antigravityAgyCliDialect, dialectForBackend, normalizeAntigravityPath } from './antigravity-dialect'
 import { antigravity } from './antigravity-adapter'
 import * as antigravityRuntime from './antigravity-runtime'
 import * as chatCatalog from '../../chat-catalog'
@@ -41,8 +42,8 @@ const opened = {
 const Request = z.looseObject({ id: z.union([z.string(), z.number()]).optional(), method: z.string().optional(), params: z.unknown().optional() })
 const items = <K extends ChatItem['kind']>(driver: AcpDriver, kind: K) => driver.items.list().filter((item): item is Extract<ChatItem, { kind: K }> => item.kind === kind)
 
-function start(options: Partial<ChatStageOptions> = {}) {
-  const driver = new AcpDriver(antigravityDialect, 'stage', { cwd: '/project', extraDirs: [], resume: null, ...options })
+function start(options: Partial<ChatStageOptions> = {}, dialect: AcpDialect = antigravityDialect) {
+  const driver = new AcpDriver(dialect, 'stage', { cwd: '/project', extraDirs: [], resume: null, ...options })
   const records: ChatRecord[] = []
   const apply = (record: ChatRecord) => { records.push(record); driver.apply(record) }
   const receive = (frame: unknown) => apply({ dir: 'in', at: records.length, frame })
@@ -56,6 +57,276 @@ function start(options: Partial<ChatStageOptions> = {}) {
   sent.push(...due())
   return { driver, apply, receive, due, sent, records }
 }
+
+describe('Antigravity captured activity frames', () => {
+  const options = [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }]
+  const filePath = 'C:\\project\\src\\math.ts'
+  const wirePath = '/C:/project/src/math.ts'
+
+  function activity(dialect = antigravityAgyCliDialect, stage: Partial<ChatStageOptions> = {}) {
+    const session = start(stage, dialect)
+    const { driver, apply, receive, records } = session
+    apply({ dir: 'out', at: records.length, ref: 'activity', frame: driver.send('inspect the project').logged })
+    return { ...session,
+      update: (body: object) => receive({ method: 'session/update', params: { sessionId: opened.sessionId, update: body } }),
+      permission: (id: number, toolCall: object) => receive({ id, method: 'session/request_permission', params: { sessionId: opened.sessionId, toolCall, options } }),
+      replay: () => {
+        const restored = new AcpDriver(dialect, 'stage', { cwd: '/project', extraDirs: [], resume: null, ...stage })
+        for (const record of records) restored.apply(record)
+        expect(restored.items.list()).toEqual(driver.items.list())
+      }
+    }
+  }
+
+  it('preserves Thought and absorbs update_steps snapshots and bare updates without duplicate cards', () => {
+    const { driver, update, receive, replay } = activity()
+    update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Inspecting the files' } })
+    expect(items(driver, 'reasoning')[0]).toMatchObject({ text: 'Inspecting the files' })
+    const steps = [
+      { title: '  Inspect  ', status: 'pending' }, { title: 'Implement', status: 'in_progress' },
+      { title: 'Done', status: 'done' }, { title: 'Completed', status: 'completed' },
+      { title: 'Skip', status: 'skipped' }, { title: 'Failed', status: 'failed' }, { title: '  ', status: 'pending' }
+    ]
+    const call = { sessionUpdate: 'tool_call', toolCallId: 'steps', name: 'update_steps', kind: 'other', title: 'Run update_steps', rawInput: { steps } }
+    update(call)
+    const todos = items(driver, 'todos')[0]
+    expect(todos?.todos).toEqual([
+      { content: 'Inspect', status: 'pending', activeForm: null }, { content: 'Implement', status: 'in_progress', activeForm: null },
+      { content: 'Done', status: 'completed', activeForm: null }, { content: 'Completed', status: 'completed', activeForm: null }, { content: 'Failed', status: 'pending', activeForm: null }
+    ])
+    update(call)
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'steps', status: 'completed' })
+    expect(items(driver, 'todos')).toEqual([todos])
+    // Some calls carry only the title; subsequent updates carry neither name nor title.
+    update({ sessionUpdate: 'tool_call', toolCallId: 'steps-2', title: 'Run update_steps', rawInput: { steps: [{ title: 'Inspect', status: 'done' }] } })
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'steps-2', status: 'completed' })
+    expect(items(driver, 'state').at(-1)?.todos).toEqual([{ content: 'Inspect', status: 'completed', activeForm: null }])
+    expect(items(driver, 'tool')).toEqual([])
+    receive({ id: 'antigravity-prompt-1', result: { stopReason: 'end_turn' } })
+    expect(items(driver, 'turn')[0]?.state).toBe('completed')
+    replay()
+  })
+
+  it('shows command summaries in the activity and approval, and reads snake_case exit codes', () => {
+    const { driver, update, permission, apply, records, replay } = activity()
+    const call = { toolCallId: 'command', name: 'run_command', kind: 'execute', title: 'rg files', rawInput: { CommandLine: 'rg files', Cwd: 'C:\\project', WaitMsBeforeAsync: 5000, toolSummary: '  Search files in src directory  ' } }
+    update({ sessionUpdate: 'tool_call', status: 'in_progress', ...call })
+    expect(items(driver, 'tool')[0]).toMatchObject({ name: 'commandExecution', title: 'rg files', input: 'rg files', description: 'Search files in src directory', output: null, status: 'running' })
+    permission(81, call)
+    const approval = items(driver, 'approval')[0]!
+    expect(approval).toMatchObject({ title: 'rg files', detail: '  Search files in src directory  ' })
+    for (const frame of driver.respond(approval.requestId, { decision: 'allow' })) apply({ dir: 'out', at: records.length, frame })
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'command', status: 'completed', rawOutput: { output: 'No such directory', exit_code: 2 } })
+    expect(items(driver, 'tool')[0]).toMatchObject({ title: 'rg files', description: 'Search files in src directory', output: 'No such directory', execution: { status: 'completed', exitCode: 2 } })
+    replay()
+  })
+
+  it('clears todos across turns and ignores malformed snapshots and unrelated RPC requests', () => {
+    const { driver, update, receive, apply, records, due, replay } = activity()
+    const todo = { content: 'Inspect', status: 'pending', activeForm: null }
+    update({ sessionUpdate: 'tool_call', toolCallId: 'steps', name: 'update_steps', kind: 'other', rawInput: { steps: [{ title: 'Inspect' }] } })
+    expect(items(driver, 'state').at(-1)?.todos).toEqual([todo])
+    receive({ id: 90, method: 'custom/request', params: { steps: [] } })
+    expect(due()).toContainEqual(expect.objectContaining({ id: 90, error: expect.objectContaining({ code: -32601 }) }))
+    expect(items(driver, 'state').at(-1)?.todos).toEqual([todo])
+    for (const rawInput of [null, 'invalid', [], {}, { steps: null }, { steps: [{ status: 'done' }] }]) {
+      expect(() => update({ sessionUpdate: 'tool_call', toolCallId: 'invalid', name: 'update_steps', kind: 'other', rawInput })).not.toThrow()
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'invalid', status: 'completed' })
+      expect(items(driver, 'state').at(-1)?.todos).toEqual([todo])
+      expect(items(driver, 'tool')).toEqual([])
+    }
+    receive({ id: 'antigravity-prompt-1', result: { stopReason: 'end_turn' } })
+    apply({ dir: 'out', at: records.length, ref: 'next', frame: driver.send('next turn').logged })
+    expect(items(driver, 'state').at(-1)?.todos).toEqual([todo])
+    update({ sessionUpdate: 'tool_call', toolCallId: 'clear', name: 'update_steps', kind: 'other', rawInput: { steps: [] } })
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'clear', status: 'completed' })
+    expect(items(driver, 'state').at(-1)?.todos).toEqual([])
+    expect(items(driver, 'todos').at(-1)?.todos).toEqual([])
+    expect(items(driver, 'tool')).toEqual([])
+    replay()
+  })
+
+  it.each([antigravityDialect, antigravityAgyCliDialect])('retains file arguments and adapted titles across bare updates for $name', (dialect) => {
+    const { driver, update, permission, replay } = activity(dialect)
+    update({ sessionUpdate: 'tool_call', toolCallId: 'view', kind: 'read', title: 'Running view_file', rawInput: { Path: wirePath, StartLine: 2, EndLine: 8 } })
+    const input = JSON.stringify({ path: filePath, StartLine: 2, EndLine: 8 })
+    expect(items(driver, 'tool')[0]).toMatchObject({ title: filePath, input })
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'view', locations: [{ path: wirePath }] })
+    expect(items(driver, 'tool')[0]).toMatchObject({ title: filePath, input })
+    for (const title of ['Running view_file', `File ${wirePath}`]) {
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'view', title })
+      expect(items(driver, 'tool')[0]).toMatchObject({ title: filePath, input })
+    }
+    permission(91, { toolCallId: 'view', title: 'Running view_file' })
+    expect(items(driver, 'approval')[0]?.title).toBe(filePath)
+    expect(items(driver, 'tool')[0]).toMatchObject({ title: filePath, input })
+    replay()
+  })
+
+  it.each([['read_file', 'read'], ['edit_file', 'edit'], ['write_file', 'edit']])('normalizes %s paths, titles and diff paths from agy-cli', (name, kind) => {
+    const { driver, update, replay } = activity()
+    update({ sessionUpdate: 'tool_call', toolCallId: 'file', name, kind, title: `Run ${name}`, status: 'in_progress', rawInput: { Path: filePath } })
+    expect(items(driver, 'tool')[0]).toMatchObject({ title: filePath, input: null, status: 'running' })
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'file', kind, title: `File ${wirePath}`, status: 'completed', locations: [{ path: wirePath }], ...(kind === 'edit' ? { content: [{ type: 'diff', path: wirePath, oldText: 'a', newText: 'b' }] } : {}) })
+    expect(items(driver, 'tool')[0]).toMatchObject({ title: filePath, input: null, status: 'done' })
+    if (kind === 'edit') expect(items(driver, 'tool')[0]?.diffs).toMatchObject([{ path: filePath, patch: '@@\n-a\n+b' }])
+    replay()
+  })
+
+  it('keeps POSIX paths and consumes all file path aliases without losing other arguments', () => {
+    expect(normalizeAntigravityPath('/project/src/app.ts')).toBe('/project/src/app.ts')
+    expect(normalizeAntigravityPath('/C:\\project/src/math.ts')).toBe(filePath)
+    for (const key of ['Path', 'path', 'AbsolutePath', 'absolute_path', 'TargetFile', 'targetFile', 'target_file', 'file_path', 'filePath']) {
+      expect(antigravityAgyCliDialect.toolInput?.({ [key]: wirePath }, { name: 'read_file', kind: 'read' })).toEqual({ path: filePath })
+      expect(antigravityDialect.toolInput?.({ [key]: wirePath, Description: 'Edit math' }, { kind: 'edit' })).toEqual({ path: filePath, Description: 'Edit math' })
+    }
+    expect(antigravityDialect.toolInput?.({ Path: wirePath, file_path: wirePath, content: 'new' }, { kind: 'edit' })).toEqual({ path: filePath, content: 'new' })
+  })
+
+  it('fences PascalCase Path, normalized locations and diffs, including paths announced before bare permission requests', () => {
+    const { driver, update, permission, due, replay } = activity(antigravityAgyCliDialect, { references: ['C:\\project\\src'] })
+    const calls = [
+      { name: 'write_file', rawInput: { Path: filePath } },
+      { name: 'edit_file', rawInput: { Path: wirePath } },
+      { rawInput: { AbsolutePath: wirePath } },
+      { rawInput: { absolute_path: wirePath } },
+      { locations: [{ path: wirePath }] },
+      { content: [{ type: 'diff', path: wirePath, oldText: 'a', newText: 'b' }] }
+    ]
+    calls.forEach((call, index) => {
+      permission(82 + index, { toolCallId: `fenced-${index}`, kind: 'edit', ...call })
+      expect(due()).toContainEqual(expect.objectContaining({ id: 82 + index, result: { outcome: { outcome: 'selected', optionId: 'no' } } }))
+    })
+    update({ sessionUpdate: 'tool_call', toolCallId: 'announced', name: 'write_file', kind: 'edit', rawInput: { Path: wirePath } })
+    permission(92, { toolCallId: 'announced' })
+    expect(due()).toContainEqual(expect.objectContaining({ id: 92, result: { outcome: { outcome: 'selected', optionId: 'no' } } }))
+    expect(items(driver, 'approval')).toHaveLength(7)
+    for (const item of items(driver, 'approval')) expect(item).toMatchObject({ resolution: 'denied', detail: expect.stringContaining(filePath) })
+    replay()
+  })
+
+  it('maps invoke_subagent to a Task brief without inventing its output or progress', () => {
+    const { driver, update, replay } = activity()
+    update({ sessionUpdate: 'tool_call', toolCallId: 'child', name: 'invoke_subagent', kind: 'other', title: 'Run invoke_subagent', rawInput: { Role: 'Note File Inspector', TypeName: 'research', Prompt: 'Inspect the notes' } })
+    const task = items(driver, 'tool')[0]!
+    expect(task).toMatchObject({ name: 'Task', title: 'Note File Inspector', status: 'running', output: null })
+    expect(subagentBrief(task.input)).toEqual({ kind: 'research', prompt: 'Inspect the notes' })
+    expect(task.metrics).toBeUndefined()
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'child', title: 'Run invoke_subagent', status: 'completed', rawOutput: { durationMs: 123 } })
+    expect(items(driver, 'tool')[0]).toMatchObject({ title: 'Note File Inspector', status: 'done', output: null })
+    replay()
+  })
+
+  it('recognizes eager and lazy Antumi MCP tools without overriding their localized labels', () => {
+    const { driver, update, replay } = activity()
+    update({ sessionUpdate: 'tool_call', toolCallId: 'eager', name: 'mcp_antumi_user_todo_list', kind: 'other', title: 'Run mcp_antumi_user_todo_list', rawInput: { toolSummary: 'List session user todos' } })
+    update({ sessionUpdate: 'tool_call', toolCallId: 'lazy', name: 'call_mcp_tool', kind: 'execute', title: 'MCP Tool show_preview', rawInput: { ServerName: 'antumi', ToolName: 'show_preview', Arguments: { path: wirePath } } })
+    expect(items(driver, 'tool')[0]).toMatchObject({ name: 'antumi.user_todo_list' })
+    expect(items(driver, 'tool')[1]).toMatchObject({ name: 'antumi.show_preview', title: filePath })
+    for (const tool of items(driver, 'tool')) expect(tool.description).toBeUndefined()
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'lazy', status: 'completed' })
+    expect(items(driver, 'tool')[1]?.name).toBe('antumi.show_preview')
+    expect(items(driver, 'tool')[1]?.execution).toBeUndefined()
+    expect(antigravityAgyCliDialect.toolInput?.({ Arguments: { path: wirePath, title: 'Preview' } }, { name: 'call_mcp_tool' })).toEqual({ path: filePath, title: 'Preview' })
+    expect(antigravityAgyCliDialect.toolTitle?.({ title: 'Preview' }, { name: 'antumi.show_preview' })).toBe('Preview')
+    replay()
+  })
+
+  it('keeps web search queries and other named built-in or third-party tools recognizable', () => {
+    const { driver, update, replay } = activity()
+    update({ sessionUpdate: 'tool_call', toolCallId: 'search', name: 'search_web', kind: 'other', title: 'Run search_web', rawInput: { query: 'ACP docs' } })
+    expect(items(driver, 'tool')[0]).toMatchObject({ name: 'webSearch', title: 'ACP docs' })
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'search', title: 'Run search_web', status: 'completed' })
+    expect(items(driver, 'tool')[0]).toMatchObject({ name: 'webSearch', title: 'ACP docs', status: 'done' })
+    for (const name of ['manage_task', 'schedule', 'read_resource', 'mcp_third_party_search']) update({ sessionUpdate: 'tool_call', toolCallId: name, name, kind: 'other', title: `Run ${name}` })
+    expect(items(driver, 'tool').map((tool) => tool.name)).toEqual(['webSearch', 'manage_task', 'schedule', 'read_resource', 'mcp_third_party_search'])
+    replay()
+  })
+
+  it.each([{ name: 'call_mcp_tool' }, { kind: 'execute' }])('keeps lazy MCP identity and output on an incremental $name $kind frame', (patch) => {
+    const { driver, update, replay } = activity()
+    update({ sessionUpdate: 'tool_call', toolCallId: 'preview', name: 'call_mcp_tool', kind: 'execute', title: 'MCP Tool show_preview', rawInput: { ServerName: '  antumi ', ToolName: ' show_preview  ', Arguments: { path: wirePath } } })
+    expect(items(driver, 'tool')[0]).toMatchObject({ name: 'antumi.show_preview', title: filePath })
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'preview', ...patch, title: 'MCP Tool show_preview', status: 'completed', rawOutput: { exit_code: 0, ok: true }, content: [{ type: 'content', content: { type: 'text', text: 'Preview is ready' } }] })
+    expect(items(driver, 'tool')[0]).toMatchObject({ name: 'antumi.show_preview', title: filePath, output: 'Preview is ready', status: 'done' })
+    expect(items(driver, 'tool')[0]?.execution).toBeUndefined()
+    expect(antigravityAgyCliDialect.toolName?.(undefined, 'call_mcp_tool')).toBe('call_mcp_tool')
+    replay()
+  })
+
+  it.each([antigravityDialect, antigravityAgyCliDialect])('uses command summaries only for command cards for $name', (dialect) => {
+    const { driver, update, replay } = activity(dialect)
+    update({ sessionUpdate: 'tool_call', toolCallId: 'run', kind: 'execute', title: 'Run run_command', rawInput: { CommandLine: 'echo hello', toolSummary: '  Print hello  ' } })
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'run', title: 'Running run_command', status: 'completed' })
+    expect(items(driver, 'tool')[0]).toMatchObject({ title: 'echo hello', description: 'Print hello' })
+    expect(dialect.toolDescription?.({}, { name: 'commandExecution' })).toBeNull()
+    expect(dialect.toolDescription?.({ toolSummary: 'summary' }, { name: 'read' })).toBeNull()
+    expect(dialect.toolOutput?.({ exit_code: 0, ok: true }, { name: 'antumi.show_preview' })).toBeUndefined()
+    replay()
+  })
+
+  it.each([false, true])('asks real field-title questions and answers ACP forms with multiple=%s', (multiple) => {
+    const { driver, update, receive, apply, records, sent, replay } = activity()
+    expect(sent[0]).toMatchObject({ method: 'initialize', params: { clientCapabilities: { elicitation: { form: {} } } } })
+    update({ sessionUpdate: 'tool_call', toolCallId: 'ask', name: 'ask_question', kind: 'other', title: 'Run ask_question', rawInput: { questions: [{ is_multi_select: false, options: ['Red', 'Blue'], question: 'Pick a color' }] } })
+    expect(items(driver, 'tool')[0]).toMatchObject({ name: 'AskUserQuestion', title: 'Pick a color' })
+    receive({ id: 87, method: 'elicitation/create', params: { mode: 'form', message: 'The agent has a question.', requestedSchema: { type: 'object', properties: {
+      q1: { type: 'string', title: 'Pick a color', oneOf: [{ const: '1', title: 'Red' }, { const: '2', title: 'Blue' }] },
+      q1_other: { type: 'string', title: 'Other', description: 'Optional free-form answer to: Pick a color' },
+      ...(multiple ? {
+        q2: { type: 'array', title: 'Pick tools', description: 'Ignored placeholder', items: { anyOf: [{ const: '1', title: 'Lint' }, { const: '2', title: 'Test' }] } },
+        q2_other: { type: 'string', title: 'Other' }
+      } : {})
+    } } } })
+    const question = items(driver, 'question')[0]!
+    expect(question.questions).toHaveLength(multiple ? 2 : 1)
+    expect(question.questions[0]).toMatchObject({ id: 'q1', header: '', question: 'Pick a color', multiSelect: false })
+    if (multiple) expect(question.questions[1]).toMatchObject({ id: 'q2', header: '', question: 'Pick tools', multiSelect: true })
+    const answer = driver.respond(question.requestId, { decision: 'allow', answers: { q1: ['2'], ...(multiple ? { q2: ['1', '2'] } : {}) } })
+    expect(answer).toEqual([{ jsonrpc: '2.0', id: 87, result: { action: 'accept', content: { q1: '2', ...(multiple ? { q2: ['1', '2'] } : {}) } } }])
+    for (const frame of answer) apply({ dir: 'out', at: records.length, frame })
+    expect(items(driver, 'question')[0]?.resolution).toBe('answered')
+    replay()
+  })
+
+  it('shows managed-acp view_file paths without inventing its delayed completion or Thought', () => {
+    const { driver, update, replay } = activity(antigravityDialect)
+    update({ sessionUpdate: 'tool_call', toolCallId: 'view', title: 'Running view_file', kind: 'read', status: 'in_progress', locations: [{ path: filePath }], rawInput: { absolute_path: filePath } })
+    expect(items(driver, 'tool')[0]).toMatchObject({ name: 'read', title: filePath, input: null, status: 'running' })
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Read the file' } })
+    expect(items(driver, 'tool')[0]?.status).toBe('running')
+    expect(items(driver, 'reasoning')).toEqual([])
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'view', status: 'completed' })
+    expect(items(driver, 'tool')[0]).toMatchObject({ title: filePath, status: 'done' })
+    replay()
+  })
+
+  it('retains managed-acp edit paths and diffs through approval, running and bare completion frames', () => {
+    const { driver, update, permission, apply, records, replay } = activity(antigravityDialect)
+    const call = { toolCallId: 'edit', title: 'Run edit_file?', kind: 'edit', rawInput: { TargetFile: wirePath, Description: 'Fix math' }, content: [{ type: 'diff', path: wirePath, oldText: 'a', newText: 'b' }] }
+    update({ sessionUpdate: 'tool_call', status: 'pending', ...call })
+    permission(88, call)
+    const approval = items(driver, 'approval')[0]!
+    expect(approval.title).toBe(filePath)
+    for (const frame of driver.respond(approval.requestId, { decision: 'allow' })) apply({ dir: 'out', at: records.length, frame })
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'edit', title: 'Running edit_file', status: 'in_progress', rawInput: { file_path: filePath }, locations: [{ path: filePath }] })
+    expect(items(driver, 'tool')[0]).toMatchObject({ title: filePath, input: null, status: 'running' })
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'edit', status: 'completed', rawOutput: 'Edit src/math.ts' })
+    expect(items(driver, 'tool')[0]).toMatchObject({ title: filePath, output: 'Edit src/math.ts', status: 'done', diffs: [{ path: filePath, patch: '@@\n-a\n+b' }] })
+    replay()
+  })
+
+  it('extracts managed-acp command output and exit code instead of showing its JSON wrapper', () => {
+    const { driver, update, replay } = activity(antigravityDialect)
+    update({ sessionUpdate: 'tool_call', toolCallId: 'run', title: 'Running run_command', kind: 'execute', rawInput: { commandLine: 'echo hello', workingDir: 'C:\\project' } })
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'run', status: 'completed', rawOutput: { commandLine: 'echo hello', workingDir: 'C:\\project', exitCode: 0, exit_code: 0, combinedOutput: 'hello', formatted_output: 'formatted hello' } })
+    expect(items(driver, 'tool')[0]).toMatchObject({ title: 'echo hello', input: 'echo hello', output: 'hello', execution: { status: 'completed', exitCode: 0 } })
+    for (const raw of [null, 'plain text', [], [{ exitCode: 0 }], { unrelated: true }]) expect(antigravityDialect.toolOutput?.(raw, { name: 'commandExecution' })).toBeUndefined()
+    expect(antigravityDialect.toolOutput?.({ exit_code: 2, output: '', stderr: 'error' }, { name: 'commandExecution' })).toEqual({ text: 'error', exitCode: 2 })
+    expect(antigravityDialect.toolOutput?.({ formatted_output: 'formatted' }, { name: 'commandExecution' })).toEqual({ text: 'formatted', exitCode: null })
+    replay()
+  })
+})
 
 function configFor(model: string, levels: string[] | null, mode = 'default', models = ['gemini-3.8-flash', 'gemini-3.1-pro']) {
   return { configOptions: [
