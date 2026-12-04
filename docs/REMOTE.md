@@ -37,6 +37,7 @@ WSL 已经把这条路走通了（[WSL.md](WSL.md)）：后端包、安装、替
 ## 连接
 
 - **用系统的 `ssh`**，不自己实现 SSH：用户的 `~/.ssh/config`、ssh-agent、跳板机、known_hosts 都照常生效。「服务器」一栏填的就是 `ssh` 认得的目标（`user@host`，或 config 里的别名）。
+- **保存服务器**：连接过的服务器可以勾选「保存这台服务器」，重启应用后仍会出现在「运行位置」的下拉栏里，直接切换。保存的目标连同是否接受共享存储一起记在应用的 `backend-servers.json` 里；保存不改变当前后端。
 - 第一版只支持**不用输入密码的登录**（密钥在 ssh-agent 里，或密钥没有口令）：用 `BatchMode=yes`，有提示就直接失败并说明。没见过的主机密钥也会失败，提示用户先在终端里 `ssh` 一次。在应用内输入密码（askpass）放到以后。
 - 每条命令都加 `-T`、`RemoteCommand=none`、`ClearAllForwardings=yes`：用户 config 里给交互登录配的远程命令和端口转发不能混进来。保活用 `ServerAliveInterval=15`。
 - 除 Windows 外用 `ControlMaster`：一次握手，后面每条命令复用，套接字放在 `~/.antumi/ssh/`。问 core 在哪这类小命令因此很便宜。
@@ -54,7 +55,7 @@ WSL 已经把这条路走通了（[WSL.md](WSL.md)）：后端包、安装、替
 
 ## 自带 Node
 
-后端要 Node 24 以上（WSL.md 说了为什么）。服务器上有就用它；没有，或版本太旧，就装一份固定版本的官方 Node（`linux-backend/managed-node.ts`），WSL 也一样。做法照 VS Code 的远程服务器：
+后端要 Node 24 以上（WSL.md 说了为什么）。服务器上有就用它；没有，或版本太旧，就装一份固定版本的官方 Node（`linux-backend/managed-node.ts`），WSL 也一样。官方 Node 24 的 Linux 包要 glibc 2.28 以上，CentOS 7 这类更老的系统得用它自己提供、能在上面跑的 Node 24；终端组件本身已按 glibc 2.17 编译，不受这条限制。做法照 VS Code 的远程服务器：
 
 - 版本和每个架构的 sha256 写在代码里（`MANAGED_NODE`，取自 nodejs.org 的 `SHASUMS256.txt`），跟着 Electron 里的 Node 升。用 `.tar.gz` 不用 `.tar.xz`：精简的系统未必有 xz。
 - 先让服务器自己下载：依次试 nodejs.org 和 npmmirror（国内访问 nodejs.org 常常很慢），curl 或 wget 都行，按 sha256 校验，所以镜像和原站一样可信。只解出 `bin/node`，放在 `~/.antumi/node/<版本>/`，权限 700。
@@ -163,7 +164,7 @@ core 只认服务器上的路径，本机的文件对它没有意义。WSL 能�
 
 ### 共享 home 与固定后端主机
 
-如果数据必须留在共享 home（例如 HPC 登录节点共享同一份 home），可以把 SSH 后端固定在一台服务器上，并在数据目录创建 `allow-shared-storage` 标记，显式接受共享文件系统。服务器别名可以用 `~/.ssh/config` 的 `ProxyJump` 经跳板机连到固定节点，这样桌面端不必落在同一台节点：
+如果数据必须留在共享 home（例如 HPC 登录节点共享同一份 home），可以把 SSH 后端固定在一台服务器上，并在应用里允许共享数据目录。服务器别名可以用 `~/.ssh/config` 的 `ProxyJump` 经跳板机连到固定节点，这样桌面端不必落在同一台节点：
 
 ```sshconfig
 Host antumi-server
@@ -173,10 +174,12 @@ Host antumi-server
   IdentityFile ~/.ssh/<key>
 ```
 
-然后在服务器上创建标记：
+第一次连接会被拒绝，设置页会说明数据目录在共享文件系统上，并出现「允许共享数据目录」开关。点「接受共享存储并重启」或打开开关：应用会重启，下次连接自动接受，不再询问。这个选择按服务器保存在应用的 `backend.json` 里，换一台服务器要重新接受。
+
+也可以在服务器上接受，对连它的每台电脑都生效（0.22.5-beta.1 起支持，之后仍然认）：
 
 ```bash
 : > ~/.antumi/allow-shared-storage
 ```
 
-只应有一台服务器运行后端；数据库仍在共享文件系统上，可靠性不如本地磁盘。没有这个标记时，识别到共享文件系统仍会拒绝启动。
+只应有一台服务器运行后端；数据库仍在共享文件系统上，可靠性不如本地磁盘。接受前请确认只固定连接这一台服务器。

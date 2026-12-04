@@ -1,6 +1,6 @@
 import { t } from '../i18n'
-import { setPreference, usePreferences } from '../preferences'
-import { defaultProjectColor, PROJECT_COLORS, projectColorKey } from '../project-colors'
+import { usePreferences } from '../preferences'
+import { defaultProjectColor, PROJECT_COLORS, projectColorKey, setProjectColor } from '../project-colors'
 import { ChatPicker } from './ChatPicker'
 
 export function ProjectColorPicker({ path }: { path: string }) {
@@ -17,12 +17,6 @@ export function ProjectColorPicker({ path }: { path: string }) {
       { value: 'default', label: t('ProjectColor.default'), icon: swatch(defaultProjectColor(path)) },
       ...PROJECT_COLORS.map((color) => ({ value: color, label: t(`ProjectColor.${color}`), icon: swatch(color) }))
     ]}
-    onChange={(value) => {
-      const next = { ...usePreferences.getState().projectColors }
-      const color = PROJECT_COLORS.find((entry) => entry === value)
-      if (color) next[key] = color
-      else delete next[key]
-      setPreference('projectColors', next)
-    }}
+    onChange={(value) => setProjectColor(path, value)}
   />
 }

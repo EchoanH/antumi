@@ -1,6 +1,7 @@
 import { getLocale, t, tr } from '../i18n'
-import { createContext, Fragment, useEffect, useMemo, useState } from 'react'
+import { createContext, Fragment, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { addQuote, removeQuote, useQuotes, type ChatQuote } from '../chat-quotes'
+import { diffCommentDraft, diffCommentRowIds, resolveDiffCommentDraft, saveDiffCommentDraft, type DiffCommentDraft } from '../diff-comment-drafts'
 import { diffQuoteText, diffRowId } from '../unified-diff'
 import { useDiffHighlight, type HighlightedDiffRow } from '../diff-highlight'
 import { splitRows, type SplitCell } from '../split-diff'
@@ -11,27 +12,36 @@ import { CloseIcon } from './icons'
 // (a terminal task), and the diff stays read-only.
 export const DiffCommentConversation = createContext<string | null>(null)
 
-// The rows picked to comment on: where the pick began and where it reaches, in one hunk.
-type LinePick = { hunk: number; origin: number; reach: number }
-
 // A diff whose lines take comments: a line's number picks it, Shift picks on to another in its hunk,
 // and what the user says joins the chat's quotes, to go with their next message. diffKey names the
 // diff across reloads, so the lines a waiting comment is on stay marked.
 // split: side by side (splitRows), the old file's numbers on the left and the new file's on the right.
-export function CommentableDiff({ patch, path, conversationId, diffKey, split = false }: {
+type CommentableDiffProps = {
   patch: string
   path: string
   conversationId: string
   diffKey: string
   split?: boolean
-}) {
+}
+
+export function CommentableDiff(props: CommentableDiffProps) {
+  return <DiffWithComments key={JSON.stringify([props.conversationId, props.diffKey])} {...props} />
+}
+
+function DiffWithComments({ patch, path, conversationId, diffKey, split = false }: CommentableDiffProps) {
   const rows = useDiffHighlight(patch, path)
   const ids = useMemo(() => rows.map(diffRowId), [rows, getLocale()])
   const quotes = useQuotes(conversationId)
   const comments = quotes.filter((quote) => quote.anchor?.diff === diffKey)
-  const [pick, setPick] = useState<LinePick | null>(null)
-  const [note, setNote] = useState('')
-  useEffect(() => setPick(null), [patch])
+  const [draft, setDraft] = useState<DiffCommentDraft | null>(() => diffCommentDraft(conversationId, diffKey))
+  const focusDraft = useRef(false)
+  const draftInput = useRef<HTMLInputElement>(null)
+
+  useLayoutEffect(() => {
+    if (!focusDraft.current) return
+    focusDraft.current = false
+    draftInput.current?.focus()
+  })
 
   const commented = new Set(comments.flatMap((quote) => quote.anchor?.rows ?? []))
   // Each comment shows under the last line it is on, while that line is still in the diff.
@@ -41,25 +51,31 @@ export function CommentableDiff({ patch, path, conversationId, diffKey, split = 
     const at = last === undefined ? -1 : ids.indexOf(last)
     if (at >= 0) below.set(at, [...below.get(at) ?? [], quote])
   }
+  const pick = resolveDiffCommentDraft(draft, rows, ids)
+  const note = draft?.note ?? ''
   const from = pick ? Math.min(pick.origin, pick.reach) : -1
   const to = pick ? Math.max(pick.origin, pick.reach) : -1
 
+  const updateDraft = (next: DiffCommentDraft | null) => {
+    setDraft(next)
+    saveDiffCommentDraft(conversationId, diffKey, next)
+  }
+  const clearDraft = () => updateDraft(null)
+
   const choose = (index: number, extend: boolean) => {
-    const hunk = rows[index]?.hunk
-    if (hunk === null || hunk === undefined) return
-    if (extend && pick && pick.hunk === hunk) {
-      setPick({ ...pick, reach: index })
-      return
-    }
-    setPick({ hunk, origin: index, reach: index })
-    setNote('')
+    const rowId = ids[index]
+    if (!rowId) return
+    const origin = extend && pick && pick.hunk === rows[index]?.hunk ? pick.origin : index
+    const originId = ids[origin]
+    if (!originId) return
+    focusDraft.current = true
+    updateDraft({ originId, reachId: rowId, rowIds: diffCommentRowIds(ids, origin, index), note })
   }
   const submit = () => {
+    if (!pick || !draft) return
     const chosen = rows.slice(from, to + 1).filter((row) => row.hunk !== null)
-    if (chosen.length === 0) return
-    const anchored = chosen.flatMap((row) => diffRowId(row) ?? [])
-    addQuote(conversationId, null, diffQuoteText(path, chosen), note, { diff: diffKey, rows: anchored })
-    setPick(null)
+    addQuote(conversationId, null, diffQuoteText(path, chosen), note, { diff: diffKey, rows: draft.rowIds })
+    clearDraft()
   }
 
   // A line's number, which picks the line to comment on; line is the number its side shows.
@@ -92,31 +108,32 @@ export function CommentableDiff({ patch, path, conversationId, diffKey, split = 
           </button>
         </div>
       ))}
-      {pick && indexes.includes(to) && (
-        <div className="diff-comment diff-comment-draft">
-          <input
-            autoFocus
-            value={note}
-            placeholder={from === to ? t('DiffComments.commentOnLine_794', { line: rows[to]?.newLine ?? rows[to]?.oldLine }) : t('DiffComments.commentOnTheseLines')}
-            aria-label={t('DiffComments.comments')}
-            onChange={(event) => setNote(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) return
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                submit()
-              } else if (event.key === 'Escape') {
-                event.preventDefault()
-                event.stopPropagation()
-                setPick(null)
-              }
-            }}
-          />
-          <button type="button" className="link-button" onClick={() => setPick(null)}>{t('ChatCommandSettings.cancel')}</button>
-          <button type="button" className="link-button" onClick={submit}>{t('DiffComments.comments')}</button>
-        </div>
-      )}
+      {pick && indexes.includes(to) && editor}
     </>
+  )
+  const editor = draft && (
+    <div className="diff-comment diff-comment-draft">
+      <input
+        ref={draftInput}
+        value={note}
+        placeholder={pick && from === to ? t('DiffComments.commentOnLine_794', { line: rows[to]?.newLine ?? rows[to]?.oldLine }) : t('DiffComments.commentOnTheseLines')}
+        aria-label={t('DiffComments.comments')}
+        onChange={(event) => updateDraft({ ...draft, note: event.target.value })}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            submit()
+          } else if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            clearDraft()
+          }
+        }}
+      />
+      <button type="button" className="link-button" onClick={clearDraft}>{t('ChatCommandSettings.cancel')}</button>
+      <button type="button" className="link-button" disabled={!pick} onClick={submit}>{t('DiffComments.comments')}</button>
+    </div>
   )
   const side = (cell: SplitCell<HighlightedDiffRow> | null, old: boolean) => cell
     ? <div className={`diff-split-cell ${cell.row.kind}`} {...marks(cell.index)}>
@@ -127,6 +144,12 @@ export function CommentableDiff({ patch, path, conversationId, diffKey, split = 
 
   return (
     <>
+      {draft && !pick && (
+        <>
+          <p className="inspector-empty muted">{t('DiffComments.reselectLines')}</p>
+          <div className="diff-view diff-view-commentable">{editor}</div>
+        </>
+      )}
       {split ? (
         <div className="diff-view diff-view-commentable diff-view-split">
           {splitRows(rows).map((line, at) => line.kind === 'full' ? (

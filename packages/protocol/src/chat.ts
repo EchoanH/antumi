@@ -6,6 +6,7 @@ import { AttachmentId } from './attachments'
 import { AgentKind } from './agent'
 import { ModelProviderId } from './model-provider-id'
 import { KnowledgeBase } from './knowledge'
+import { ProjectColors } from './project-color'
 import { RESERVED_MCP_SERVER_NAME } from './mcp'
 import { ModelMetering, SmallModelCost } from './model-cost'
 
@@ -88,7 +89,10 @@ export const ChatSettings = z.object({
   disabledAgents: z.array(AgentKind).optional(),
   // Whether core accepts a task on the user's behalf once every pull request of its branches is
   // merged (checkAcceptOnMerge). Off by default. Older cores omit it.
-  pullRequestAutoAccept: z.boolean().optional()
+  pullRequestAutoAccept: z.boolean().optional(),
+  // Project folder colours chosen on the desktop, by projectColorKey, mirrored so phones show the same.
+  // Older cores omit it.
+  projectColors: ProjectColors.optional()
 })
 export type ChatSettings = z.infer<typeof ChatSettings>
 

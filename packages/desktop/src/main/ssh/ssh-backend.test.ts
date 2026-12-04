@@ -66,8 +66,8 @@ function ready(overrides: (script: string) => Reply | undefined = () => undefine
   })
 }
 
-const find = (host: SshHost, archive: (arch: string) => typeof ARCHIVE | null = () => ARCHIVE) =>
-  findSshBackendPlace({ destination: 'dev@box', version: '0.22.0', archive: async (arch) => archive(arch), host })
+const find = (host: SshHost, archive: (arch: string) => typeof ARCHIVE | null = () => ARCHIVE, allowSharedStorage = false) =>
+  findSshBackendPlace({ destination: 'dev@box', version: '0.22.0', archive: async (arch) => archive(arch), host, allowSharedStorage })
 
 describe('findSshBackendPlace', () => {
   it('finds node through the login shell and names the folder for this build', async () => {
@@ -101,9 +101,9 @@ describe('findSshBackendPlace', () => {
     expect(await find(host)).toMatchObject({ ok: true })
   })
 
-  it('lets the user accept shared storage for one fixed backend host', async () => {
-    const { host } = ready((script) => script.includes('uname -s') ? { code: 0, stdout: `${PROBE_OK}dataFs=parastor\ndatabaseFs=parastor\nallowShared=1\n` } : undefined)
-    expect(await find(host)).toMatchObject({ ok: true })
+  it('accepts shared storage once the user allows it for this server', async () => {
+    const { host } = ready((script) => script.includes('uname -s') ? { code: 0, stdout: `${PROBE_OK}dataFs=parastor\ndatabaseFs=parastor\n` } : undefined)
+    expect(await find(host, () => ARCHIVE, true)).toMatchObject({ ok: true })
   })
 
   it('says what is wrong with the connection or the server', async () => {
@@ -148,7 +148,11 @@ describe('findSshBackendPlace', () => {
 })
 
 describe('parseProbe', () => {
-  it('lets a marker in the data home accept shared filesystems', () => {
+  it('reports a data home or database on a shared filesystem', () => {
+    expect(parseProbe('os=Linux\narch=x86_64\ndataFs=parastor\ndatabaseFs=parastor\n')).toEqual({ os: 'Linux', arch: 'x86_64', endsSessions: false, sharedFilesystem: 'parastor' })
+    expect(parseProbe('os=Linux\narch=x86_64\ndatabaseFs=nfs4\n')).toMatchObject({ sharedFilesystem: 'nfs4' })
+  })
+  it('still lets a marker in the data home accept shared filesystems', () => {
     expect(parseProbe('os=Linux\narch=x86_64\ndataFs=parastor\ndatabaseFs=parastor\nallowShared=1\n')).toEqual({ os: 'Linux', arch: 'x86_64', endsSessions: false })
   })
   it('counts on systemd ending sessions only where it would for this user', () => {

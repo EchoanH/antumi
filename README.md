@@ -35,7 +35,9 @@ Antumi 是一个桌面工作台：任务和 Bug 进来它先接手，同事在�
   <a href="#支持的-agent" title="omp"><img src="docs/assets/agents/omp.svg" alt="omp" width="32" height="32" /></a>&nbsp;&nbsp;
   <a href="#支持的-agent" title="Hermes Agent"><img src="docs/assets/agents/hermes.svg" alt="Hermes Agent" width="32" height="32" /></a>&nbsp;&nbsp;
   <a href="#支持的-agent" title="WorkBuddy"><img src="docs/assets/agents/workbuddy.svg" alt="WorkBuddy" width="32" height="32" /></a>&nbsp;&nbsp;
-  <a href="#支持的-agent" title="MiniMax Code"><img src="docs/assets/agents/mcode.svg" alt="MiniMax Code" width="32" height="32" /></a>
+  <a href="#支持的-agent" title="MiniMax Code"><img src="docs/assets/agents/mcode.svg" alt="MiniMax Code" width="32" height="32" /></a>&nbsp;&nbsp;
+  <a href="#支持的-agent" title="Qoder（国际版）"><img src="docs/assets/agents/qoder.svg" alt="Qoder（国际版）" width="32" height="32" /></a>&nbsp;&nbsp;
+  <a href="#支持的-agent" title="Qoder CN（国内版）"><img src="docs/assets/agents/qodercn.svg" alt="Qoder CN（国内版）" width="32" height="32" /></a>
 </p>
 
 <img src="docs/assets/showcase.png" alt="Antumi 桌面端，同一个会话在手机上接着做，同事在 Slack、飞书、钉钉群里 @ 智能体" />
@@ -185,7 +187,7 @@ xattr -dr com.apple.quarantine /Applications/Antumi.app
 
 ## 支持的 Agent
 
-十七种：Claude Code、Codex、Cursor、OpenCode、Pi、DeepSeek Harness、Antigravity、ZCode、Kimi Code、Gemini CLI、CodeBuddy、CodeArts、TRAE CLI、omp、Hermes Agent、WorkBuddy、MiniMax Code。装了哪个用哪个，它们之间都能相互移交，也都能被 `@` 委派。
+十九种：Claude Code、Codex、Cursor、OpenCode、Pi、DeepSeek Harness、Antigravity、ZCode、Kimi Code、Gemini CLI、CodeBuddy、CodeArts、TRAE CLI、omp、Hermes Agent、WorkBuddy、MiniMax Code、Qoder（国际版）、Qoder CN（国内版）。装了哪个用哪个，它们之间都能相互移交，也都能被 `@` 委派。
 
 <details>
 <summary><b>各 Agent 的权限模式和支持的功能</b></summary>
@@ -209,6 +211,8 @@ xattr -dr com.apple.quarantine /Applications/Antumi.app
 | [**Hermes Agent**](docs/HERMES.md)（0.23+） | 默认 · 自动接受编辑 · 不询问 | — | — | ✓ | — |
 | [**WorkBuddy**](docs/WORKBUDDY.md) | 每次询问 · 自动接受编辑 · 规划 · 自动审查 | ✓ | — | ✓ | ✓ |
 | [**MiniMax Code**](docs/MINIMAX-CODE.md) | 询问 · 自动 · 全部放行 | — | — | — | — |
+| [**Qoder（国际版）**](docs/QODER.md) | 询问 · 自动接受编辑 · 自动审查 | — | — | ✓ | ✓ |
+| [**Qoder CN（国内版）**](docs/QODER.md) | 询问 · 自动接受编辑 · 自动审查 | — | — | ✓ | ✓ |
 
 - 「只读委派」为 — 的，只能以可改代码的方式被委派。
 - 你自己聊的会话里，「全部放行」不会默认选中。定时和预约这类无人值守运行，新安装默认「全部放行」，可在设置 → 权限改成更谨慎的「稳妥」。

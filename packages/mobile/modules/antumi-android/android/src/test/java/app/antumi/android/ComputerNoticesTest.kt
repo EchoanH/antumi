@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
+import app.antumi.push.ComputerNotices
+import app.antumi.push.PushStore
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -34,6 +37,39 @@ class ComputerNoticesTest {
                 name = "app.antumi.android.TestMainActivity"
             }
         })
+    }
+
+    @Test
+    fun relayAndLocalShareDeliveryAndRejectLateNotifications() {
+        val notices = ComputerNotices(context)
+        PushStore.write(context, "computer", mapOf("endpoint" to "https://example.test"))
+        notices.configure(pairing, true, true, 7, "Test computer", 0)
+        fun payload(kind: String, round: Int, revision: Int = 7) = JSONObject()
+            .put("kind", kind).put("pairedAt", 1).put("revision", revision).put("round", round)
+
+        notices.push("computer", payload("computer-recovered", 1))
+        notices.push("computer", payload("computer-offline", 1))
+        assertEquals(0, manager.activeNotifications.size)
+
+        assertEquals("local", notices.show(pairing, "Computer alerts", "Test computer", "Down", "local", true))
+        notices.push("computer", payload("computer-offline", 2))
+        assertEquals("local", notices.restore(pairing))
+        notices.push("computer", payload("computer-recovered", 2))
+        val card = manager.activeNotifications.single().notification
+        assertNull(notices.recover(pairing, "Computer alerts", "Test computer", "Again", "second", "local"))
+        notices.push("computer", payload("computer-offline", 2))
+        assertEquals(card.extras.getCharSequence(android.app.Notification.EXTRA_TEXT),
+            manager.activeNotifications.single().notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT))
+
+        notices.configure(pairing, false, false, 8, "", 0)
+        notices.configure(pairing, true, true, 9, "Test computer", 0)
+        notices.push("computer", payload("computer-offline", 3))
+        assertEquals(0, manager.activeNotifications.size)
+
+        notices.push("computer", payload("computer-offline", 3, revision = 9))
+        assertEquals(1, manager.activeNotifications.size)
+        notices.closeRemoteThrough(pairing, 3)
+        assertEquals(0, manager.activeNotifications.size)
     }
 
     @Test

@@ -14,6 +14,8 @@ vi.mock('react-native', () => ({
   useColorScheme: () => 'light'
 }))
 
+vi.mock('react-native-svg', () => ({ SvgXml: 'SvgXml' }))
+
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
   return { ...actual, useMemo: <T>(factory: () => T) => factory() }
@@ -109,4 +111,9 @@ describe('Markdown component link filtering', () => {
     expect(downgradedCallWrapper?.props.onPress).toBeUndefined()
     expect(hasAccentColor(downgradedCallWrapper?.props.style)).toBe(false)
   })
+})
+
+it('draws HTML line breaks in table cells as native line breaks', () => {
+  const tree = Markdown({ text: '| Steps |\n| --- |\n| First<br>Second<br />Third |' })
+  expect(textContent(tree)).toContain('First\nSecond\nThird')
 })

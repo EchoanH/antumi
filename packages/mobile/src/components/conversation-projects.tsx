@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { ChevronDown, ChevronRight, Folder, Pin } from 'lucide-react-native'
-import { conversationAsking, conversationCrashed, conversationWaiting, conversationWorking, type Conversation, type ConversationSort } from '@antumi/protocol'
+import { conversationAsking, conversationCrashed, conversationWaiting, conversationWorking, type Conversation, type ConversationSort, type ProjectColor } from '@antumi/protocol'
 import type { ConversationProject } from '../conversation-projects'
 import { ago, t } from '../i18n'
 import { where } from '../labels'
@@ -13,6 +13,7 @@ const PAGE_SIZE = 50
 
 type Props = {
   group: ConversationProject
+  color?: ProjectColor
   duplicateName: boolean
   folded: boolean
   searching?: boolean
@@ -23,17 +24,18 @@ type Props = {
   actionsFor: (conversation: Conversation) => (() => void) | undefined
 }
 
-export function ProjectConversations({ group, duplicateName, folded, searching = false, snippets, sort, onFold, onOpen, actionsFor }: Props) {
+export function ProjectConversations({ group, color, duplicateName, folded, searching = false, snippets, sort, onFold, onOpen, actionsFor }: Props) {
   const theme = useTheme()
   const [shown, setShown] = useState(PAGE_SIZE)
   const name = group.key === 'pinned' ? t('pinnedConversations') : group.path ? group.name : t('noProject')
   const awaiting = group.conversations.filter((conversation) => conversationWaiting(conversation) || conversationAsking(conversation)).length
   const Icon = group.key === 'pinned' ? Pin : Folder
+  const iconColor = group.path && color ? theme.projectColors[color] : theme.textMuted
   return <View style={[styles.group, { borderBottomColor: theme.border }]}>
     <Pressable accessibilityRole={searching ? undefined : 'button'} disabled={searching} accessibilityLabel={duplicateName ? group.path ?? name : name} accessibilityState={{ expanded: !folded }}
       onPress={() => { tap(); onFold() }} style={({ pressed }) => [styles.heading, { backgroundColor: pressed ? theme.raised : 'transparent' }]}>
       {folded ? <ChevronRight size={16} color={theme.textMuted} /> : <ChevronDown size={16} color={theme.textMuted} />}
-      <Icon size={17} color={theme.textMuted} />
+      <Icon size={17} color={iconColor} />
       <View style={styles.name}>
         <Text style={[type.secondary, styles.bold, { color: theme.text }]}>{name}</Text>
         {duplicateName ? <Text style={[type.caption, { color: theme.textMuted }]}>{group.path}</Text> : null}

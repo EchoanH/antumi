@@ -6,6 +6,7 @@ import { probeChatCatalog, probeChatCommands } from './chat-catalog'
 import { createDriver } from './chat-host'
 import { AcpDriver } from './agents/acp/acp-driver'
 import { antigravityDialect } from './agents/antigravity/antigravity-dialect'
+import { qoderDialect } from './agents/qoder/qoder-dialect'
 
 // Stand-ins for the CLIs, answering on stdout the way each protocol does.
 const FAKE_CLAUDE = `
@@ -127,6 +128,47 @@ describe('probeChatCatalog', () => {
       { name: 'review', description: 'Review code', argumentHint: null, kind: 'skill' }
     ])
     expect(readFileSync(log, 'utf8')).not.toContain('session/prompt')
+  })
+
+  it('returns null promptly when an ACP catalog session opens with no models or fails auth', async () => {
+    const emptyAcp = `
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const frame = JSON.parse(line)
+  const reply = (result) => console.log(JSON.stringify({ id: frame.id, result }))
+  if (frame.method === 'initialize') reply({ protocolVersion: 1 })
+  if (frame.method === 'session/new') reply({ sessionId: 'empty', configOptions: [{ id: 'model', name: 'Model', category: 'model', currentValue: 'auto', options: [] }] })
+})`
+    const unauthAcp = `
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const frame = JSON.parse(line)
+  if (frame.method === 'initialize') console.log(JSON.stringify({ id: frame.id, result: { protocolVersion: 1 } }))
+  if (frame.method === 'session/new') console.log(JSON.stringify({ id: frame.id, error: { code: -32000, message: 'Authentication required' } }))
+})`
+    const start = Date.now()
+    expect(await probeChatCatalog(new AcpDriver(qoderDialect, 'catalog', { cwd: root, extraDirs: [], resume: null }, true), { command: process.execPath, args: ['-e', emptyAcp] }, root, 10_000)).toBeNull()
+    expect(await probeChatCatalog(new AcpDriver(qoderDialect, 'catalog', { cwd: root, extraDirs: [], resume: null }, true), { command: process.execPath, args: ['-e', unauthAcp] }, root, 10_000)).toBeNull()
+    expect(Date.now() - start).toBeLessThan(5_000)
+  })
+
+  it('keeps waiting when a driver is ready before delayed model notifications arrive without catalogComplete', async () => {
+    const delayed = `
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const frame = JSON.parse(line)
+  if (frame.method === 'initialize') {
+    console.log(JSON.stringify({ id: frame.id, result: { protocolVersion: 1 } }))
+  } else if (frame.method === 'session/new') {
+    console.log(JSON.stringify({ id: frame.id, result: { sessionId: 'delayed' } }))
+    setTimeout(() => console.log(JSON.stringify({
+      method: 'session/update',
+      params: { sessionId: 'delayed', update: { sessionUpdate: 'config_option_update', configOptions: [{ id: 'model', name: 'Model', category: 'model', currentValue: 'late', options: [{ value: 'late', name: 'Late Model' }] }] } }
+    })), 60)
+  }
+})`
+    // Non-catalogOnly AcpDriver leaves catalogComplete() false even once ready(), modelling drivers
+    // that announce models via notifications after session open.
+    const acp = new AcpDriver(qoderDialect, 'delayed', { cwd: root, extraDirs: [], resume: null }, false)
+    const catalog = await probeChatCatalog(acp, { command: process.execPath, args: ['-e', delayed] }, root, 5_000)
+    expect(catalog?.models).toEqual([{ id: 'late', label: 'Late Model', description: null, efforts: [], isDefault: true }])
   })
 
   it('returns null for missing or unresponsive command providers', async () => {

@@ -31,6 +31,7 @@ await claimEndpoint(paths.daemonSocket).catch((error: unknown) => {
 const clients = new Set<net.Socket>()
 const awake = new AwakeService()
 const host = createSessionHost((event) => {
+  if (clients.size === 0) return
   const line = `${JSON.stringify(event)}\n`
   clients.forEach((client) => client.write(line))
 }, awake, { version: packageJson.version, leave: () => shutdown() })

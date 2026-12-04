@@ -92,7 +92,7 @@ export function PetDetailModal({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
       event.preventDefault()
       onClose()
     }
@@ -104,6 +104,11 @@ export function PetDetailModal({
   const isBuiltin = target.kind !== 'community' && target.entry.id === 'clay'
   const isInstalled = isBuiltin || Boolean(installedEntry)
   const isActive = isBuiltin ? selectedId === 'clay' : Boolean(installedEntry && selectedId === installedEntry.id)
+  const catalogPreview = target.kind === 'catalog'
+    ? target.entry.preview
+    : target.kind === 'installed'
+      ? target.catalog?.preview
+      : undefined
 
   const loadedInstalled = usePetResource(
     id,
@@ -214,8 +219,10 @@ export function PetDetailModal({
                 size={152}
               />
             </span>
-          ) : target.kind === 'catalog' && !installedEntry ? (
-            <img className="pet-modal-catalog-img" src={target.entry.preview} alt={displayName} />
+          ) : !installedEntry && catalogPreview ? (
+            <img className="pet-modal-catalog-img" src={catalogPreview} alt={displayName} />
+          ) : !installedEntry ? (
+            null
           ) : loadedInstalled.format === 'codex' ? (
             <CodexPetSprite
               spritesheet={loadedInstalled.spritesheet}
@@ -245,7 +252,7 @@ export function PetDetailModal({
           )}
         </div>
 
-        {format === 'codex' && (target.kind === 'community' ? Boolean(communityPreview.asset) : loadedInstalled.format === 'codex') && (
+        {format === 'codex' && (target.kind === 'community' ? Boolean(communityPreview.asset) : Boolean(installedEntry) && loadedInstalled.format === 'codex') && (
           <div className="pet-modal-controls">
             <div className="pet-anim-chips" role="group">
               {isCodexV2 && (
@@ -347,11 +354,11 @@ export function PetDetailModal({
               <button type="button" className="button primary" disabled={isActive || busy} onClick={() => onUse(id)}>
                 {isActive ? t('Pet.inUse') : t('Pet.useNow')}
               </button>
-            ) : (
+            ) : target.kind !== 'installed' ? (
               <button type="button" className="button primary" disabled={busy} onClick={onInstall}>
                 {t('Pet.communityInstall')}
               </button>
-            )}
+            ) : null}
           </div>
         </div>
       </div>

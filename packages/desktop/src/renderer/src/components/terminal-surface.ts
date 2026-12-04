@@ -1,8 +1,8 @@
 import { FitAddon } from '@xterm/addon-fit'
+import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal } from '@xterm/xterm'
-import type { RpcConnection } from '@antumi/protocol'
 import { onThemeChange } from '../appearance'
-import { codeFontStack } from '../code-font'
+import { BUNDLED_CODE_FONT, codeFontStack } from '../code-font'
 import { usePreferences } from '../preferences'
 import { pastedCommand } from '../terminal-commands'
 import { showError } from '../core-store'
@@ -13,6 +13,17 @@ import { terminalTheme } from './terminal-theme'
 
 // Each session's terminal on screen, so a control outside it can type into it or read what is selected.
 const shown = new Map<string, Terminal>()
+// Bundled font families already verified loaded, so reopening a terminal never forces a second
+// font-flip remeasure and glyph cache wipe.
+const verifiedBundledFonts = new Set<string>()
+
+export function registerShownTerminal(sessionId: string, term: Terminal): void {
+  shown.set(sessionId, term)
+}
+
+export function unregisterShownTerminal(sessionId: string, term: Terminal): void {
+  if (shown.get(sessionId) === term) shown.delete(sessionId)
+}
 
 // Typed as a paste would be, so a shell with bracketed paste takes every line at its prompt
 // before Enter runs them.
@@ -42,24 +53,87 @@ export function terminalSelection(sessionId: string): string {
   return shown.get(sessionId)?.getSelection() ?? ''
 }
 
-export function createTerminalSurface(element: HTMLElement, rpc: RpcConnection, sessionId: string | null) {
+export type WebglHandle = {
+  active(): boolean
+  dispose(): void
+}
+
+// Once the first WebGL2 context has compiled xterm's shaders, subsequent activations take ~5 ms;
+// the very first one is deferred past first paint so cold opening never waits on shader compile.
+let webglWarmed = false
+
+// Activates hardware-accelerated WebGL2 rendering when available and falls back seamlessly to
+// xterm's DOM renderer if WebGL2 is unavailable or loses its context.
+export function attachWebglRenderer(term: Terminal): WebglHandle {
+  let addon: WebglAddon | null = null
+  let lossDisposable: { dispose(): void } | null = null
+  let disposed = false
+  let frameId: number | null = null
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const dispose = () => {
+    disposed = true
+    if (frameId !== null) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frameId)
+      frameId = null
+    }
+    clearTimeout(timer)
+    lossDisposable?.dispose()
+    lossDisposable = null
+    if (addon) {
+      const current = addon
+      addon = null
+      try { current.dispose() } catch { /* Terminal may already be disposed. */ }
+    }
+  }
+
+  const activate = () => {
+    if (disposed || addon !== null) return
+    try {
+      const next = new WebglAddon()
+      lossDisposable = next.onContextLoss(() => {
+        if (addon === next) dispose()
+      })
+      term.loadAddon(next)
+      addon = next
+      webglWarmed = true
+    } catch {
+      dispose()
+    }
+  }
+
+  if (webglWarmed || typeof requestAnimationFrame !== 'function') {
+    activate()
+  } else {
+    frameId = requestAnimationFrame(() => {
+      frameId = null
+      if (disposed) return
+      timer = setTimeout(() => {
+        timer = undefined
+        activate()
+      }, 0)
+    })
+  }
+
+  return { active: () => !disposed && (addon !== null || frameId !== null || timer !== undefined), dispose }
+}
+
+export function createTerminalInstance(sessionId: string | null) {
   const preferences = usePreferences.getState()
   const term = new Terminal({
     allowTransparency: true,
     fontSize: preferences.terminalFontSize,
     fontFamily: codeFontStack(preferences.codeFontFamily, preferences.codeCjkFontFamily),
     lineHeight: preferences.terminalLineHeight,
-    cursorBlink: Boolean(sessionId), theme: terminalTheme()
+    cursorBlink: Boolean(sessionId),
+    theme: terminalTheme()
   })
   const fit = new FitAddon()
   term.loadAddon(fit)
-  term.open(element)
-  fit.fit()
   term.attachCustomKeyEventHandler(terminalCopyHandler({
     getSelection: () => term.getSelection(),
     writeText: (text) => { void navigator.clipboard.writeText(text).catch(() => showError(t('fileActions.copyFailedTryAgain'))) }
   }))
-  if (sessionId) shown.set(sessionId, term)
   // A web address in the text can be clicked: it opens as any link in the app does (the main process hands
   // an http(s) address to the system's browser). An address the terminal wrapped is put back together where
   // the terminal says which lines are wraps; one it does not mark (a Windows terminal need not) is still
@@ -84,52 +158,49 @@ export function createTerminalSurface(element: HTMLElement, rpc: RpcConnection, 
       })))
     }
   })
-  const sendSize = () => {
-    if (sessionId) void rpc.call('sessions.resize', { sessionId, cols: term.cols, rows: term.rows }).catch(() => {})
-  }
-  const stopAppearance = followTerminalAppearance({ term, fit, sendSize })
-  const observer = new ResizeObserver(() => { fit.fit(); sendSize() })
-  observer.observe(element)
-  return {
-    term, sendSize,
-    dispose: () => {
-      stopAppearance()
-      observer.disconnect()
-      if (sessionId && shown.get(sessionId) === term) shown.delete(sessionId)
-      term.dispose()
-    }
-  }
+  return { term, fit }
 }
 
-function followTerminalAppearance({ term, fit, sendSize }: { term: Terminal; fit: FitAddon; sendSize: () => void }) {
+export function followTerminalAppearance({ term, onLayoutChange }: { term: Terminal; onLayoutChange: () => void }) {
   const stopTheming = onThemeChange(() => { term.options.theme = terminalTheme() })
   let disposed = false
-  const refit = () => {
-    if (disposed) return
-    fit.fit()
-    sendSize()
-  }
-  // xterm sizes its cells once, by the font as it is then, and a bundled font may still be loading:
-  // once it is in, the cells are measured again.
-  const remeasure = () => {
-    const { fontFamily } = term.options
-    void document.fonts.load(`${term.options.fontSize}px ${fontFamily}`).then(() => {
-      if (disposed || term.options.fontFamily !== fontFamily) return
+
+  // Only the bundled webfont loads asynchronously; checking the full fallback stack returns false
+  // whenever a platform fallback font is absent, which previously wiped xterm's glyph cache on
+  // every terminal open.
+  const ensureBundledFont = () => {
+    if (typeof document === 'undefined' || !('fonts' in document)) return
+    const fontSize = term.options.fontSize ?? 13
+    const fontFamily = term.options.fontFamily ?? ''
+    if (!fontFamily.includes(BUNDLED_CODE_FONT)) return
+    const key = `${fontSize}:${BUNDLED_CODE_FONT}`
+    if (verifiedBundledFonts.has(key)) return
+    const query = `${fontSize}px "${BUNDLED_CODE_FONT}"`
+    if (document.fonts.check(query)) {
+      verifiedBundledFonts.add(key)
+      return
+    }
+    void document.fonts.load(query).then((faces) => {
+      verifiedBundledFonts.add(key)
+      if (disposed || faces.length === 0 || term.options.fontFamily !== fontFamily) return
       term.options.fontFamily = 'monospace'
       term.options.fontFamily = fontFamily
-      refit()
+      onLayoutChange()
     }, () => {})
   }
-  if (!document.fonts.check(`${term.options.fontSize}px ${term.options.fontFamily}`)) remeasure()
+
+  ensureBundledFont()
   const stopFontSizing = usePreferences.subscribe((next, previous) => {
     if (next.terminalFontSize !== previous.terminalFontSize) term.options.fontSize = next.terminalFontSize
     if (next.terminalLineHeight !== previous.terminalLineHeight) term.options.lineHeight = next.terminalLineHeight
     const fontChanged = next.codeFontFamily !== previous.codeFontFamily || next.codeCjkFontFamily !== previous.codeCjkFontFamily
     if (fontChanged) {
       term.options.fontFamily = codeFontStack(next.codeFontFamily, next.codeCjkFontFamily)
-      remeasure()
+      ensureBundledFont()
     }
-    if (next.terminalFontSize !== previous.terminalFontSize || next.terminalLineHeight !== previous.terminalLineHeight || fontChanged) refit()
+    if (next.terminalFontSize !== previous.terminalFontSize || next.terminalLineHeight !== previous.terminalLineHeight || fontChanged) {
+      onLayoutChange()
+    }
   })
   return () => {
     disposed = true

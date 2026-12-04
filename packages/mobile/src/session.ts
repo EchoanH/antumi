@@ -8,6 +8,7 @@ import {
   AgentKind,
   ChatItem,
   Conversation,
+  MAX_ATTACHMENT_BYTES,
   MAX_CHAT_IMAGES,
   RPC_ERROR,
   RpcError,
@@ -20,10 +21,12 @@ import {
   chatReferencesIn,
   decodePairingCode,
   mergeChatItems,
+  normalizeProjectColors,
   prependChatItems,
   replaceChatStage,
   shiftChatReferences,
   type AgentCall,
+  type AttachmentInfo,
   type ChatCatalog,
   type ChatDecision,
   type ChatOption,
@@ -32,6 +35,7 @@ import {
   type ChatReference,
   type MobileAccess,
   type MobileHello,
+  type ProjectColor,
   type RoutineSummary,
   type RpcMethod,
   type RpcParams,
@@ -79,6 +83,8 @@ type State = {
   providers: ModelProvider[]
   // Undefined until the current connection supplies its default; null means no global default.
   defaultPermissionMode: ChatPermissionMode | null | undefined
+  // Project folder colours synced from the connected computer, by projectColorKey.
+  projectColors: Readonly<Record<string, ProjectColor>>
   // Each agent's usage limits on this computer; null until it says, or when it cannot.
   usage: AgentUsage[] | null
   // What the user wrote in a chat and has not sent, by conversation, while the app runs.
@@ -103,6 +109,7 @@ export const useSession = create<State>()(() => ({
   chats: {},
   providers: [],
   defaultPermissionMode: undefined,
+  projectColors: {},
   usage: null,
   drafts: {},
   deliveries: {},
@@ -150,6 +157,40 @@ function offlinePairing(computer: Computer): string {
   return `${computer.key}:${computer.pairedAt}`
 }
 
+function offlinePushPreferences(computer: Computer) {
+  const enabled = !computer.paused && computer.offlineAlerts === true
+  return { enabled, recovery: enabled && computer.offlineRecovery === true,
+    pairedAt: computer.pairedAt, revision: computer.offlinePushRevision ?? computer.pairedAt }
+}
+
+async function configureComputerPush(computer: Computer): Promise<void> {
+  if (!computerNotices.pushAvailable) return
+  const preference = offlinePushPreferences(computer)
+  await computerNotices.configurePush(offlinePairing(computer), preference.enabled, preference.recovery,
+    preference.revision, computer.name, computer.lastOnlineAt ?? 0)
+}
+
+async function syncOfflinePush(link: MobileConnection, computer: Computer): Promise<void> {
+  if (!computerNotices.pushAvailable) return
+  const latest = computerOf()
+  if (!latest || !samePairing({ computer: computer.key, pairedAt: computer.pairedAt }, latest)) return
+  await configureComputerPush(latest)
+  if (!link.welcome.features.includes('mobile-offline-alerts')) return
+  const current = computerOf()
+  if (connection !== link || !current || !samePairing({ computer: latest.key, pairedAt: latest.pairedAt }, current)) return
+  const preference = offlinePushPreferences(latest)
+  if (JSON.stringify(offlinePushPreferences(current)) !== JSON.stringify(preference)) return
+  const { closedThrough } = await link.call('mobile.setOfflineAlerts', preference)
+  if (connection === link) computerNotices.closePushThrough(offlinePairing(latest), closedThrough)
+}
+
+function updateOfflinePush(computer: Computer): void {
+  const latest = computerOf()
+  if (!latest || latest.key !== computer.key) return
+  if (connection) void syncOfflinePush(connection, latest).catch(() => {})
+  else void configureComputerPush(latest).catch(() => {})
+}
+
 // One notice per outage, after the computer stays gone past the grace; and a recovery only after
 // one was shown. The phone's own network loss pauses the judgement (offline-alerts.ts).
 const offline = new OfflineAlerts({
@@ -157,7 +198,7 @@ const offline = new OfflineAlerts({
   show: (notice) => {
     const name = useSession.getState().computers.find((each) => offlinePairing(each) === notice.computer)?.name ?? ''
     return notice.kind === 'recovery'
-      ? computerNotices.show(notice.computer, name, t('offlineNoticeRecovered'), notice.token, false)
+      ? computerNotices.recover(notice.computer, name, t('offlineNoticeRecovered'), notice.token, notice.offlineToken)
       : computerNotices.show(notice.computer, name, t('offlineNoticeBody', { when: clock(notice.lastOnlineAt) }), notice.token, true)
   },
   cancel: (pairing, token) => computerNotices.clear(pairing, token)
@@ -186,6 +227,7 @@ function discardOfflineNotice(computer: Computer): void {
   const pairing = offlinePairing(computer)
   offlineLoads.delete(pairing)
   offline.discard(pairing)
+  if (computerNotices.pushAvailable) void computerNotices.configurePush(pairing, false, false, 0, '', 0).catch(() => {})
   computerNotices.discard(pairing)
 }
 
@@ -282,6 +324,11 @@ export function computerOf(state: State = useSession.getState()): Computer | nul
   return state.computers.find((computer) => computer.key === state.current) ?? null
 }
 
+export function isCurrentPairing(computer: Computer, state = useSession.getState()): boolean {
+  return state.status !== 'revoked' && state.status !== 'disconnected' &&
+    samePairing({ computer: computer.key, pairedAt: computer.pairedAt }, computerOf(state) ?? undefined)
+}
+
 // What the computer lets this phone do: as this link was told, or as last saved while offline.
 function access(): MobileAccess | null {
   const state = useSession.getState()
@@ -311,6 +358,7 @@ export async function boot(): Promise<void> {
   key = await phoneKey()
   const [computers, settings] = await Promise.all([loadComputers(), loadSettings()])
   useSession.setState({ computers, settings, locked: settings.lock, ready: true })
+  for (const computer of computers) void configureComputerPush(computer).catch(() => {})
   // The system's own network callback, so a lost network pauses the countdown at once even without
   // the background service. Subscribed before the first read, so a callback that arrives while the
   // snapshot is in flight wins over it.
@@ -399,8 +447,10 @@ export async function setOfflineAlerts(enabled: boolean): Promise<void> {
     void loadOfflineNotice({ ...computer, offlineAlerts: enabled })
   }
   scheduleOfflineCheck()
-  const saving = updateComputer(computer.key, (each) => ({ ...each, offlineAlerts: enabled, offlineRecovery: recovery }))
+  const saving = updateComputer(computer.key, (each) => ({ ...each, offlineAlerts: enabled, offlineRecovery: recovery,
+    offlinePushRevision: Math.max(Date.now(), (each.offlinePushRevision ?? each.pairedAt) + 1) }))
     .catch(() => say(t('settingsSaveFailed')))
+  updateOfflinePush(computer)
   if (connection && probing !== connection) scheduleProbe(connection)
   await saving
 }
@@ -410,6 +460,7 @@ export async function setOfflineRecovery(enabled: boolean): Promise<void> {
   if (!computer) return
   const saving = updateComputer(computer.key, (each) => ({ ...each, offlineRecovery: enabled }))
     .catch(() => say(t('settingsSaveFailed')))
+  updateOfflinePush(computer)
   applyOfflineSettings()
   await saving
 }
@@ -623,6 +674,7 @@ function touchOnline(link: MobileConnection): void {
   if (now - (lastOnlineWrites.get(computer.key) ?? 0) < 60_000) return
   lastOnlineWrites.set(computer.key, now)
   void updateComputers((computers) => computers.map((each) => each.key === computer.key ? { ...each, lastOnlineAt: now } : each)).catch(() => {})
+  void configureComputerPush({ ...computer, lastOnlineAt: now }).catch(() => {})
 }
 
 function scheduleProbe(link: MobileConnection): void {
@@ -641,6 +693,28 @@ function resumeLink(): void {
   if (!computer || computer.paused) return
   if (connection && Platform.OS === 'android') probe(connection)
   else if (state.status === 'offline' || state.status === 'idle') void connectComputer(computer, false)
+}
+
+// The photo picker can pause the Activity. Its result may arrive before the foreground
+// handshake finishes, even when the computer was reachable the whole time.
+async function waitForLink(computer: Computer | null): Promise<MobileConnection | null> {
+  const { status } = useSession.getState()
+  if (!computer || !isCurrentPairing(computer)) return null
+  if (connection) return connection
+  if (status !== 'connecting' && status !== 'offline') return null
+  return new Promise((resolve) => {
+    const finish = (link: MobileConnection | null) => {
+      unwatch()
+      cancel()
+      resolve(link)
+    }
+    const unwatch = useSession.subscribe((next) => {
+      if (!isCurrentPairing(computer, next)) finish(null)
+      else if (next.status === 'online') finish(connection)
+    })
+    const cancel = scheduleLink(() => finish(null), 15_000)
+    if (status === 'offline' && foreground()) resumeLink()
+  })
 }
 
 function retryLater(computerKey: string): void {
@@ -742,13 +816,14 @@ async function connectComputer(computer: Computer, explicit: boolean): Promise<v
   const abort = new AbortController()
   handshake = abort
   if (switching || explicit) attempt = 0
-  if (switching) stopBackground()
-  useSession.setState({ current: computerKey, status: 'connecting', defaultPermissionMode: undefined, ...(switching ? { welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], usage: null, drafts: {}, deliveries: {} } : {}) })
-  if (switching || explicit) startBackgroundConnection()
   if (switching) {
+    stopBackground()
+    clearImages()
     watched.clear()
     opened.length = 0
   }
+  useSession.setState({ current: computerKey, status: 'connecting', defaultPermissionMode: undefined, ...(switching ? { welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], projectColors: {}, usage: null, drafts: {}, deliveries: {} } : {}) })
+  if (switching || explicit) startBackgroundConnection()
   // The stored choice applies while the handshake runs too, so a cold start during the same outage
   // neither counts down for a notice that was already shown nor for one that is turned off.
   applyOfflineSettings()
@@ -784,16 +859,17 @@ function revoked(computerKey: string): void {
   if (computer) discardOfflineNotice(computer)
   closeLink()
   stopBackground()
+  clearImages()
   dropCache(computerKey)
   forgetPush(computerKey)
-  useSession.setState({ status: 'revoked', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, usage: null, drafts: {}, deliveries: {} })
+  useSession.setState({ status: 'revoked', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, projectColors: {}, usage: null, drafts: {}, deliveries: {} })
   void updateComputers((computers) => computers.map((each) => each.key === computerKey ? { ...each, paused: 'revoked' } : each)).catch(() => {})
 }
 
 async function connected(link: MobileConnection, computer: Computer): Promise<void> {
   const pairing = offlinePairing(computer)
-  computerNotices.finish(pairing)
-  offline.connected(pairing)
+  const done = computerNotices.finish(pairing)
+  offline.connected(pairing, Date.now(), computerNotices.pushAvailable ? done : undefined)
   clearOfflineTimer()
   connection = link
   const updates = new LiveListUpdates<Conversation>()
@@ -861,11 +937,16 @@ async function connected(link: MobileConnection, computer: Computer): Promise<vo
   link.on('modelProviders.changed', ({ providers }) => {
     if (connection === link) useSession.setState({ providers })
   })
-  if (welcome.features.includes('default-permission-mode')) {
-    link.on('mobile.chatDefaultsChanged', ({ defaultPermissionMode }) => {
+  const hasDefaultMode = welcome.features.includes('default-permission-mode')
+  const hasProjectColors = welcome.features.includes('project-colors')
+  if (hasDefaultMode || hasProjectColors) {
+    link.on('mobile.chatDefaultsChanged', ({ defaultPermissionMode, projectColors }) => {
       if (connection !== link) return
       chatDefaultsRevision++
-      useSession.setState({ defaultPermissionMode })
+      useSession.setState({
+        ...(hasDefaultMode ? { defaultPermissionMode } : {}),
+        ...(hasProjectColors && projectColors !== undefined ? { projectColors: normalizeProjectColors(projectColors) } : {})
+      })
     })
   }
   link.on('mobile.routinesChanged', ({ routines }) => {
@@ -909,12 +990,14 @@ async function connected(link: MobileConnection, computer: Computer): Promise<vo
     retryLater(computer.key)
   })
   useSession.setState({
-    status: 'online', welcome, defaultPermissionMode: welcome.features.includes('default-permission-mode') ? undefined : null,
+    status: 'online', welcome, defaultPermissionMode: hasDefaultMode ? undefined : null,
+    ...(!hasProjectColors ? { projectColors: {} } : {}),
     ...(!welcome.features.includes('mobile-routines') ? { routines: null } : {})
   })
   link.startReceiving()
   scheduleProbe(link)
   void syncPush(link, computer, true, () => connection === link).catch(() => {})
+  void syncOfflinePush(link, computer).catch(() => {})
   await refresh()
 }
 
@@ -982,11 +1065,16 @@ export async function refresh(): Promise<void> {
   const id = ++refreshId
   const merge = conversationUpdates.snapshot()
   try {
-    if (link.welcome.features.includes('default-permission-mode')) {
+    const hasDefaultMode = link.welcome.features.includes('default-permission-mode')
+    const hasProjectColors = link.welcome.features.includes('project-colors')
+    if (hasDefaultMode || hasProjectColors) {
       const revision = chatDefaultsRevision
       const defaults = await call('mobile.chatDefaults', {})
       if (defaults && connection === link && id === refreshId && revision === chatDefaultsRevision) {
-        useSession.setState({ defaultPermissionMode: defaults.defaultPermissionMode })
+        useSession.setState({
+          ...(hasDefaultMode ? { defaultPermissionMode: defaults.defaultPermissionMode } : {}),
+          ...(hasProjectColors ? { projectColors: normalizeProjectColors(defaults.projectColors ?? {}) } : {})
+        })
       }
     }
     if (useSession.getState().welcome?.features.includes('provider-selection-v2')) {
@@ -1214,22 +1302,25 @@ export async function send(id: string, text: string, images: readonly string[] =
 
 // Keep requests ordered, including starting a stopped conversation, without holding the input.
 const outgoing = new Map<string, Promise<void>>()
-export function submitDraft(id: string, expandedText?: string): void {
+export function submitDraft(id: string, expandedText?: string, steer = false): void {
   const draft = useSession.getState().drafts[id] ?? EMPTY_DRAFT
   if (!draft.text.trim() && !draft.images.length) return
   if (draft.images.length > MAX_CHAT_IMAGES) { say(t('draftImagesFull', { count: MAX_CHAT_IMAGES })); return }
   if (viewsOnly()) { say(t('viewOnly')); return }
-  const origin = useSession.getState().current
+  const { current: origin, status } = useSession.getState()
+  const computer = computerOf()
   const text = expandedText ?? draft.text.trim()
   const references = expandedText === undefined ? chatReferencesIn(draft.text, text, draft.references) : shiftChatReferences(draft.text, text, draft.references ?? [])
   const message: ChatDelivery = { ref: randomUUID(), text, images: [...draft.images], ...(references.length ? { references } : {}), at: Date.now(), phase: 'sending', error: null }
-  const link = connection
+  const submittedOn = connection
   useSession.setState((state) => ({ deliveries: { ...state.deliveries, [id]: [...(state.deliveries[id] ?? []), message] } }))
   setDraft(id, () => EMPTY_DRAFT)
   const update = (phase: ChatDelivery['phase'], error: string | null, uncertain = false) => {
     useSession.setState((state) => ({ deliveries: { ...state.deliveries, [id]: reconcileDeliveries((state.deliveries[id] ?? []).map((each) => each.ref === message.ref ? { ...each, phase, error, uncertain } : each), state.chats[id]?.items ?? []) } }))
   }
   const delivery = (outgoing.get(id) ?? Promise.resolve()).then(async () => {
+    const link = submittedOn ?? (!steer && status === 'connecting' ? await waitForLink(computer) : null)
+    if (useSession.getState().current !== origin || !useSession.getState().deliveries[id]?.some((each) => each.ref === message.ref)) return
     let submitting = false
     try {
       if (!link || connection !== link) throw new Error(t('offline'))
@@ -1238,13 +1329,13 @@ export function submitDraft(id: string, expandedText?: string): void {
       const conversation = conversations[id]
       const task = conversation?.taskId ? tasks[conversation.taskId] : undefined
       const stopped = conversation && (!conversation.sessionId || conversation.chat === null)
-      if (conversation?.taskId && (stopped || conversation.planOnly || (task && task.status !== 'running'))) {
+      if (!steer && conversation?.taskId && (stopped || conversation.planOnly || (task && task.status !== 'running'))) {
         if (!link.welcome.features.includes('mobile-task-chat-resume')) throw new Error(t('taskChatUpgrade'))
         const resumed = await link.call('tasks.resumeChat', { id: conversation.taskId })
         if (connection !== link) throw new Error(t('offline'))
         if (resumed.conversationId !== id) throw new Error(t('taskChatOpenFromTask'))
         useSession.setState((state) => ({ tasks: { ...state.tasks, [resumed.id]: resumed } }))
-      } else if (stopped) {
+      } else if (!steer && stopped) {
         const resumed = await link.call('conversations.continue', { id })
         if (connection !== link) throw new Error(t('offline'))
         useSession.setState((state) => ({ conversations: { ...state.conversations, [id]: resumed } }))
@@ -1252,7 +1343,8 @@ export function submitDraft(id: string, expandedText?: string): void {
       if (connection !== link) throw new Error(t('offline'))
       submitting = true
       await link.call('conversations.send', {
-        id, ref: message.ref, text: message.text, images: message.images.map((image) => image.id), queue: true,
+        id, ref: message.ref, text: message.text, images: message.images.map((image) => image.id),
+        ...(steer ? { steer: true } : { queue: true }),
         ...(message.references?.length && link.welcome.features.includes('chat-references') ? { references: message.references } : {})
       })
       if (useSession.getState().current === origin) update('sent', null)
@@ -1315,8 +1407,8 @@ export async function cancelQueued(id: string, ref: string): Promise<void> {
   await call('conversations.cancelQueued', { id, ref })
 }
 
-export async function releaseQueued(id: string, ref: string): Promise<void> {
-  await call('conversations.sendQueued', { id, ref })
+export async function releaseQueued(id: string, ref: string, now = false): Promise<void> {
+  await call('conversations.sendQueued', { id, ref, ...(now ? { now: true } : {}) })
 }
 
 export async function respond(id: string, requestId: string, decision: ChatDecision, extra: { choice?: string; mode?: ChatPermissionMode; answers?: Record<string, string[]> } = {}): Promise<boolean> {
@@ -1494,45 +1586,94 @@ function fromBase64(text: string): Uint8Array {
   return Uint8Array.from(binary, (char) => char.charCodeAt(0))
 }
 
-// A picked image into core's attachment store, as the desktop uploads one; its id to send with.
-export async function uploadImage(base64: string): Promise<string | null> {
-  const bytes = fromBase64(base64)
-  const begun = await call('attachments.begin', { size: bytes.length })
-  if (!begun) return null
-  for (let offset = 0; offset < bytes.length; offset += ATTACHMENT_CHUNK_BYTES) {
-    const data = toBase64(bytes.subarray(offset, offset + ATTACHMENT_CHUNK_BYTES))
-    if (!(await call('attachments.append', { uploadId: begun.uploadId, offset, data }))) return null
+type ImageLoad = { link: MobileConnection; loading: Promise<string | null> }
+const imageLoads = new Map<string, ImageLoad>()
+const imageUris = new Map<string, string>()
+const MAX_CACHED_IMAGE_CHARS = 24 * 1024 * 1024
+const MAX_CACHED_IMAGES = 64
+
+function rememberImage(id: string, uri: string): void {
+  imageUris.delete(id)
+  imageUris.set(id, uri)
+  let size = 0
+  for (const value of imageUris.values()) size += value.length
+  for (const [oldest, value] of imageUris) {
+    if (imageUris.size <= MAX_CACHED_IMAGES && size <= MAX_CACHED_IMAGE_CHARS) break
+    imageUris.delete(oldest)
+    size -= value.length
   }
-  return (await call('attachments.commit', { uploadId: begun.uploadId }))?.id ?? null
 }
 
-const images = new Map<string, Promise<string | null>>()
+function clearImages(): void {
+  imageLoads.clear()
+  imageUris.clear()
+}
 
-// A chat image as a data URI, read from core in chunks; kept while the app runs.
-export function imageUri(id: string): Promise<string | null> {
-  const known = images.get(id)
-  if (known) return known
-  const loading = (async () => {
-    const link = connection
-    if (!link) return null
-    const info = await link.call('attachments.stat', { id })
-    const parts: Uint8Array[] = []
-    for (let offset = 0; offset < info.size; offset += ATTACHMENT_CHUNK_BYTES) {
-      parts.push(fromBase64((await link.call('attachments.read', { id, offset, length: Math.min(ATTACHMENT_CHUNK_BYTES, info.size - offset) })).data))
+export async function uploadImage(base64: string, computer = computerOf()): Promise<AttachmentInfo | null> {
+  if (!computer || !isCurrentPairing(computer)) return null
+  const link = await waitForLink(computer)
+  if (!isCurrentPairing(computer)) return null
+  if (!link || connection !== link) { say(t('offline')); return null }
+  if (link.welcome.access !== 'operate') { say(t('viewOnly')); return null }
+  try {
+    const bytes = fromBase64(base64)
+    const { uploadId } = await link.call('attachments.begin', { size: bytes.length })
+    // All chunks must belong to the connection that began the upload.
+    for (let offset = 0; offset < bytes.length; offset += ATTACHMENT_CHUNK_BYTES) {
+      const data = toBase64(bytes.subarray(offset, offset + ATTACHMENT_CHUNK_BYTES))
+      await link.call('attachments.append', { uploadId, offset, data })
     }
-    const whole = new Uint8Array(info.size)
-    let at = 0
-    for (const part of parts) {
-      whole.set(part, at)
-      at += part.length
-    }
-    return `data:${info.mime};base64,${toBase64(whole)}`
-  })().catch(() => {
-    images.delete(id)
+    const info = await link.call('attachments.commit', { uploadId })
+    if (!isCurrentPairing(computer)) return null
+    // Core may strip metadata. If it did, the preview and photo export need the stored bytes.
+    if (info.size === bytes.length) rememberImage(info.id, 'data:' + info.mime + ';base64,' + base64)
+    touchOnline(link)
+    return info
+  } catch (error) {
+    if (isCurrentPairing(computer)) say(failure(error))
     return null
+  }
+}
+
+// Keep completed images for this computer. An offline miss or an older link's download
+// must not take the place of the next connection's read.
+export function imageUri(id: string): Promise<string | null> {
+  const uri = imageUris.get(id)
+  if (uri) {
+    imageUris.delete(id)
+    imageUris.set(id, uri)
+    return Promise.resolve(uri)
+  }
+  const link = connection
+  if (!link) return Promise.resolve(null)
+  const known = imageLoads.get(id)
+  if (known?.link === link) return known.loading
+  const loading = (async () => {
+    const info = await link.call('attachments.stat', { id })
+    if (connection !== link || info.size === 0 || info.size > MAX_ATTACHMENT_BYTES) return null
+    const bytes = new Uint8Array(info.size)
+    for (let offset = 0; offset < info.size; offset += ATTACHMENT_CHUNK_BYTES) {
+      const length = Math.min(ATTACHMENT_CHUNK_BYTES, info.size - offset)
+      const { data } = await link.call('attachments.read', { id, offset, length })
+      const part = fromBase64(data)
+      if (part.length !== length) return null
+      bytes.set(part, offset)
+    }
+    return connection === link ? 'data:' + info.mime + ';base64,' + toBase64(bytes) : null
+  })().catch(() => null).then((uri) => {
+    if (imageLoads.get(id) === load) {
+      imageLoads.delete(id)
+      if (uri) rememberImage(id, uri)
+    }
+    return uri
   })
-  images.set(id, loading)
+  const load: ImageLoad = { link, loading }
+  imageLoads.set(id, load)
   return loading
+}
+
+export function discardImageUri(id: string, uri: string): void {
+  if (imageUris.get(id) === uri) imageUris.delete(id)
 }
 
 // Pairing: the handshake, then the user's answer on the computer; the code to show meanwhile.
@@ -1575,6 +1716,7 @@ export async function pair(text: string, onCode: (code: string) => void, route: 
     clearOfflineTimer()
     closeLink()
     stopBackground()
+    clearImages()
     const computer: Computer = {
       key: code.key, name: link.welcome.computer, port: code.port, hosts: code.hosts, bridges: code.bridges ?? [], deviceId: link.welcome.deviceId,
       access: link.welcome.access, pairedAt: Math.max(Date.now(), (replaced?.pairedAt ?? 0) + 1), lastOnlineAt: Date.now(),
@@ -1584,7 +1726,7 @@ export async function pair(text: string, onCode: (code: string) => void, route: 
     void updateComputers((computers) => [computer, ...computers.filter((each) => each.key !== code.key)]).catch(() => say(t('settingsSaveFailed')))
     watched.clear()
     opened.length = 0
-    useSession.setState({ current: code.key, status: 'connecting', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, usage: null, drafts: {}, deliveries: {} })
+    useSession.setState({ current: code.key, status: 'connecting', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, projectColors: {}, usage: null, drafts: {}, deliveries: {} })
     startBackgroundConnection()
     if (mayConnect()) void connected(link, computer)
     else {
@@ -1632,7 +1774,8 @@ export async function forget(computerKey: string): Promise<void> {
     if (current) {
       clearOfflineTimer()
       stopBackground()
-      useSession.setState({ current: null, status: 'idle', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, usage: null, drafts: {}, deliveries: {} })
+      clearImages()
+      useSession.setState({ current: null, status: 'idle', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, projectColors: {}, usage: null, drafts: {}, deliveries: {} })
     }
     const saved = updateComputers((computers) => computers.filter((each) => each.key !== computerKey))
     try {

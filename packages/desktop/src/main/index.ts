@@ -19,7 +19,7 @@ import type { BackendFileRead } from './linux-backend/backend-elsewhere'
 import { ShortcutAction, ShortcutSettings } from '../shared/keyboard-shortcuts'
 import { ensureBackend, stopBackendForInstall } from './backend'
 import { AppBackend } from './app-backend'
-import { BackendLocation } from '../shared/backend-location'
+import { BackendLocation, SaveBackendServer } from '../shared/backend-location'
 import { popupWindowOptions, RequestPopup } from './request-popup'
 import { defaultIslandMode, islandDisplay } from './popup-placement'
 import { PanelWindows, parseDockPayload, parseHandoff, parsePanelCommands, parsePanelKind } from './panel-windows'
@@ -54,6 +54,7 @@ let uiLocale: UiLocale = 'en'
 // and how a path of its reads on this machine.
 const backend = new AppBackend({
   locationFile: join(app.getPath('userData'), 'backend.json'),
+  serversFile: join(app.getPath('userData'), 'backend-servers.json'),
   privateHostFile: join(app.getPath('userData'), 'wsl-browser-host.json'),
   version: app.getVersion(),
   packaged: app.isPackaged,
@@ -704,6 +705,16 @@ ipcMain.handle('antumi:backend-location-set', async (_event, location: unknown) 
   app.relaunch()
   app.quit()
   return true
+})
+// Keep or forget a server in the runtime location picker; this restarts nothing.
+ipcMain.handle('antumi:backend-server-saved', async (_event, request: unknown) => {
+  const parsed = SaveBackendServer.safeParse(request)
+  if (!parsed.success) return null
+  try {
+    return await backend.setServerSaved(parsed.data)
+  } catch {
+    return null
+  }
 })
 // A file or folder dropped on the window, put where the backend runs for core to read there: its
 // path there, or what went wrong as { error }. Refused where core reads this machine's files itself.

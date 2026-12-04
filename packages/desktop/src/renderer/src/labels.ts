@@ -18,7 +18,7 @@ export const STATUS_HINT: Record<TaskStatus, string> = localized(() => ({
 }))
 
 export function agentLabel(kind: AgentKind): string {
-  return agentDescriptor(kind).label
+  return agentDescriptor(kind, getLocale()).label
 }
 
 // Who wrote an entry of an agent's memory: the agent, the user, or the conversation that called it.

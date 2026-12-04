@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useCore } from '../core-store'
-import { createTerminalSurface } from './terminal-surface'
+import { acquirePooledTerminal, type AcquiredTerminal } from './terminal-pool'
 import { attachTerminalSession } from './terminal-session'
 import { terminalSelectionPlace, trackTerminalSelection, type TerminalSelectionPoint } from './terminal-selection'
 
@@ -10,31 +10,33 @@ const ignore = () => {}
 // scrolls or the user types; dismiss puts it away. hidden keeps the terminal, and what it shows, for
 // when it is shown again.
 export function SessionTerminal({ sessionId, hidden = false, selectionAction }: { sessionId: string; hidden?: boolean; selectionAction?: (dismiss: () => void) => ReactNode }) {
-  const container = useRef<HTMLDivElement>(null)
+  const slot = useRef<HTMLDivElement>(null)
   const frame = useRef<HTMLDivElement>(null)
-  const surfaceRef = useRef<ReturnType<typeof createTerminalSurface> | null>(null)
+  const acquiredRef = useRef<AcquiredTerminal | null>(null)
   const rpc = useCore((s) => s.rpc)
   const [picked, setPicked] = useState<TerminalSelectionPoint | null>(null)
   const dismiss = useCallback(() => setPicked(null), [])
 
-  useEffect(() => {
-    const element = container.current
+  // Mounts synchronously before paint so warm pooled terminals appear on the very first frame
+  // without a blank flash, and cold attaches start their RPC immediately.
+  useLayoutEffect(() => {
+    const slotElement = slot.current
     const bounds = frame.current
-    if (!element || !bounds || !rpc) {
+    if (!slotElement || !bounds || !rpc) {
       return
     }
-    const surface = createTerminalSurface(element, rpc, sessionId)
-    surfaceRef.current = surface
-    const { term, sendSize } = surface
+    const acquired = acquirePooledTerminal(rpc, sessionId, slotElement)
+    acquiredRef.current = acquired
+    const { host, term, sessionState, sendSize } = acquired
     // Opened by the user, so keystrokes should reach the shell at once.
-    term.focus()
+    if (!hidden) term.focus()
 
-    const stopSession = attachTerminalSession({ rpc, term, sessionId, sendSize })
+    const stopSession = attachTerminalSession({ rpc, term, sessionId, state: sessionState, sendSize })
     const input = term.onData((data) => {
       setPicked(null)
       void rpc.call('sessions.write', { sessionId, data }).catch(ignore)
     })
-    const stopPicking = trackTerminalSelection({ element, frame: bounds, getSelection: () => term.getSelection(), onPicked: setPicked })
+    const stopPicking = trackTerminalSelection({ element: host, frame: bounds, getSelection: () => term.getSelection(), onPicked: setPicked })
     const selection = term.onSelectionChange(() => { if (!term.hasSelection()) setPicked(null) })
     const scroll = term.onScroll(() => setPicked(null))
     return () => {
@@ -43,8 +45,8 @@ export function SessionTerminal({ sessionId, hidden = false, selectionAction }: 
       stopPicking()
       selection.dispose()
       scroll.dispose()
-      surface.dispose()
-      surfaceRef.current = null
+      acquired.release()
+      acquiredRef.current = null
     }
   }, [rpc, sessionId])
 
@@ -53,14 +55,14 @@ export function SessionTerminal({ sessionId, hidden = false, selectionAction }: 
       setPicked(null)
       return
     }
-    surfaceRef.current?.term.focus()
+    acquiredRef.current?.term.focus()
   }, [hidden])
 
   // FitAddon sizes rows from the host's box and ignores its padding, so the
   // padding and background live on a frame around a padding-free host.
   return (
     <div className="terminal-frame" ref={frame} hidden={hidden}>
-      <div className="terminal" ref={container} />
+      <div className="terminal-slot" ref={slot} />
       {picked && selectionAction && <SelectionAction at={picked} frame={frame.current}>{selectionAction(dismiss)}</SelectionAction>}
     </div>
   )

@@ -147,6 +147,8 @@ export interface ChatDriver {
   due(): unknown[]
   // The handshake is done and a message may be sent.
   ready(): boolean
+  // Whether a catalog probe has received its complete model list (even when empty).
+  catalogComplete?(): boolean
   // Why the stage cannot start, once it is clear that it will not.
   failure(): string | null
   // It could not start because the provider session it was to resume is gone.

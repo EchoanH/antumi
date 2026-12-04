@@ -25,6 +25,7 @@ export const Computer = z.object({
   // This pairing's own notice choice, kept per computer so one pairing never changes another's.
   offlineAlerts: z.boolean().optional(),
   offlineRecovery: z.boolean().optional(),
+  offlinePushRevision: z.number().int().nonnegative().optional(),
   paused: z.enum(['disconnected', 'revoked']).optional()
 })
 export type Computer = z.infer<typeof Computer>

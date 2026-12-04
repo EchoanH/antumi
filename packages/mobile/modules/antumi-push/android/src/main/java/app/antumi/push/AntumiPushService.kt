@@ -29,9 +29,14 @@ class AntumiPushService : PushService() {
     if (!message.decrypted) return
     val payload = try { JSONObject(String(message.content, Charsets.UTF_8)) } catch (_: Exception) { return }
     val computer = payload.optString("c")
-    val conversation = payload.optString("id")
-    if (computer != instance || conversation.isEmpty()) return
+    if (computer != instance) return
     val version = payload.optInt("v")
+    if (version == 5) {
+      synchronized(ComputerNotices.lock) { ComputerNotices(this).push(computer, payload) }
+      return
+    }
+    val conversation = payload.optString("id")
+    if (conversation.isEmpty()) return
     if (version < 3 && PushStore.onScreen == conversation) return
     when (version) {
       1 -> PushNotifications.show(this, computer, conversation, payload.optString("alert"), payload.optString("title"))

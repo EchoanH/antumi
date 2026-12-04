@@ -98,7 +98,10 @@ export const daemonMethods = {
   // force skips the polite signal, for a process that ignored it.
   kill: { params: SessionRef.extend({ force: z.boolean().optional() }), result: Ok },
   attach: {
-    params: SessionRef,
+    params: SessionRef.extend({
+      fromOffset: z.number().int().nonnegative().optional(),
+      maxChars: z.number().int().nonnegative().optional()
+    }),
     result: SessionInfo.extend({
       buffer: z.string(),
       bufferStart: z.number().int(),
@@ -166,16 +169,26 @@ export const DaemonInbound = z.union([
 export function createLineDecoder(onLine: (line: string) => void): (chunk: Buffer | string) => void {
   const decoder = new StringDecoder('utf8')
   let rest = ''
+  let scanFrom = 0
   return (chunk) => {
-    rest += typeof chunk === 'string' ? chunk : decoder.write(chunk)
-    let index = rest.indexOf('\n')
+    const piece = typeof chunk === 'string' ? chunk : decoder.write(chunk)
+    if (!piece) return
+    rest += piece
+    let index = rest.indexOf('\n', scanFrom)
+    if (index === -1) {
+      scanFrom = rest.length
+      return
+    }
+    let start = 0
     while (index !== -1) {
-      const line = rest.slice(0, index)
-      rest = rest.slice(index + 1)
+      const line = rest.slice(start, index)
       if (line.trim() !== '') {
         onLine(line)
       }
-      index = rest.indexOf('\n')
+      start = index + 1
+      index = rest.indexOf('\n', start)
     }
+    rest = rest.slice(start)
+    scanFrom = rest.length
   }
 }

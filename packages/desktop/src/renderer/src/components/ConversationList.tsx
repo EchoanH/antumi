@@ -29,6 +29,7 @@ import { conversationActivity } from '../work-activity'
 import { ContextMenu, MenuCheckboxItem, MenuItem, menuPoint, MenuRadioItem, MenuSubmenu, type MenuPoint } from './ContextMenu'
 import { AgentIcon, BoardIcon, ChatIcon, ChevronDownIcon, CloseIcon, FolderIcon, GroupChatIcon, PencilIcon, PinIcon, PlusIcon, SlidersIcon } from './icons'
 import { ProjectIcon } from './ProjectIcon'
+import { defaultProjectColor, PROJECT_COLORS, projectColorKey, setProjectColor } from '../project-colors'
 import { projectName, projectNames } from './ProjectPicker'
 import { SidebarSearchField, SidebarSearchToggle } from './SidebarSearch'
 import { TitleEditor } from './TitleEditor'
@@ -184,6 +185,58 @@ function useMinute(): number {
     return () => clearInterval(timer)
   }, [])
   return now
+}
+
+export function ProjectContextMenu({ path, at, onRename, onClose }: {
+  path: string
+  at: MenuPoint
+  onRename: () => void
+  onClose: () => void
+}) {
+  const [colorOpen, setColorOpen] = useState(false)
+  const key = projectColorKey(path)
+  const chosen = usePreferences((state) => state.projectColors[key])
+  const fallback = defaultProjectColor(path)
+  const activeColor = chosen ?? fallback
+  const swatch = (color: string) => <span className="project-color-swatch" data-project-color={color} aria-hidden="true" />
+  return (
+    <ContextMenu at={at} label={t('GitInspector.actionsFor', { value1: projectName(path) })} onClose={onClose}>
+      <MenuItem label={t('ConversationList.renameProject')} icon={<PencilIcon />} onSelect={() => {
+        onClose()
+        onRename()
+      }} />
+      <MenuSubmenu
+        label={t('ProjectColor.label')}
+        icon={swatch(activeColor)}
+        value={chosen ? t(`ProjectColor.${chosen}`) : t('ProjectColor.default')}
+        open={colorOpen}
+        onOpen={() => setColorOpen(true)}
+        onClose={() => setColorOpen(false)}
+      >
+        <MenuRadioItem
+          label={t('ProjectColor.default')}
+          icon={swatch(fallback)}
+          checked={!chosen}
+          onSelect={() => {
+            setProjectColor(path, 'default')
+            onClose()
+          }}
+        />
+        {PROJECT_COLORS.map((color) => (
+          <MenuRadioItem
+            key={color}
+            label={t(`ProjectColor.${color}`)}
+            icon={swatch(color)}
+            checked={chosen === color}
+            onSelect={() => {
+              setProjectColor(path, color)
+              onClose()
+            }}
+          />
+        ))}
+      </MenuSubmenu>
+    </ContextMenu>
+  )
 }
 
 // kinds: what the list can be kept to, beyond all; the submenu goes when there is only one kind.
@@ -608,12 +661,12 @@ export function ConversationList() {
       {peekable && peekedDiscussion && <DiscussionPeek discussion={peekedDiscussion} row={peekable.row} />}
       {viewAt && <ViewMenu at={viewAt} trigger={viewButton.current} archived={archivedAll.length} kinds={kindChoices} onClose={closeView} />}
       {projectMenu && (
-        <ContextMenu at={projectMenu.at} label={t('GitInspector.actionsFor', { value1: projectName(projectMenu.path) })} onClose={closeProjectMenu}>
-          <MenuItem label={t('ConversationList.renameProject')} icon={<PencilIcon />} onSelect={() => {
-            closeProjectMenu()
-            setRenamingProject(projectMenu.path)
-          }} />
-        </ContextMenu>
+        <ProjectContextMenu
+          path={projectMenu.path}
+          at={projectMenu.at}
+          onRename={() => setRenamingProject(projectMenu.path)}
+          onClose={closeProjectMenu}
+        />
       )}
       {menu && menuItem?.kind === 'conversation' && (
         <ConversationContextMenu

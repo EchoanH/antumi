@@ -78,6 +78,14 @@ await build({
 // build/Release: only the binding is taken, so Linux builds on Linux, for this machine's arch.
 const platformFlag = process.argv.indexOf('--platform')
 const platform = platformFlag === -1 ? process.platform : process.argv[platformFlag + 1]
+// A binding built on an older glibc than this machine's, for a remote backend whose servers are
+// older than the build container (build-linux-pty.mjs, docs/WSL.md 打包).
+const bindingFlag = process.argv.indexOf('--pty-binding')
+const bindingArg = bindingFlag === -1 ? null : process.argv[bindingFlag + 1]
+const givenBinding = bindingArg ? path.resolve(bindingArg) : null
+if (bindingFlag !== -1 && (!givenBinding || platform !== 'linux' || !forLinuxBackend.length || !existsSync(givenBinding))) {
+  throw new Error('[bundle-backend] --pty-binding takes an existing binding for a Linux remote backend')
+}
 const PREBUILDS = { darwin: ['prebuilds/darwin-arm64', 'prebuilds/darwin-x64'], win32: ['prebuilds/win32-x64'], linux: ['build/Release/pty.node'] }
 const prebuilds = PREBUILDS[platform]
 if (!prebuilds) throw new Error(`[bundle-backend] no package for platform ${platform}`)
@@ -85,10 +93,14 @@ if (platform === 'linux' && process.platform !== 'linux') throw new Error('[bund
 const requireDaemon = createRequire(path.join(repo, 'packages/daemon/package.json'))
 const ptyRoot = path.dirname(requireDaemon.resolve('node-pty/package.json'))
 const ptyOut = path.join(out, 'node_modules', 'node-pty')
-for (const piece of ['package.json', 'lib', ...prebuilds]) {
+for (const piece of ['package.json', 'lib', ...(givenBinding ? [] : prebuilds)]) {
   const from = path.join(ptyRoot, piece)
   if (!existsSync(from)) throw new Error(`[bundle-backend] node-pty has no ${piece}`)
   cpSync(from, path.join(ptyOut, piece), { recursive: true, filter: (file) => !file.endsWith('.pdb') })
+}
+if (givenBinding) {
+  mkdirSync(path.join(ptyOut, 'build/Release'), { recursive: true })
+  cpSync(givenBinding, path.join(ptyOut, 'build/Release/pty.node'))
 }
 // node-pty ships its spawn-helper without the exec bit (see scripts/fix-node-pty-spawn-helper.mjs).
 for (const piece of prebuilds) {
@@ -99,7 +111,8 @@ for (const piece of prebuilds) {
 // A cached binding may have been compiled on a newer Linux than this package supports.
 if (platform === 'linux') {
   const binding = path.join(ptyOut, 'build/Release/pty.node')
-  assertLinuxBindingCompatible(readFileSync(binding), forLinuxBackend.length > 0)
+  const baseline = givenBinding ? 'remote-legacy' : forLinuxBackend.length > 0 ? 'remote' : 'desktop'
+  assertLinuxBindingCompatible(readFileSync(binding), baseline)
   createRequire(import.meta.url)(binding)
 }
 

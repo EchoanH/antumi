@@ -1,6 +1,8 @@
 node_modules/
 out/
 packages/desktop/build/linux-backend/
+packages/desktop/build/linux-pty/
+packages/desktop/build/node/
 dist/
 *.log
 .DS_Store

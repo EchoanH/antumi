@@ -1,5 +1,5 @@
 import { execFile, fork, type ChildProcess } from 'node:child_process'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { homedir, hostname, networkInterfaces } from 'node:os'
 import path from 'node:path'
@@ -22,6 +22,8 @@ import {
   type MobilePushSubscription,
   type MobileRelaySetup,
   type MobileWebPushSubscription,
+  type MobileComputerPush,
+  type MobileOfflinePreferences,
   type MobileFailurePush,
   type WorkFailureNotice,
   type TaskReviewNotice,
@@ -33,6 +35,8 @@ import { generateKeyPair, keyPairFromPrivate, mobileDeviceId, type NoiseKeyPair 
 import { GatewayToCore, type CoreToGateway } from './gateway-ipc'
 import { isPrivateAddress } from './gateway'
 import { bridgeInstallScript, readBridgeBundle } from './bridge-install'
+import { OFFLINE_BATCH_MAX, type OfflineReceipt } from './bridge-protocol'
+import { offlinePushUrl, OFFLINE_PUSH_TTL, type OfflineLetter } from './bridge-offline'
 import { MobileBridgeSettings } from './mobile-bridge'
 import { MobileRelay, type RelayDeps } from './mobile-relay'
 import type { MobileSettings, MobileStore } from './mobile-store'
@@ -52,6 +56,7 @@ const PAIRING_MS = 5 * 60_000
 const CONFIRM_MS = 2 * 60_000
 const RESTART_DELAYS_MS = [1_000, 5_000, 30_000, 60_000]
 const PUSH_GAP_MS = 30_000
+const OFFLINE_REFRESH_MS = 6 * 60 * 60_000
 
 export type GatewayLink = { send(message: CoreToGateway): void; stop(): void }
 export type GatewayLauncher = (onMessage: (message: GatewayToCore) => void, onExit: () => void) => GatewayLink
@@ -128,6 +133,9 @@ export class MobileService {
   private restartTimer: NodeJS.Timeout | null = null
   private key: NoiseKeyPair | null = null
   private vapid: VapidKey | null = null
+  private offlineRefresh: NodeJS.Timeout | null = null
+  private offlineSession: string | null = null
+  private armRevision = 0
   private pairing: OpenPairing | null = null
   private coreUrl: string | null = null
   private known: string[] = []
@@ -153,6 +161,7 @@ export class MobileService {
   }
 
   stop(): void {
+    this.stopOfflineRefresh()
     this.stopping = true
     if (this.restartTimer) clearTimeout(this.restartTimer)
     this.closePairing('shutdown')
@@ -253,7 +262,9 @@ export class MobileService {
   }
 
   async setBridge(address: string): Promise<MobileStatus> {
+    const previous = this.bridge.gatewayConfig()?.address
     await this.bridge.configure(address)
+    if (previous !== this.bridge.gatewayConfig()?.address) this.retractOfflineArm()
     if (this.link) this.bridge.setState('connecting', null)
     this.link?.send({ type: 'bridge', bridge: this.bridge.gatewayConfig() })
     return this.notify()
@@ -261,6 +272,7 @@ export class MobileService {
 
   async removeBridge(): Promise<MobileStatus> {
     await this.bridge.remove()
+    this.retractOfflineArm()
     this.link?.send({ type: 'bridge', bridge: null })
     return this.notify()
   }
@@ -311,6 +323,7 @@ export class MobileService {
     const { request } = pairing
     if (access) {
       const deviceId = mobileDeviceId(base64Url.decode(request.publicKey))
+      this.dropOfflinePreferences(deviceId)
       this.store.add({ id: deviceId, name: request.name, platform: request.platform, publicKey: request.publicKey, access, pairedAt: this.now() })
       this.sendDevices()
       this.link?.send({ type: 'answer', pairingId, answer: { deviceId, access } })
@@ -335,6 +348,7 @@ export class MobileService {
   revoke(deviceId: string): MobileStatus {
     if (!this.store.remove(deviceId)) throw new Rejection('mobile-device-unknown', `no device ${deviceId}`)
     this.dropSubscription(deviceId)
+    this.dropOfflinePreferences(deviceId)
     this.link?.send({ type: 'revoke', deviceId })
     this.sendDevices()
     for (const connection of this.options.connections()) {
@@ -360,13 +374,39 @@ export class MobileService {
     if (subscription && 'harmony' in subscription && !this.options.harmonyPush) throw new Rejection('mobile-push-unsupported', 'this computer has no Huawei push account')
     if (subscription) this.save({ ...this.settings, subscriptions: { ...this.settings.subscriptions, [deviceId]: subscription } })
     else this.dropSubscription(deviceId)
+    if (subscription) this.refreshOfflineArm()
     this.notify()
+  }
+
+  setOfflineAlerts(connection: Connection, preferences: MobileOfflinePreferences): { closedThrough: number } {
+    const deviceId = connection.mobile?.deviceId
+    if (!deviceId || this.store.device(deviceId)?.platform !== 'android') {
+      throw new Rejection('mobile-only', 'only a paired Android phone configures these alerts')
+    }
+    const previous = this.settings.offlineAlerts[deviceId]
+    if (!previous || preferences.pairedAt > previous.pairedAt ||
+        (previous.pairedAt === preferences.pairedAt && preferences.revision >= previous.revision)) {
+      if (JSON.stringify(previous) !== JSON.stringify(preferences)) {
+        this.save({ ...this.settings, offlineAlerts: { ...this.settings.offlineAlerts, [deviceId]: preferences } })
+        this.refreshOfflineArm()
+      }
+    }
+    const open = this.offlineRefresh !== null
+    return { closedThrough: Math.max(0, this.settings.offlineRound - Number(open)) }
+  }
+
+  private dropOfflinePreferences(deviceId: string): void {
+    if (!(deviceId in this.settings.offlineAlerts)) return
+    const { [deviceId]: _gone, ...remaining } = this.settings.offlineAlerts
+    this.save({ ...this.settings, offlineAlerts: remaining })
+    this.refreshOfflineArm()
   }
 
   private dropSubscription(deviceId: string): void {
     if (!(deviceId in this.settings.subscriptions)) return
     const { [deviceId]: _gone, ...rest } = this.settings.subscriptions
     this.save({ ...this.settings, subscriptions: rest })
+    this.refreshOfflineArm()
   }
 
   // system.hello from the gateway, for one phone: from here on core holds the connection to what
@@ -526,11 +566,20 @@ export class MobileService {
     }
   }
 
-  private async webPush(deviceId: string, subscription: MobileWebPushSubscription, payload: MobilePushPayload | MobileFailurePush | MobileTaskReviewPush | MobileQuotaPush): Promise<void> {
+  private async webPush(deviceId: string, subscription: MobileWebPushSubscription, payload: MobilePushPayload | MobileFailurePush | MobileTaskReviewPush | MobileQuotaPush | MobileComputerPush): Promise<void> {
     try {
       const vapid = await this.loadVapid()
+      const stillValid = () => {
+        if (payload.v !== 5) return true
+        const active = this.settings.subscriptions[deviceId]
+        if (!active || !('endpoint' in active) || active.endpoint !== subscription.endpoint ||
+            active.p256dh !== subscription.p256dh || active.auth !== subscription.auth) return false
+        const preferences = this.offlineTarget(deviceId, active)?.preferences
+        return preferences?.revision === payload.revision && preferences.pairedAt === payload.pairedAt
+      }
+      if (!stillValid()) return
       const body = encryptWebPush(new TextEncoder().encode(JSON.stringify(payload)), subscription.p256dh, subscription.auth)
-      const headers = { 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream', TTL: '86400', Urgency: 'high', Authorization: vapidAuthorization(subscription.endpoint, vapid, this.now()) }
+      const headers = { 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream', TTL: payload.v === 5 ? OFFLINE_PUSH_TTL : '86400', Urgency: 'high', Authorization: vapidAuthorization(subscription.endpoint, vapid, this.now()) }
       const status = await (this.options.webPush ?? defaultWebPush)(subscription.endpoint, headers, body)
       // Gone for good: the phone unregistered, or its distributor dropped the endpoint.
       if (status === 404 || status === 410) {
@@ -544,6 +593,83 @@ export class MobileService {
       }
     } catch (error) {
       console.error('[antumi-core] phone push failed:', error instanceof Error ? error.message : error)
+    }
+  }
+
+  private offlineTarget(deviceId: string, subscription: MobilePushSubscription) {
+    const preferences = this.settings.offlineAlerts[deviceId]
+    if (!preferences?.enabled || this.settings.subscriptions[deviceId] !== subscription ||
+        !('endpoint' in subscription) || !offlinePushUrl(subscription.endpoint) ||
+        this.store.device(deviceId)?.platform !== 'android') return null
+    const ticket = createHash('sha256').update(JSON.stringify([
+      deviceId, subscription.endpoint, subscription.p256dh, subscription.auth, preferences.pairedAt, preferences.revision
+    ])).digest('hex')
+    return { subscription, preferences, ticket }
+  }
+
+  private stopOfflineRefresh(): void {
+    if (this.offlineRefresh) clearInterval(this.offlineRefresh)
+    this.offlineRefresh = null
+    this.offlineSession = null
+    this.armRevision++
+  }
+
+  private retractOfflineArm(): void {
+    if (!this.offlineSession) return
+    this.link?.send({ type: 'bridgeArm', session: this.offlineSession, round: this.settings.offlineRound, letters: [] })
+    this.stopOfflineRefresh()
+  }
+
+  private refreshOfflineArm(): void {
+    const session = this.offlineSession
+    if (!session || !this.key || !this.link) return
+    const revision = ++this.armRevision
+    const link = this.link
+    const c = base64Url.encode(this.key.publicKey)
+    const round = this.settings.offlineRound
+    const targets = Object.entries(this.settings.subscriptions).flatMap(([id, subscription]) => {
+      const target = this.offlineTarget(id, subscription)
+      return target ? [target] : []
+    }).slice(0, OFFLINE_BATCH_MAX)
+    if (!targets.length) {
+      link.send({ type: 'bridgeArm', session, round, letters: [] })
+      return
+    }
+    void this.loadVapid().then((vapid) => {
+      if (this.armRevision !== revision || this.link !== link) return
+      const now = this.now()
+      const expiresAt = Math.floor(now / 1000) * 1000 + 12 * 60 * 60_000
+      const letters: OfflineLetter[] = []
+      for (const { subscription: { endpoint, p256dh, auth }, preferences: { pairedAt, revision }, ticket } of targets) {
+        try {
+          const payload: MobileComputerPush = { v: 5, c, kind: 'computer-offline', round, pairedAt, revision }
+          const body = encryptWebPush(Buffer.from(JSON.stringify(payload)), p256dh, auth).toString('base64url')
+          letters.push({ endpoint, ticket, authorization: vapidAuthorization(endpoint, vapid, now), body, expiresAt })
+        } catch {
+          // A registration with invalid keys cannot be armed.
+        }
+      }
+      link.send({ type: 'bridgeArm', session, round, letters })
+    }).catch(() => {})
+  }
+
+  private bridgeReady(session: string, outage: OfflineReceipt[]): void {
+    if (!this.key) return
+    const previous = this.settings.offlineRound
+    const round = previous + 1
+    this.save({ ...this.settings, offlineRound: round })
+    this.offlineSession = session
+    this.offlineRefresh = setInterval(() => this.refreshOfflineArm(), OFFLINE_REFRESH_MS)
+    this.offlineRefresh.unref()
+    this.refreshOfflineArm()
+    const c = base64Url.encode(this.key.publicKey)
+    for (const [id, subscription] of Object.entries(this.settings.subscriptions)) {
+      const target = this.offlineTarget(id, subscription)
+      if (!target) continue
+      const receipt = outage.find((entry) => entry.ticket === target.ticket && entry.round === previous)
+      if (!receipt) continue
+      const { pairedAt, revision } = target.preferences
+      void this.webPush(id, target.subscription, { v: 5, c, kind: 'computer-recovered', round: receipt.round, pairedAt, revision })
     }
   }
 
@@ -626,8 +752,11 @@ export class MobileService {
     this.error = null
     const launcher = this.options.launch ?? forkGateway
     let link: GatewayLink | null = null
-    link = launcher((message) => this.onGateway(message), () => {
+    link = launcher((message) => {
+      if (this.link === link) this.onGateway(message)
+    }, () => {
       if (this.link !== link) return
+      this.stopOfflineRefresh()
       this.link = null
       this.closePairing('shutdown')
       if (this.stopping || !this.settings.enabled) {
@@ -653,6 +782,7 @@ export class MobileService {
   }
 
   private shutdown(): void {
+    this.retractOfflineArm()
     this.stopping = true
     if (this.restartTimer) clearTimeout(this.restartTimer)
     this.closePairing('shutdown')
@@ -673,6 +803,8 @@ export class MobileService {
       this.state = 'failed'
       this.error = message.reason === 'port-in-use' ? 'port-in-use' : message.message
     } else if (message.type === 'bridge') {
+      this.stopOfflineRefresh()
+      if (message.state === 'connected' && message.offline) this.bridgeReady(message.offline.session, message.offline.outage)
       this.bridge.setState(message.state, message.error)
     } else {
       this.paired(message)

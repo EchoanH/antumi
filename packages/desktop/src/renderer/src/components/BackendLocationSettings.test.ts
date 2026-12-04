@@ -142,6 +142,22 @@ describe('backend location on a server', () => {
     expect(html).not.toContain('WSL 发行版')
   })
 
+  it('lists saved servers in the picker, leaving out the chosen one', () => {
+    const options = backendLocationOptions({
+      ...MAC,
+      chosen: { kind: 'ssh', host: 'dev@box' },
+      servers: [{ host: 'dev@box', allowSharedStorage: true }, { host: 'other@box' }]
+    })
+    expect(options.some((option) => option.value === 'saved:dev@box')).toBe(false)
+    expect(options.find((option) => option.value === 'saved:other@box')).toMatchObject({ label: '服务器 other@box', description: '已保存' })
+  })
+
+  it('offers to keep the chosen server after a restart', () => {
+    const html = settings({ ...MAC, chosen: { kind: 'ssh', host: 'dev@box' }, running: 'ssh', servers: [{ host: 'dev@box' }] })
+    expect(html).toContain('保存这台服务器')
+    expect(html).toContain('重启后仍会出现在下拉栏里')
+  })
+
   it('shows the server it runs on, with what it does not have yet', () => {
     const html = settings({ ...MAC, chosen: { kind: 'ssh', host: 'dev@box' }, running: 'ssh' })
     expect(html).toContain('>服务器 dev@box</span>')
@@ -172,7 +188,7 @@ describe('backend location on a server', () => {
       [{ kind: 'ssh-host-key', detail: 'Host key verification failed.' }, ['还没有确认过「dev@box」的主机密钥', '<code>ssh dev@box</code>', 'Host key verification failed.']],
       [{ kind: 'ssh-auth', detail: 'Permission denied (publickey).' }, ['登录「dev@box」要输入密码或口令。', 'ssh-add', 'Permission denied (publickey).']],
       [{ kind: 'ssh-unreachable', detail: 'Could not resolve hostname box' }, ['连不上「dev@box」。', 'Could not resolve hostname box']],
-      [{ kind: 'ssh-shared-storage', filesystem: 'lustre' }, ['共享文件系统（lustre）', '<code>~/.antumi</code>', '本地持久磁盘']],
+      [{ kind: 'ssh-shared-storage', filesystem: 'lustre' }, ['共享文件系统（lustre）', '接受共享存储并重启', '数据库仍在共享盘上']],
       [{ kind: 'os', os: 'Darwin' }, ['「dev@box」运行的是 Darwin，后端只能运行在 Linux 上。']],
       [{ kind: 'arch', arch: 'riscv64' }, ['「dev@box」是 riscv64，后端只有 x86_64 和 aarch64 的。']],
       [{ kind: 'linger' }, ['ssh 断开时结束你的所有进程', '<code>sudo loginctl enable-linger $USER</code>']],
@@ -188,6 +204,17 @@ describe('backend location on a server', () => {
       for (const text of expected) expect(html, problem.kind).toContain(text)
     }
     expect(settings(sshFailed({ kind: 'os', os: 'Darwin' }))).not.toContain('重启 Antumi 再试')
+  })
+
+  it('lets the user allow a shared data folder once the server reports one', () => {
+    expect(settings({ ...MAC, chosen: { kind: 'ssh', host: 'dev@box' }, running: 'ssh' })).not.toContain('允许共享数据目录')
+    const refused = settings(sshFailed({ kind: 'ssh-shared-storage', filesystem: 'lustre' }))
+    expect(refused).toContain('允许共享数据目录')
+    // Moving the data to a local disk and restarting still works.
+    expect(refused).toContain('重启 Antumi 再试')
+    // The switch is off until the user accepts, and stays on once saved.
+    expect(refused).not.toMatch(/role="switch"[^>]*checked/)
+    expect(settings({ ...MAC, chosen: { kind: 'ssh', host: 'dev@box', allowSharedStorage: true }, running: 'ssh' })).toMatch(/role="switch"[^>]*checked/)
   })
 
   it('asks before moving to a server', async () => {

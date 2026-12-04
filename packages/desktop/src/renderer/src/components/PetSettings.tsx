@@ -46,6 +46,11 @@ function builtinEntry(): PetMetadata {
   }
 }
 
+export function nextPreviewAfterRemove(preview: PetPreviewTarget | null, removedId: string): PetPreviewTarget | null {
+  if (preview?.kind === 'installed' && preview.entry.id === removedId) return null
+  return preview
+}
+
 export function PetStylePicker({ labelId }: { labelId: string }) {
   const selected = usePreferences((s) => s.petStyle), locale = useLocale((s) => s.locale)
   const { state, ready, supported, ecosystemSupported } = usePetLibrary()
@@ -53,7 +58,7 @@ export function PetStylePicker({ labelId }: { labelId: string }) {
   const [problem, setProblem] = useState<string | null>(null)
   const [preview, setPreview] = useState<PetPreviewTarget | null>(null)
   const [modalBusy, setModalBusy] = useState(false)
-  const [modalError, setModalError] = useState<string | null>(null)
+  const [modalError, setModalError] = useState<{ target: PetPreviewTarget; message: string } | null>(null)
 
   useEffect(() => { if (supported) void refreshPets().catch(() => {}) }, [supported])
 
@@ -79,19 +84,31 @@ export function PetStylePicker({ labelId }: { labelId: string }) {
     }
   }
 
-  const remove = async (id: string) => {
-    nextPetSelectionIntent(); setProblem(null); setModalError(null)
+  const remove = async (id: string, target?: PetPreviewTarget) => {
+    nextPetSelectionIntent()
+    if (target) {
+      setModalBusy(true)
+      setModalError(null)
+    } else {
+      setProblem(null)
+    }
     try {
       await removePet(id)
       if (usePreferences.getState().petStyle === id) setPreference('petStyle', 'clay')
+      setPreview((current) => nextPreviewAfterRemove(current, id))
     } catch {
-      setProblem(t('Pet.removeFailed'))
-      setModalError(t('Pet.removeFailed'))
+      const message = t('Pet.removeFailed')
+      const installed = usePetLibraryStore.getState().state.installed.some((pet) => pet.id === id)
+      // Core publishes the new list before cleaning up the files, which can still fail.
+      if (target && (target.kind !== 'installed' || installed)) setModalError({ target, message })
+      else setProblem(message)
+    } finally {
+      if (target) setModalBusy(false)
     }
   }
 
   const handleModalInstall = async () => {
-    if (!preview) return
+    if (!preview || preview.kind === 'installed') return
     const request = nextPetSelectionIntent()
     setModalBusy(true); setModalError(null)
     try {
@@ -105,7 +122,7 @@ export function PetStylePicker({ labelId }: { labelId: string }) {
     } catch (error) {
       if (error instanceof RpcError && error.reason === 'pet-cancelled') return
       const reason = error instanceof RpcError ? (error.message || error.reason) : (error instanceof Error ? error.message : String(error))
-      setModalError(t('Pet.downloadFailedBecause', { reason }))
+      setModalError({ target: preview, message: t('Pet.downloadFailedBecause', { reason }) })
     } finally {
       setModalBusy(false)
     }
@@ -211,6 +228,13 @@ export function PetStylePicker({ labelId }: { labelId: string }) {
     ? state.downloads.find((d) => preview.kind === 'community' ? d.sourceSlug === preview.entry.slug : d.id === preview.entry.id)
     : undefined
 
+  // Close an installed-pet modal if that pet disappears from the library (e.g. removed elsewhere).
+  useEffect(() => {
+    if (ready && preview?.kind === 'installed' && preview.entry.id !== 'clay' && !previewInstalled) {
+      setPreview(null)
+    }
+  }, [ready, preview, previewInstalled])
+
   return (
     <div className="pet-center">
       <div className="pet-center-tabs" role="tablist" aria-labelledby={labelId}>
@@ -285,7 +309,7 @@ export function PetStylePicker({ labelId }: { labelId: string }) {
           installedEntry={previewInstalled}
           download={previewDownload}
           busy={modalBusy}
-          error={modalError}
+          error={modalError?.target === preview ? modalError.message : null}
           onClose={() => setPreview(null)}
           onUse={(id) => {
             nextPetSelectionIntent()
@@ -294,7 +318,7 @@ export function PetStylePicker({ labelId }: { labelId: string }) {
           }}
           onInstall={() => void handleModalInstall()}
           onCancelDownload={(id) => { nextPetSelectionIntent(); void cancelPet(id).catch(() => {}) }}
-          onRemove={(id) => void remove(previewInstalled?.id ?? id)}
+          onRemove={(id) => void remove(id, preview)}
         />
       )}
     </div>

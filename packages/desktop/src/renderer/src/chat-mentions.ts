@@ -228,7 +228,7 @@ export function matchConversations(conversations: readonly Conversation[], query
   const needle = query.toLocaleLowerCase()
   return conversations.filter((conversation) => conversation.id !== self && !conversation.taskId && !conversation.discussionId
     && !conversation.squadRunId && !conversation.parentConversationId && !conversation.helperOf
-    && `${conversation.title} ${conversation.id} ${agentDescriptor(conversation.agent).label} ${conversation.projectPaths.join(' ')}`.toLocaleLowerCase().includes(needle))
+    && `${conversation.title} ${conversation.id} ${agentDescriptor(conversation.agent).label} ${agentDescriptor(conversation.agent, 'en').label} ${conversation.projectPaths.join(' ')}`.toLocaleLowerCase().includes(needle))
     .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
     .slice(0, 50)
 }

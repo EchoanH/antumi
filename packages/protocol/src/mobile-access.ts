@@ -30,6 +30,7 @@ export const MOBILE_METHODS: Partial<Record<RpcMethod, MobileAccess>> = {
   // A phone that only views is told of conversations too.
   'mobile.pushKey': 'view',
   'mobile.setPush': 'view',
+  'mobile.setOfflineAlerts': 'view',
   'mobile.chatDefaults': 'view',
   'conversations.respond': 'operate',
   'conversations.send': 'operate',

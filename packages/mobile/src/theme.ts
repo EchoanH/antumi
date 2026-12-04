@@ -1,4 +1,5 @@
 import { useColorScheme } from 'react-native'
+import type { ProjectColor } from '@antumi/protocol'
 
 // The phone's own look: quiet neutrals, one warm accent for actions, color for state.
 
@@ -26,7 +27,17 @@ const light = {
   userBubble: '#ECEBE7',
   codeBg: 'rgba(17, 17, 17, 0.05)',
   overlay: 'rgba(0, 0, 0, 0.32)',
-  shadow: 'rgba(0, 0, 0, 0.08)'
+  shadow: 'rgba(0, 0, 0, 0.08)',
+  projectColors: {
+    blue: '#2878D4',
+    green: '#208654',
+    teal: '#168C7A',
+    yellow: '#A97B05',
+    orange: '#C46A10',
+    red: '#D43E3B',
+    pink: '#C13994',
+    purple: '#8650D7'
+  } satisfies Record<ProjectColor, string>
 }
 
 export type Theme = typeof light
@@ -55,7 +66,17 @@ const dark: Theme = {
   userBubble: '#232326',
   codeBg: 'rgba(255, 255, 255, 0.06)',
   overlay: 'rgba(0, 0, 0, 0.55)',
-  shadow: 'rgba(0, 0, 0, 0)'
+  shadow: 'rgba(0, 0, 0, 0)',
+  projectColors: {
+    blue: '#4098F7',
+    green: '#38C984',
+    teal: '#2CBBA5',
+    yellow: '#EFBD28',
+    orange: '#F58E1C',
+    red: '#F2504B',
+    pink: '#DB4FB0',
+    purple: '#985BF5'
+  }
 }
 
 export const radius = { sm: 8, md: 12, lg: 18, xl: 24, pill: 999 }

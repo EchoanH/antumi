@@ -44,6 +44,8 @@ type Session = {
   output: OutputBuffer
   stderr: OutputBuffer | null
   exitCode: number | null
+  cols?: number
+  rows?: number
   agent?: AgentKind
   upgradeId?: string
   owner?: string
@@ -103,10 +105,10 @@ export function createSessionHost(emit: (event: DaemonEvent) => void, awake: Awa
     }
   }
 
-  function track(io: SessionIo, start: (events: ProcessEvents) => HostedProcess, agent?: AgentKind, upgradeId?: string, owner?: string): { sessionId: string } {
+  function track(io: SessionIo, start: (events: ProcessEvents) => HostedProcess, agent?: AgentKind, upgradeId?: string, owner?: string, size?: { cols: number; rows: number }): { sessionId: string } {
     const output = new OutputBuffer(io === 'pty' ? PTY_SCROLLBACK_CHARS : PIPE_OUTPUT_CHARS)
     const stderr = io === 'pipe' ? new OutputBuffer(PIPE_STDERR_CHARS) : null
-    const session: Session = { id: randomUUID(), io, process: NOT_STARTED, output, stderr, exitCode: null, agent, upgradeId, owner }
+    const session: Session = { id: randomUUID(), io, process: NOT_STARTED, output, stderr, exitCode: null, cols: size?.cols, rows: size?.rows, agent, upgradeId, owner }
     const sessionId = session.id
     sessions.set(sessionId, session)
     try {
@@ -163,11 +165,11 @@ export function createSessionHost(emit: (event: DaemonEvent) => void, awake: Awa
       if (retiring) throw new Error('daemon-retiring')
       if ([...sessions.values()].some((session) => session.exitCode === null && session.upgradeId)) throw new Error('agent-cli-maintenance-running')
       if ([...sessions.values()].some((session) => session.exitCode === null && (session.agent === agent || (session.io === 'pipe' && !session.agent)))) throw new Error('agent-cli-active')
-      return track('pty', (events) => startPty(launch, cols, rows, events), agent, upgradeId)
+      return track('pty', (events) => startPty(launch, cols, rows, events), agent, upgradeId, undefined, { cols, rows })
     },
     spawn({ cols, rows, ...launch }) {
       guard(launch.agent)
-      return track('pty', (events) => startPty(launch, cols, rows, events), launch.agent)
+      return track('pty', (events) => startPty(launch, cols, rows, events), launch.agent, undefined, undefined, { cols, rows })
     },
     spawnPipe(launch) {
       if (!launch.agent && [...sessions.values()].some((session) => session.exitCode === null && session.upgradeId)) throw new Error('agent-cli-maintenance-running')
@@ -187,7 +189,9 @@ export function createSessionHost(emit: (event: DaemonEvent) => void, awake: Awa
     },
     resize({ sessionId, cols, rows }) {
       const session = getSession(sessionId)
-      if (session.exitCode === null) {
+      if (session.exitCode === null && (session.cols !== cols || session.rows !== rows)) {
+        session.cols = cols
+        session.rows = rows
         session.process.resize(cols, rows)
       }
       return { ok: true }
@@ -205,11 +209,11 @@ export function createSessionHost(emit: (event: DaemonEvent) => void, awake: Awa
       }
       return { ok: true }
     },
-    attach({ sessionId }) {
+    attach({ sessionId, fromOffset, maxChars }) {
       const session = getSession(sessionId)
       return {
         ...info(session),
-        ...session.output.snapshot(),
+        ...session.output.snapshot({ fromOffset, maxChars }),
         ...(session.stderr ? { stderr: session.stderr.snapshot().buffer } : {})
       }
     },

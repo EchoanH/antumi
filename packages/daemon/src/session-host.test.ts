@@ -7,16 +7,20 @@ import { DaemonEvent, daemonSchemas } from '@antumi/protocol/node'
 const callbacks = vi.hoisted(() => ({
   env: new Map<string, string | undefined>(),
   data: (_text: string) => {},
-  exit: (_event: { exitCode?: number }) => {}
+  exit: (_event: { exitCode?: number }) => {},
+  resizes: [] as Array<{ cols: number; rows: number }>
 }))
 
 vi.mock('node-pty', () => ({
   spawn: (_file: string, _args: string[], options: { env?: NodeJS.ProcessEnv }) => {
     callbacks.env = new Map(Object.entries(options.env ?? {}))
+    callbacks.resizes = []
     return {
       onData: (handler: (text: string) => void) => { callbacks.data = handler },
       onExit: (handler: (event: { exitCode?: number }) => void) => { callbacks.exit = handler },
-      write: () => {}, resize: () => {}, kill: () => {}
+      write: () => {},
+      resize: (cols: number, rows: number) => { callbacks.resizes.push({ cols, rows }) },
+      kill: () => {}
     }
   }
 }))
@@ -41,6 +45,16 @@ describe('PTY output offsets', () => {
     expect(attached.buffer.length).toBe(512 * 1024)
     expect(attached.bufferStart).toBe(attached.endOffset - attached.buffer.length)
     expect(attached.io).toBe('pty')
+    const delta = host.handlers.attach({ sessionId, fromOffset: attached.endOffset - 10 })
+    expect(delta.buffer).toBe('x'.repeat(10))
+    expect(delta.bufferStart).toBe(attached.endOffset - 10)
+    const tail = host.handlers.attach({ sessionId, maxChars: 16 })
+    expect(tail.buffer.length).toBe(16)
+    expect(tail.bufferStart).toBe(attached.endOffset - 16)
+    host.handlers.resize({ sessionId, cols: 80, rows: 24 })
+    host.handlers.resize({ sessionId, cols: 100, rows: 30 })
+    host.handlers.resize({ sessionId, cols: 100, rows: 30 })
+    expect(callbacks.resizes).toEqual([{ cols: 100, rows: 30 }])
     callbacks.exit({ exitCode: 7 })
     expect(host.handlers.attach({ sessionId }).exitCode).toBe(7)
   })

@@ -33,6 +33,54 @@ afterEach(() => usePreferences.setState(originalPreferences))
 const render = (text: string) => renderToStaticMarkup(createElement(ChatMarkdown, { text, highlight: false }))
 const url = 'https://example.com/design'
 
+describe('HTML and math in replies', () => {
+  it('renders line breaks in table cells and basic HTML in prose', () => {
+    const text = '| Steps |\n| --- |\n| First<br>Second<br/>Third |\n\nH<sub>2</sub>O, e<sup>2</sup>, <kbd>Enter</kbd>.\n\n<details><summary>More</summary>Extra text</details>'
+    const html = render(text)
+    expect(html).toContain('<td>First<br/>Second<br/>Third</td>')
+    expect(html).toContain('H<sub>2</sub>O, e<sup>2</sup>, <kbd>Enter</kbd>')
+    expect(html).toContain('<details><summary>More</summary>Extra text</details>')
+  })
+
+  it('keeps other tags, generics and code as text beside supported HTML', () => {
+    const html = render('Vec<T> and a < b<br>Continue.\n\n`<br>`\n\n<iframe title="Example"></iframe>')
+    expect(html).toContain('Vec&lt;T&gt; and a &lt; b<br/>Continue.')
+    expect(html).toContain('<code>&lt;br&gt;</code>')
+    expect(html).not.toContain('<iframe')
+  })
+
+  it('renders inline and display math beside prices and code', () => {
+    const text = 'It costs $100 or $200. Let $K$ be a constant.\n\n$$E = mc^2$$\n\n$$\n\\frac{1}{2}\n$$\n\n`$K$`'
+    const html = render(text)
+    expect(html).toContain('It costs $100 or $200. Let <span class="katex">')
+    expect(html.match(/display="block"/g)).toHaveLength(2)
+    expect(html).toContain('<code>$K$</code>')
+    expect(render('价格是 $100 或 $200，设$x_1$和$x_2$。')).toContain('价格是 $100 或 $200，设<span class="katex">')
+  })
+
+  it('keeps links and prose after an unclosed display formula', () => {
+    const html = render('Before\n$$\ntext\n\n[Read the docs](https://example.com/docs)')
+    expect(html).toContain('$$<br/>')
+    expect(html).toContain('href="https://example.com/docs"')
+    expect(html).not.toContain('<math')
+  })
+
+  it('keeps math code fences and overlong formulas readable as text', () => {
+    const source = 'x'.repeat(4097)
+    const html = render('```math\nx^2\n```\n\n$' + source + '$')
+    expect(html).toContain('<code class="language-math">x^2')
+    expect(html).toContain(source)
+    expect(html).not.toContain('<math')
+  })
+
+  it('leaves escaped closing dollars and attributes on unsupported HTML literal', () => {
+    const html = render('A calculation: $x\\$y$.\n\n<br title="a &amp; b">')
+    expect(html).toContain('A calculation: $x$y$.')
+    expect(html).toContain('&lt;br title=&quot;a &amp;amp; b&quot;&gt;')
+    expect(html).not.toContain('<math')
+  })
+})
+
 describe('inline visualization replies', () => {
   const text = '\uE200visualize\uE202{"path":"/work/status-preview.html"}\uE201'
   it('leaves the marker as text outside an opted-in assistant reply', () => {

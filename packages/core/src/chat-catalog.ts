@@ -103,10 +103,15 @@ async function probeChat<T>(driver: ChatDriver, command: AgentCommand, cwd: stri
       write()
       // Every question asked must have its answer, the default model and effort included.
       const catalog = read(driver.items.list())
-      if (catalog !== null && waiting.size === 0) {
-        // ACP agents may announce commands just after acknowledging their session.
-        if (quietMs) quiet = setTimeout(() => finish(read(driver.items.list())), quietMs)
-        else finish(catalog)
+      if (waiting.size === 0) {
+        if (catalog !== null) {
+          // ACP agents may announce commands just after acknowledging their session.
+          if (quietMs) quiet = setTimeout(() => finish(read(driver.items.list())), quietMs)
+          else finish(catalog)
+        } else if (driver.failure() !== null || (!quietMs && driver.catalogComplete?.())) {
+          // Nothing more is coming: it failed to start, or read its models and found none.
+          finish(null)
+        }
       }
     }))
     write()

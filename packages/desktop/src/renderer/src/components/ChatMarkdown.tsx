@@ -3,7 +3,8 @@ import { createContext, useContext, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
-import { remarkPlugins } from '../markdown-syntax'
+import rehypeRaw from 'rehype-raw'
+import { rehypeMath, remarkChatHtml, remarkMathSyntax, remarkPlugins } from '../markdown-syntax'
 import { remarkChatLinks } from '../markdown-links'
 import { perform, showError, useCore, useFindFileSupported } from '../core-store'
 import { canRevealFile, revealFile } from '../desktop-bridge'
@@ -142,9 +143,9 @@ function ReplyImage({ src, alt }: { src?: string; alt?: string }) {
 type HastElement = NonNullable<ExtraProps['node']>
 type HastChild = HastElement['children'][number]
 
-// Code is coloured by its fence's language; one highlight.js does not know stays plain.
-const rehypePlugins = [rehypeHighlight]
-const chatRemarkPlugins = [...remarkPlugins, remarkChatLinks]
+const streamingRehypePlugins = [rehypeRaw, rehypeMath]
+const rehypePlugins = [...streamingRehypePlugins, rehypeHighlight]
+const chatRemarkPlugins = [...remarkPlugins, remarkMathSyntax, remarkChatHtml, remarkChatLinks]
 
 // Whether the text is final: a reply still streaming draws no diagram, it would redraw at every delta.
 const ChatSettled = createContext(true)
@@ -192,9 +193,8 @@ function languageOf(code: HastElement | undefined): string | null {
   return fence ? fence.slice('language-'.length) : null
 }
 
-// Raw HTML in a reply stays text (react-markdown does not render it without rehype-raw). A web link
-// opens a new window, which main hands to the browser for http(s) and refuses otherwise; a file's
-// link and image are Antumi's to show. A code block carries its language and a copy button above it.
+// A web link goes to the browser; a file's link and image are Antumi's to show. A code block
+// carries its language and a copy button above it.
 const components: Components = {
   a: ({ node: _node, href, title, className, children }) => <ChatLink href={href} title={title} className={className}>{children}</ChatLink>,
   img: ({ node: _node, src, alt }) => <ReplyImage src={typeof src === 'string' ? src : undefined} alt={alt} />,
@@ -252,7 +252,7 @@ export function ChatMarkdown({ text, highlight = true, runnable = false, visuali
         <ChatSettled.Provider value={highlight}>
           {(visualization ? codexVisualizations(text, !highlight) : [{ kind: 'markdown' as const, text }]).map((part, index) => part.kind === 'visualization' && visualization
             ? <ChatVisualization key={`${index}:${part.reference.path}`} scope={visualization} reference={part.reference} />
-            : part.kind === 'markdown' ? <Markdown key={index} remarkPlugins={chatRemarkPlugins} rehypePlugins={highlight ? rehypePlugins : []} components={components} urlTransform={(url) => urlTransform(url, windowsPaths)}>{part.text}</Markdown> : null)}
+            : part.kind === 'markdown' ? <Markdown key={index} remarkPlugins={chatRemarkPlugins} rehypePlugins={highlight ? rehypePlugins : streamingRehypePlugins} components={components} urlTransform={(url) => urlTransform(url, windowsPaths)}>{part.text}</Markdown> : null)}
         </ChatSettled.Provider>
       </ChatRunnable.Provider>
     </MarkdownSurface>

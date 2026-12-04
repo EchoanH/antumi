@@ -2,6 +2,7 @@ import { connect } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import { BridgeLink, type BridgeLinkState } from './bridge-link'
+import { BridgeOffline, type OfflineLetter } from './bridge-offline'
 import { bridgePhoneUrl } from './bridge-protocol'
 import { BridgeServer, type BridgeRecord } from './bridge-server'
 import { until } from './fake-connection'
@@ -15,13 +16,37 @@ describe('the bridge', () => {
     for (const stop of stops.splice(0).reverse()) await stop()
   })
 
-  async function bridge(records?: Record<string, BridgeRecord>) {
+  async function bridge(records?: Record<string, BridgeRecord>, offline?: BridgeOffline) {
     const saved: Record<string, BridgeRecord>[] = []
-    const server = new BridgeServer({ port: 0, host: '127.0.0.1', records, persist: (next) => saved.push(next) })
+    const server = new BridgeServer({ port: 0, host: '127.0.0.1', records, offline, persist: (next) => saved.push(next) })
     const port = await server.start()
     stops.push(() => server.stop())
     return { address: `127.0.0.1:${port}`, saved }
   }
+
+  it('arms and reports encrypted delivery across authenticated control reconnects', async () => {
+    const posts: OfflineLetter[] = []
+    const relay = new BridgeOffline(Date.now, async (letter) => { posts.push(letter); return true }, 20)
+    const { address } = await bridge(undefined, relay)
+    const letter: OfflineLetter = { ticket: 'a'.repeat(64), endpoint: 'https://push.example/one',
+      authorization: 'vapid t=a.b.c, k=d', body: 'AQID', expiresAt: Date.now() + 60_000 }
+    const states: BridgeLinkState[] = []
+    const open = () => {
+      const link = new BridgeLink({ address, id: ID, secret: SECRET, onSocket() {}, onState: (state) => states.push(state) })
+      link.start()
+      stops.push(() => link.stop())
+      return link
+    }
+    const first = open()
+    const online = await until(() => states.at(-1)?.offline)
+    first.arm(online.session, 1, [letter])
+    first.stop()
+    await until(() => posts[0])
+    expect(posts).toEqual([letter])
+    open()
+    const ready = await until(() => states.at(-1)?.offline)
+    expect(ready.outage).toEqual([{ round: 1, ticket: letter.ticket }])
+  })
 
   // A computer that answers each message its phone sends with the same message.
   function computer(address: string, secret = SECRET) {

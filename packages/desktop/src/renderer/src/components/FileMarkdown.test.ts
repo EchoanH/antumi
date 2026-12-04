@@ -46,6 +46,15 @@ describe('Markdown file preview', () => {
     expect(html).not.toContain('&lt;div')
   })
 
+  it('keeps alerts, HTML line breaks and both forms of math through the file sanitizer', () => {
+    const html = render('> [!TIP]\n> Let $K$ be a constant.<br>See below.\n\n$$E = mc^2$$\n\n$$\n\\frac{1}{2}\n$$')
+    expect(html).toContain('class="chat-alert" data-alert="tip"')
+    expect(html).toContain('<br/>See below.')
+    expect(html).toContain('<mi>K</mi>')
+    expect(html.match(/display="block"/g)).toHaveLength(2)
+    expect(render('Vec<T> is generic.<BR>Next line.')).toContain('Vec&lt;T&gt; is generic.<br/>Next line.')
+  })
+
   it('resolves local links and images against the document folder, including Windows and escaped filenames', () => {
     expect(markdownFileReference('../README.md#L12', '/project/docs/guide.md')).toEqual({ path: '/project/README.md', line: 12 })
     expect(markdownFileReference('images/a%20b.png', '/project/docs/guide.md')).toEqual({ path: '/project/docs/images/a b.png', line: null })

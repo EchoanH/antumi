@@ -2,7 +2,8 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
-import { bridgeHelloSecret, isBridgeId, isBridgeStream, type BridgeControl } from './bridge-protocol'
+import { BRIDGE_OFFLINE, bridgeHelloSecret, isBridgeId, isBridgeStream, parsedBridgeMessage, type BridgeControl } from './bridge-protocol'
+import { BridgeOffline } from './bridge-offline'
 
 // The bridge, run on the user's own server (bridge-server-main.ts, docs/MOBILE.md). It pairs a
 // phone's socket with one its computer opens for it and passes messages across unchanged; it holds
@@ -18,6 +19,7 @@ export type BridgeServerOptions = {
   records?: Record<string, BridgeRecord>
   persist?: (records: Record<string, BridgeRecord>) => void
   now?: () => number
+  offline?: BridgeOffline
   limits?: Partial<typeof LIMITS>
 }
 
@@ -49,6 +51,7 @@ export class BridgeServer {
   private readonly hits = new Map<string, number[]>()
   private readonly limits: typeof LIMITS
   private readonly now: () => number
+  private readonly offline: BridgeOffline
   private pinger: NodeJS.Timeout | null = null
   // Sockets that answered the last ping; one that did not by the next is gone.
   private readonly alive = new WeakSet<WebSocket>()
@@ -56,6 +59,7 @@ export class BridgeServer {
   constructor(private readonly options: BridgeServerOptions) {
     this.limits = { ...LIMITS, ...options.limits }
     this.now = options.now ?? Date.now
+    this.offline = options.offline ?? new BridgeOffline(this.now)
     this.records = new Map(Object.entries(options.records ?? {}))
     this.sockets = new WebSocketServer({ noServer: true, maxPayload: this.limits.maxPayload })
     this.http = createServer((request, response) => {
@@ -80,6 +84,8 @@ export class BridgeServer {
   stop(): Promise<void> {
     if (this.pinger) clearInterval(this.pinger)
     this.sockets.clients.forEach((socket) => socket.terminate())
+    this.computers.clear()
+    this.offline.stop()
     return new Promise((resolve) => this.http.close(() => resolve()))
   }
 
@@ -160,9 +166,16 @@ export class BridgeServer {
     this.hello(ws, id, () => {
       this.computers.get(id)?.close(4000, 'replaced')
       this.computers.set(id, ws)
-      ws.send(JSON.stringify({ type: 'ready' } satisfies BridgeControl))
+      const outage = this.offline.reconnect(id)
+      const ready: BridgeControl = this.offline.supported ? { type: 'ready', features: [BRIDGE_OFFLINE], outage } : { type: 'ready' }
+      ws.send(JSON.stringify(ready))
+      ws.on('message', (data, binary) => {
+        if (!binary && this.computers.get(id) === ws) this.offline.arm(id, parsedBridgeMessage(rawText(data)))
+      })
       ws.on('close', () => {
-        if (this.computers.get(id) === ws) this.computers.delete(id)
+        if (this.computers.get(id) !== ws) return
+        this.computers.delete(id)
+        this.offline.disconnected(id)
       })
     })
     ws.on('error', () => ws.terminate())

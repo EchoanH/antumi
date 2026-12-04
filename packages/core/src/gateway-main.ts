@@ -40,6 +40,7 @@ process.on('message', (raw) => {
   else if (message.type === 'answer') gateway?.answerPairing(message.pairingId, message.answer)
   else if (message.type === 'hosts') gateway?.setHosts(message.hosts)
   else if (message.type === 'bridge') gateway?.setBridge(message.bridge)
+  else if (message.type === 'bridgeArm') gateway?.armBridge(message.session, message.round, message.letters)
   else gateway?.revoke(message.deviceId)
 })
 

@@ -26,6 +26,7 @@ import { applyTitleBar } from './desktop-bridge'
 import { startInboxSeen } from './inbox-news'
 import { startNotifications } from './notifications'
 import { startDisabledAgentsMirror } from './installed-agents'
+import { startProjectColorsMirror } from './project-colors'
 import { followPreferences } from './preferences'
 import { startUnsavedEditRetries } from './unsaved-edits'
 import { startUiLanguage } from './language'
@@ -83,6 +84,7 @@ if (playground) {
   window.addEventListener('beforeunload', stopDesktopPetHost, { once: true })
   startInboxSeen()
   startDisabledAgentsMirror()
+  startProjectColorsMirror()
   startPanelWindowHost()
   startCloseBehavior()
 }

@@ -84,11 +84,46 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The backend the app installs on another Linux machine, a WSL distro or an SSH host (docs/WSL.md,
-  # docs/REMOTE.md), for each architecture a server may have. Compile on the supported baseline:
-  # node-pty compiled against a newer glibc does not load on a machine with an older one.
-  linux-backend:
+  # node-pty for the Linux backend, on the oldest glibc worth supporting (CentOS 7, glibc 2.17):
+  # the binding built with the backend would ask a server for GLIBC_2.28. Docker supplies that
+  # system, which the job's own Node 24 cannot run on (docs/WSL.md 打包).
+  linux-pty:
     needs: verify
+    name: Linux node-pty ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v6
+      # The container builds the binding from the locked package sources.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: node packages/desktop/scripts/build-linux-pty.mjs --arch ${{ matrix.arch }} --out packages/desktop/build/linux-pty
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-pty-${{ matrix.arch }}
+          path: packages/desktop/build/linux-pty/
+          if-no-files-found: error
+          retention-days: 7
+
+  # The backend the app installs on another Linux machine, a WSL distro or an SSH host (docs/WSL.md,
+  # docs/REMOTE.md), for each architecture a server may have. The container is the oldest system the
+  # smoke test runs on; the binding that ships is linux-pty's, built for an older one still.
+  linux-backend:
+    needs: [verify, linux-pty]
     name: Linux backend ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     container: ubuntu:20.04
@@ -126,9 +161,11 @@ jobs:
           node-version: '24'
       - uses: pnpm/action-setup@v6
       - run: pnpm install --frozen-lockfile
-      # On this container's glibc, whatever the cache restored: bundle-backend.mjs checks the result.
-      - run: pnpm rebuild node-pty
-      - run: node packages/desktop/scripts/bundle-backend.mjs --platform linux --linux-backend
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-pty-${{ matrix.arch }}
+          path: packages/desktop/build/linux-pty
+      - run: node packages/desktop/scripts/bundle-backend.mjs --platform linux --linux-backend --pty-binding packages/desktop/build/linux-pty/pty-linux-${{ matrix.arch }}.node
       - run: node packages/desktop/scripts/pack-linux-backend.mjs
       - run: node packages/desktop/scripts/smoke-linux-backend.mjs packages/desktop/build/linux-backend/backend-linux-${{ matrix.arch }}.tar.gz
       - uses: actions/upload-artifact@v7

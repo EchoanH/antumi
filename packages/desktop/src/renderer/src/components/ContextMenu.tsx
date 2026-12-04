@@ -360,9 +360,10 @@ export function MenuCheckboxItem({ label, checked, onSelect }: { label: string; 
   )
 }
 
-export function MenuRadioItem({ label, checked, onSelect }: { label: string; checked: boolean; onSelect: () => void }) {
+export function MenuRadioItem({ label, icon, checked, onSelect }: { label: string; icon?: ReactNode; checked: boolean; onSelect: () => void }) {
   return (
     <button type="button" role="menuitemradio" aria-checked={checked} className="menu-item" onClick={onSelect}>
+      {icon && <span className="menu-item-icon">{icon}</span>}
       <span className="menu-item-title">{label}</span>
       {checked && (
         <span className="menu-check">
