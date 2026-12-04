@@ -2,7 +2,7 @@ import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { AGENT_KINDS, type AgentKind, type LocalSkill, type LocalSkillFolder } from '@antumi/protocol'
 import { adapterOf } from './agents'
-import { parseSkillFrontmatter } from './skill-manifest'
+import { decodeSkillText, parseSkillFrontmatter } from './skill-manifest'
 
 // The user's own skills, in the folders each agent loads by itself (its adapter's globalSkillDirs):
 // what they already have, beside what Antumi installs. Only read, and only one level down, as the
@@ -23,7 +23,7 @@ async function skillsIn(dir: string): Promise<LocalSkill[]> {
     const folder = path.join(dir, name)
     // Followed: a skill linked in from elsewhere is as much the agent's.
     if (!(await stat(folder).catch(() => null))?.isDirectory()) continue
-    const text = await readFile(path.join(folder, 'SKILL.md'), 'utf8').catch(() => null)
+    const text = await readFile(path.join(folder, 'SKILL.md')).then(decodeSkillText, () => null)
     if (text === null) continue
     const fields = parseSkillFrontmatter(text)
     const description = (fields?.description ?? '').replace(/\s+/g, ' ').trim()

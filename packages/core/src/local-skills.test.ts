@@ -18,6 +18,8 @@ describe('localSkillFolders', () => {
   it('lists the skills one level down, by their frontmatter, skipping hidden folders and ones with no SKILL.md', async () => {
     const claude = path.join(root, 'claude', 'skills')
     skill(claude, 'review', '---\nname: code-review\ndescription: |\n  Reviews a diff\n  for bugs.\n---\nBody')
+    mkdirSync(path.join(claude, 'utf16'), { recursive: true })
+    writeFileSync(path.join(claude, 'utf16', 'SKILL.md'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('\r\n---\r\nname: utf16-skill\r\ndescription: Works on Windows.\r\n---\r\n', 'utf16le')]))
     skill(claude, 'bare', 'No frontmatter')
     skill(claude, '.hidden', '---\nname: hidden\n---')
     skill(claude, 'empty', null)
@@ -25,7 +27,8 @@ describe('localSkillFolders', () => {
     const folders = await localSkillFolders((agent) => (agent === 'claude' ? [claude, path.join(root, 'missing')] : []))
     expect(folders).toEqual([{ dir: claude, agents: ['claude'], skills: [
       { name: 'bare', description: '', dir: path.join(claude, 'bare') },
-      { name: 'code-review', description: 'Reviews a diff for bugs.', dir: path.join(claude, 'review') }
+      { name: 'code-review', description: 'Reviews a diff for bugs.', dir: path.join(claude, 'review') },
+      { name: 'utf16-skill', description: 'Works on Windows.', dir: path.join(claude, 'utf16') }
     ] }])
   })
 
