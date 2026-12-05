@@ -111,7 +111,6 @@ describe('CodexAppServer', () => {
     const live = replay(records)
     const logger = new CodexAppServer('stage-1', OPTIONS)
     const kept = records.flatMap((record): ChatRecord[] => {
-      logger.apply(record)
       if (record.dir !== 'in') return [record]
       const frame = logger.logged(record.frame)
       return frame === null ? [] : [{ ...record, frame }]
@@ -320,7 +319,6 @@ describe('CodexAppServer state', () => {
   it('rebuilds the same state from what it logs', () => {
     const logger = new CodexAppServer('stage-1', OPTIONS)
     const kept = records.flatMap((record): ChatRecord[] => {
-      logger.apply(record)
       if (record.dir !== 'in') return [record]
       const frame = logger.logged(record.frame)
       return frame === null ? [] : [{ ...record, frame }]

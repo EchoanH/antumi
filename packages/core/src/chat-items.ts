@@ -1,4 +1,4 @@
-import { validChatReferences, type ChatReference, type ChatItem } from '@antumi/protocol'
+import { validChatReferences, type ChatModelRequest, type ChatReference, type ChatItem } from '@antumi/protocol'
 
 // An item as a driver writes it; the book stamps the stage, revision and first-seen time.
 export type ChatItemBody = ChatItem extends infer Item
@@ -82,6 +82,11 @@ export class ChatItems {
     this.items.set(body.id, item)
     this.changed.add(body.id)
     return item
+  }
+
+  attachRequests(id: string, requests: ChatModelRequest[], at: number): void {
+    const item = this.items.get(id)
+    if (item?.kind === 'turn') this.put({ ...item, requests }, at)
   }
 
   // An imported snapshot already owns its revision, including after an atomic rewrite.

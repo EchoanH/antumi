@@ -1,5 +1,5 @@
 import { stripAnsi } from '../../ansi-text'
-import { ChatModelRequest, type ModelTokens, type WorkFailureReason } from '@antumi/protocol'
+import type { ChatModelRequest, ModelTokens, WorkFailureReason } from '@antumi/protocol'
 import { createRequestDraft, finalizeRequestDraft, recordVisibleText, visibleOutputTokens, type RequestDraft } from '../../turn-requests'
 import { z } from 'zod'
 import { browserToolKind, ChatPermissionMode, CODEX_IMAGE_GENERATION, CODEX_IMAGE_VIEW, CONTEXT_COMPACTED, hasLeadingChatReference, takeImageMarkers, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatQuestion, type ChatReference, type ChatTodo, type ChatToolStatus, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
@@ -94,8 +94,7 @@ const TurnEvent = z.looseObject({
     id: z.string(),
     status: z.string().optional(),
     error: z.looseObject({ message: z.string().optional(), codexErrorInfo: z.unknown().optional() }).nullish(),
-    durationMs: z.number().nullish(),
-    antumiRequests: z.array(ChatModelRequest).optional().catch(undefined)
+    durationMs: z.number().nullish()
   })
 })
 const ThreadEvent = z.looseObject({ thread: z.looseObject({ id: z.string() }) })
@@ -530,8 +529,7 @@ export class CodexAppServer implements ChatDriver {
   private currentRequest: (RequestDraft & { usageReported: boolean; toolSettled: boolean; steered: boolean }) | null = null
   private readonly activeToolItems = new Set<string>()
   private sawStreamDeltas = false
-  private loggedTurnRequests: ChatModelRequest[] | null = null
-  private exitRequests: ChatModelRequest[] | undefined
+  private turnRequests: Array<{ turn: string; requests: ChatModelRequest[] }> = []
   private readonly pending = new Map<string, Pending>()
   // Images an MCP result carried in its bytes and the store took, by item id, until the log names
   // them instead (withKeptImages).
@@ -618,7 +616,10 @@ export class CodexAppServer implements ChatDriver {
         this.queue.apply(record)
         break
       case 'exit':
-        this.ended(record.stderr, record.at, record.requests)
+        this.ended(record.stderr, record.at)
+        break
+      case 'requests':
+        this.items.attachRequests(record.turn, record.requests, record.at)
         break
       case 'ask':
         if (this.turn) this.contaminateRequestWithTool()
@@ -895,14 +896,6 @@ export class CodexAppServer implements ChatDriver {
       const startup = McpStartup.safeParse(parsed.data.params)
       return startup.success && this.unreachableUserMcp(startup.data) ? { method, params: { name: startup.data.name, status: startup.data.status, userMcp: true } } : null
     }
-    if (method === 'turn/completed') {
-      const requests = this.loggedTurnRequests
-      this.loggedTurnRequests = null
-      const turnEvent = TurnEvent.safeParse(parsed.data.params)
-      if (requests && turnEvent.success) {
-        return stripImageBytes({ ...parsed.data, params: { ...turnEvent.data, turn: { ...turnEvent.data.turn, antumiRequests: requests } } })
-      }
-    }
     const kept = ['thread/started', 'turn/started', 'turn/completed', 'turn/plan/updated', 'item/started', 'item/completed', 'serverRequest/resolved', 'error']
     return kept.includes(method) ? stripImageBytes(this.withKeptImages(withoutDrawnBytes(parsed.data))) : null
   }
@@ -935,10 +928,10 @@ export class CodexAppServer implements ChatDriver {
     return { ...frame, params: { ...event.data, item } }
   }
 
-  takeExitRequests(): ChatModelRequest[] | undefined {
-    const requests = this.exitRequests
-    this.exitRequests = undefined
-    return requests
+  takeTurnRequests(): Array<{ turn: string; requests: ChatModelRequest[] }> {
+    const taken = this.turnRequests
+    this.turnRequests = []
+    return taken
   }
 
   takeMessages(): StageMessage[] {
@@ -1219,7 +1212,7 @@ export class CodexAppServer implements ChatDriver {
         const reason = state === 'failed' && !limited && error?.codexErrorInfo !== 'rateLimitExceeded'
           ? providerFailure(error) ?? this.turn?.failureReason
           : undefined
-        return this.endTurn(state, message, durationMs ?? null, at, limited ? { message: message ?? this.limited, resetsAt: null } : null, reason, turn.data.turn.antumiRequests)
+        return this.endTurn(state, message, durationMs ?? null, at, limited ? { message: message ?? this.limited, resetsAt: null } : null, reason)
       }
       case 'item/started':
       case 'item/completed': {
@@ -1796,7 +1789,6 @@ export class CodexAppServer implements ChatDriver {
     this.currentRequest = null
     this.activeToolItems.clear()
     this.sawStreamDeltas = false
-    this.exitRequests = undefined
     this.state.set({ turnUsage: null })
     const params = TurnParams.safeParse(frame.params)
     // A command's turn runs in the thread's mode and leaves a waiting plan waiting.
@@ -1875,7 +1867,7 @@ export class CodexAppServer implements ChatDriver {
     return status === 'failed' && this.stopping ? 'interrupted' : status
   }
 
-  private endTurn(state: ChatTurnState, error: string | null, durationMs: number | null, at: number, limit: UsageLimitHit | null = null, failureReason?: WorkFailureReason, replayedRequests?: ChatModelRequest[]): void {
+  private endTurn(state: ChatTurnState, error: string | null, durationMs: number | null, at: number, limit: UsageLimitHit | null = null, failureReason?: WorkFailureReason): void {
     if (state !== 'completed') this.items.settleTools(state, at)
     this.stopping = false
     this.state.endTurn()
@@ -1893,9 +1885,8 @@ export class CodexAppServer implements ChatDriver {
     const id = turn ? `turn:${turn.ref}` : `turn:result-${++this.results}`
     const allRequests = [...this.completedRequests, ...(this.currentRequest ? [finalizeRequestDraft(this.currentRequest)] : [])]
     const liveRequests = this.sawStreamDeltas && allRequests.length > 0 ? allRequests : undefined
-    const requests = replayedRequests ?? liveRequests
-    this.loggedTurnRequests = liveRequests ?? null
-    this.items.put({ id, kind: 'turn', state, error, durationMs, usage: this.turnUsage, ...(failureReason && { failureReason }), ...(this.meteredRequests.length ? { metering: { models: this.meteredRequests, calls: this.meteredRequests.length, callsEstimated: true, reportedCostUsd: null } } : {}), providerRef: turn?.turnId ?? null, ...(requests ? { requests } : {}) }, at)
+    this.items.put({ id, kind: 'turn', state, error, durationMs, usage: this.turnUsage, ...(failureReason && { failureReason }), ...(this.meteredRequests.length ? { metering: { models: this.meteredRequests, calls: this.meteredRequests.length, callsEstimated: true, reportedCostUsd: null } } : {}), providerRef: turn?.turnId ?? null }, at)
+    if (liveRequests) this.turnRequests.push({ turn: id, requests: liveRequests })
     if (limit) this.items.usageLimit(id, limit, at)
     this.limited = null
     this.turnUsage = null
@@ -1926,13 +1917,9 @@ export class CodexAppServer implements ChatDriver {
     return WRITER_CONFLICT.test(stderr) || WRITER_CONFLICT.test(this.startError ?? '') ? WRITER_CONFLICT_TEXT : null
   }
 
-  private ended(stderr: string, at: number, replayedRequests?: ChatModelRequest[]): void {
+  private ended(stderr: string, at: number): void {
     if (this.exited) return
-    if (this.turn) {
-      this.endTurn('interrupted', 'Agent 已退出', null, at, null, undefined, replayedRequests)
-      this.exitRequests = !replayedRequests ? (this.loggedTurnRequests ?? undefined) : undefined
-      this.loggedTurnRequests = null
-    }
+    if (this.turn) this.endTurn('interrupted', 'Agent 已退出', null, at)
     // Subagents still at work go with the agent.
     this.items.settleTools('interrupted', at)
     // A plan left waiting goes with the agent; the next stage starts from its own messages.

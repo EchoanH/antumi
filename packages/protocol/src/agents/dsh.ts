@@ -17,7 +17,7 @@ export const dsh: AgentDescriptor = {
   defaultStartMode: 'ask',
   discussionMode: 'readOnly',
   readOnlyMode: 'readOnly',
-  capabilities: { unattended: true, bypass: true, autoMode: false, pathMentions: false, optionsWhileBusy: false, skills: true, userMcp: true, modelProviders: ['openai-chat', 'openai-responses', 'anthropic'], accounts: false, managedSteer: true },
+  capabilities: { unattended: true, bypass: true, autoMode: false, pathMentions: false, optionsWhileBusy: false, skills: true, userMcp: true, modelProviders: ['openai-chat', 'openai-responses', 'anthropic'], accounts: false, managedSteer: true, turnMetrics: { tps: true } },
   environment: {
     role: '通过 Antumi 专用 profile 运行；首次使用时准备随应用提供的运行时插件。',
     install,

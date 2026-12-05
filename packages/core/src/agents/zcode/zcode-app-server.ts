@@ -133,9 +133,7 @@ export class ZCodeAppServer implements ChatDriver {
   private serial = 0
   private turns = 0
   private turn: Turn | null = null
-  private readonly loggedTurnRequests = new Map<number, ChatModelRequest[]>()
-  private loggedPhaseRequests: ChatModelRequest[] | null = null
-  private exitRequests: ChatModelRequest[] | undefined
+  private turnRequests: Array<{ turn: string; requests: ChatModelRequest[] }> = []
   private messages: StageMessage[] = []
 
   constructor(stageId: string, private readonly options: ChatStageOptions, private readonly catalogOnly = false) {
@@ -176,7 +174,8 @@ export class ZCodeAppServer implements ChatDriver {
           this.closeTurnRequest()
         }
         break
-      case 'exit': this.ended(entry.stderr, entry.at, entry.requests); break
+      case 'exit': this.ended(entry.stderr, entry.at); break
+      case 'requests': this.items.attachRequests(entry.turn, entry.requests, entry.at); break
       case 'reply': break
     }
     if (this.snapshotRead && this.settingsRead) this.checkInitial()
@@ -214,7 +213,7 @@ export class ZCodeAppServer implements ChatDriver {
   providerSessionId(): string | null { return this.persisted ? this.sessionId : null }
   canSteer(): boolean { return Boolean(this.turn && this.turn.rowId !== null && !this.stopping) }
   queuedToSend() { return this.ready() && !this.turn && !this.changing() ? this.queue.next() : null }
-  takeExitRequests(): ChatModelRequest[] | undefined { const taken = this.exitRequests; this.exitRequests = undefined; return taken }
+  takeTurnRequests(): Array<{ turn: string; requests: ChatModelRequest[] }> { const taken = this.turnRequests; this.turnRequests = []; return taken }
   takeMessages(): StageMessage[] { const taken = this.messages; this.messages = []; return taken }
 
   explainFailure(stderr: string): string | null {
@@ -363,58 +362,9 @@ export class ZCodeAppServer implements ChatDriver {
         this.assembled.delete(wire.logicalFrameId)
         const topic = TopicFrame.safeParse(whole).data
         if (!topic) return null
-        if (topic.payload.kind === 'snapshot') {
-          const snapshot = Snapshot.safeParse(topic.payload.snapshot).data
-          if (!snapshot) return { method, params: { kind: 'complete', topic: wire.topic, logicalFrameId: wire.logicalFrameId, frame: topic } }
-          let mutated = false
-          const windowRows = snapshot.rows?.window?.map((rawRow) => {
-            const header = TurnHeaderRow.safeParse(rawRow)
-            if (header.success && header.data.state !== 'running') {
-              const antumiRequests = this.loggedTurnRequests.get(header.data.rowId)
-              if (antumiRequests) {
-                this.loggedTurnRequests.delete(header.data.rowId)
-                mutated = true
-                return { ...header.data, antumiRequests }
-              }
-            }
-            return rawRow
-          })
-          const phaseRequests = this.loggedPhaseRequests && snapshot.control?.phase && /^completed|^error$/.test(snapshot.control.phase)
-            ? this.loggedPhaseRequests
-            : null
-          if (phaseRequests) {
-            this.loggedPhaseRequests = null
-            mutated = true
-          }
-          if (!mutated) return { method, params: { kind: 'complete', topic: wire.topic, logicalFrameId: wire.logicalFrameId, frame: topic } }
-          const nextSnapshot = {
-            ...snapshot,
-            ...(windowRows ? { rows: { ...snapshot.rows, window: windowRows } } : {}),
-            ...(phaseRequests && snapshot.control ? { control: { ...snapshot.control, antumiRequests: phaseRequests } } : {})
-          }
-          return { method, params: { kind: 'complete', topic: wire.topic, logicalFrameId: wire.logicalFrameId, frame: { ...topic, payload: { kind: 'snapshot', snapshot: nextSnapshot } } } }
-        }
+        if (topic.payload.kind === 'snapshot') return { method, params: { kind: 'complete', topic: wire.topic, logicalFrameId: wire.logicalFrameId, frame: topic } }
         // Streamed text is covered by the row it completes.
-        const deltas = topic.payload.deltas
-          .filter((delta) => DeltaOp.safeParse(delta).data?.op !== 'row.delta')
-          .map((delta) => {
-            const change = RowChange.safeParse(delta)
-            const header = change.success ? TurnHeaderRow.safeParse(change.data.row) : null
-            if (header?.success && header.data.state !== 'running') {
-              const antumiRequests = this.loggedTurnRequests.get(header.data.rowId)
-              if (antumiRequests) {
-                this.loggedTurnRequests.delete(header.data.rowId)
-                return { ...change.data, row: { ...header.data, antumiRequests } }
-              }
-            }
-            const stateUpdate = StateUpdated.safeParse(delta)
-            if (stateUpdate.success && this.loggedPhaseRequests && stateUpdate.data.patch.control?.phase && /^completed|^error$/.test(stateUpdate.data.patch.control.phase)) {
-              const antumiRequests = this.loggedPhaseRequests
-              this.loggedPhaseRequests = null
-              return { ...stateUpdate.data, patch: { ...stateUpdate.data.patch, control: { ...stateUpdate.data.patch.control, antumiRequests } } }
-            }
-            return delta
-          })
+        const deltas = topic.payload.deltas.filter((delta) => DeltaOp.safeParse(delta).data?.op !== 'row.delta')
         if (!deltas.length) return null
         return { method, params: { kind: 'complete', topic: wire.topic, logicalFrameId: wire.logicalFrameId, frame: { ...topic, payload: { kind: 'deltas', deltas } } } }
       }
@@ -614,7 +564,6 @@ export class ZCodeAppServer implements ChatDriver {
     this.stopping = false
     const used = this.session.usage?.cumulative
     const cumOut = used?.outputTokens ?? 0
-    this.exitRequests = undefined
     const turn: Turn = {
       ref: message.ref,
       began: at,
@@ -941,7 +890,7 @@ export class ZCodeAppServer implements ChatDriver {
     if (window) this.state.setContext({ used: window.usedTokens, window: window.maxTokens })
     const phase = this.session.control?.phase
     if (this.turn && this.turn.rowId === null && phase && /^completed|^error$/.test(phase) && this.turnStarted) {
-      this.finish(phaseState(phase), this.lastError(), at, undefined, this.session.control?.antumiRequests)
+      this.finish(phaseState(phase), this.lastError(), at)
     }
     if (phase === 'running' || phase === 'prewarming') this.turnStarted = true
   }
@@ -1022,7 +971,6 @@ export class ZCodeAppServer implements ChatDriver {
       this.turns++
       const used = this.session.usage?.cumulative
       const cumOut = used?.outputTokens ?? 0
-      this.exitRequests = undefined
       this.turn = {
         ref: `zcode:${row.rowId}`,
         began: row.startedAt ?? at,
@@ -1121,7 +1069,7 @@ export class ZCodeAppServer implements ChatDriver {
     }, at)
   }
 
-  private finish(state: ChatTurnState, error: string | null, at: number, header?: z.infer<typeof TurnHeaderRow>, replayedRequests?: ChatModelRequest[], fromExit = false): void {
+  private finish(state: ChatTurnState, error: string | null, at: number, header?: z.infer<typeof TurnHeaderRow>): void {
     const turn = this.turn
     if (!turn) return
     this.closeTurnRequest()
@@ -1146,14 +1094,9 @@ export class ZCodeAppServer implements ChatDriver {
     const liveRequests = turn.sawRowDelta && turn.requests.length > 0
       ? turn.requests.map(finalizeRequestDraft)
       : undefined
-    const requests = replayedRequests ?? header?.antumiRequests ?? liveRequests
-    if (!fromExit && !replayedRequests && liveRequests) {
-      if (turn.rowId !== null) this.loggedTurnRequests.set(turn.rowId, liveRequests)
-      else this.loggedPhaseRequests = liveRequests
-    }
-    this.exitRequests = fromExit && !replayedRequests && liveRequests ? liveRequests : undefined
+    const id = `turn:${turn.ref}`
     this.items.put({
-      id: `turn:${turn.ref}`,
+      id,
       kind: 'turn',
       state,
       error,
@@ -1163,9 +1106,9 @@ export class ZCodeAppServer implements ChatDriver {
         // ZCode prices nothing; on a model provider or its own plan alike, only tokens are known.
         metering: { models: [{ model: turn.model, input: input + cacheRead + cacheWrite, output, cacheRead, cacheWrite, cacheWrite1h: null, costUsd: null }], calls: null, callsEstimated: false, reportedCostUsd: null }
       } : {}),
-      ...(requests ? { requests } : {}),
       ...(turn.resumed ? { resumed: true } : {})
     }, at)
+    if (liveRequests) this.turnRequests.push({ turn: id, requests: liveRequests })
     if (turn.reply) this.messages.push({ role: 'assistant', text: turn.reply, eventKey: `chat:${turn.ref}:assistant`, complete: state === 'completed' })
     this.queue.turnEnded(state)
     this.state.endTurn()
@@ -1175,7 +1118,7 @@ export class ZCodeAppServer implements ChatDriver {
     this.turn = null
   }
 
-  private ended(stderr: string, at: number, replayedRequests?: ChatModelRequest[]): void {
+  private ended(stderr: string, at: number): void {
     this.exited = true
     this.antumi.cancelAll(at)
     for (const [requestId, pending] of this.pending) {
@@ -1184,9 +1127,7 @@ export class ZCodeAppServer implements ChatDriver {
       if (item?.kind === 'question') this.items.put({ ...item, resolution: 'cancelled' }, at)
       this.pending.delete(requestId)
     }
-    this.finish(this.stopping ? 'interrupted' : 'failed', this.startError ?? (stderr.trim() || 'ZCode 进程已退出'), at, undefined, replayedRequests, true)
-    this.loggedTurnRequests.clear()
-    this.loggedPhaseRequests = null
+    this.finish(this.stopping ? 'interrupted' : 'failed', this.startError ?? (stderr.trim() || 'ZCode 进程已退出'), at)
   }
 
   private permissionModes(): string[] {

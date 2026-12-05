@@ -39,7 +39,7 @@ export const codearts: AgentDescriptor = {
   defaultStartMode: 'ask',
   discussionMode: 'readOnly',
   readOnlyMode: 'readOnly',
-  capabilities: { unattended: true, bypass: true, autoMode: false, pathMentions: false, optionsWhileBusy: false, skills: true, userMcp: true, modelProviders: [], accounts: false, managedSteer: true },
+  capabilities: { unattended: true, bypass: true, autoMode: false, pathMentions: false, optionsWhileBusy: false, skills: true, userMcp: true, modelProviders: [], accounts: false, managedSteer: true, turnMetrics: { tps: true } },
   environment: {
     role: '聊天界面经 Antumi 的桥运行它的本地服务（`codearts serve`）；没装也可以使用其他 Agent。',
     install: INSTALL,

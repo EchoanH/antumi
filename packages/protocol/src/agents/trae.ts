@@ -38,7 +38,7 @@ export const trae: AgentDescriptor = {
   discussionMode: 'plan',
   readOnlyMode: 'plan',
   unattendedModes: ['auto'],
-  capabilities: { readOnly: false, unattended: true, bypass: true, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: [], accounts: true },
+  capabilities: { readOnly: false, unattended: true, bypass: true, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: [], accounts: true, turnMetrics: { tps: true } },
   environment: {
     role: '聊天界面以 `traecli acp serve` 运行它，需要 TRAE CLI 2.0。',
     install: 'macOS / Linux：sh -c "$(curl -fsSL https://trae.cn/trae-cli/install_v2.sh)"  ·  Windows（PowerShell）：irm https://trae.cn/trae-cli/install_v2.ps1 | iex',

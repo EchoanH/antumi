@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { addedPatch, browserToolKind, ChatModelRequest, CONTEXT_COMPACTED, editPatch, takeImageMarkers, type ChatDiff, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatTurnActivity, type ChatTurnState, type ModelTokens } from '@antumi/protocol'
+import { addedPatch, browserToolKind, CONTEXT_COMPACTED, editPatch, takeImageMarkers, type ChatDiff, type ChatImage, type ChatItem, type ChatModel, type ChatModelRequest, type ChatOption, type ChatTurnActivity, type ChatTurnState, type ModelTokens } from '@antumi/protocol'
 import { createRequestDraft, finalizeRequestDraft, recordVisibleText, visibleOutputTokens, type RequestDraft } from '../../turn-requests'
 import { offeredCommand } from '../../agent-commands'
 import { AntumiRequests } from '../../antumi-requests'
@@ -21,7 +21,7 @@ const MAX_PATCH = 50_000
 // A command Antumi sends, and Pi's answer to it, which echoes its id.
 const Command = z.looseObject({ id: z.string().optional(), type: z.string(), message: z.string().optional(), streamingBehavior: z.string().optional(), provider: z.string().optional(), modelId: z.string().optional(), level: z.string().optional() })
 type Command = z.infer<typeof Command>
-const Response = z.looseObject({ type: z.literal('response'), id: z.string().optional(), command: z.string(), success: z.boolean(), data: z.unknown().optional(), error: z.string().optional(), antumiRequests: z.array(ChatModelRequest).optional().catch(undefined) })
+const Response = z.looseObject({ type: z.literal('response'), id: z.string().optional(), command: z.string(), success: z.boolean(), data: z.unknown().optional(), error: z.string().optional() })
 const Event = z.looseObject({ type: z.string() })
 const State = z.looseObject({ model: PiModel.nullish(), thinkingLevel: z.string().nullish(), sessionFile: z.string().nullish(), messageCount: z.number().optional() })
 const Models = z.looseObject({ models: z.array(PiModel) })
@@ -29,7 +29,6 @@ const Commands = z.looseObject({ commands: z.array(z.looseObject({ name: z.strin
 const Disposition = z.looseObject({ disposition: z.string() })
 const Usage = z.looseObject({ input: z.number().catch(0), output: z.number().catch(0), reasoning: z.number().optional(), cacheRead: z.number().catch(0), cacheWrite: z.number().catch(0), cost: z.looseObject({ total: z.number().catch(0) }).optional() })
 type Usage = z.infer<typeof Usage>
-const MessageTiming = z.object({ startedAt: z.number().nullable(), firstTextAt: z.number().nullable(), streamEndedAt: z.number().nullable() })
 const Block = z.looseObject({ type: z.string(), text: z.string().optional(), thinking: z.string().optional() })
 const Message = z.looseObject({
   role: z.string(),
@@ -39,8 +38,7 @@ const Message = z.looseObject({
   diagnostics: z.array(z.looseObject({ error: z.looseObject({ message: z.string() }).optional() })).optional(),
   provider: z.string().optional(),
   model: z.string().optional(),
-  usage: Usage.optional(),
-  antumiTiming: MessageTiming.optional().catch(undefined)
+  usage: Usage.optional()
 })
 const MessageEvent = z.looseObject({ message: Message })
 const MessageUpdate = z.looseObject({ assistantMessageEvent: z.looseObject({ type: z.string(), contentIndex: z.number().optional(), delta: z.string().optional() }), usage: Usage.optional() })
@@ -55,7 +53,7 @@ const ToolEvent = z.looseObject({
 })
 const UiRequest = z.looseObject({ id: z.string(), method: z.string(), message: z.string().optional(), notifyType: z.string().optional() })
 const CompactionEnd = z.looseObject({ result: z.unknown().optional(), aborted: z.boolean().optional(), errorMessage: z.string().optional() })
-const Settled = z.looseObject({ aborted: z.boolean().optional(), antumiRequests: z.array(ChatModelRequest).optional().catch(undefined) })
+const Settled = z.looseObject({ aborted: z.boolean().optional() })
 const TextBlock = z.looseObject({ type: z.literal('text'), text: z.string() })
 
 // Dialogs an extension opens wait for an answer; Antumi shows none of them, so each is put aside.
@@ -182,9 +180,7 @@ export class PiRpc implements ChatDriver {
   private turns = 0
   private stopping = false
   private turn: Turn | null = null
-  private loggedMessageTiming: z.infer<typeof MessageTiming> | null = null
-  private loggedFinishRequests: ChatModelRequest[] | null = null
-  private exitRequests: ChatModelRequest[] | undefined
+  private turnRequests: Array<{ turn: string; requests: ChatModelRequest[] }> = []
   private messages: StageMessage[] = []
 
   constructor(private readonly stageId: string, private readonly options: ChatStageOptions, private readonly catalogOnly = false) {
@@ -206,6 +202,7 @@ export class PiRpc implements ChatDriver {
       ...(record.action !== undefined ? { action: record.action } : {})
     })
     else if (record.dir === 'item') this.items.restore(record.item)
+    else if (record.dir === 'requests') this.items.attachRequests(record.turn, record.requests, record.at)
     else if (record.dir === 'ask') this.antumi.apply(record)
     else if (record.dir === 'answer') {
       // A plan put aside (see waitingPlans); any other answer is to Antumi's own question.
@@ -215,7 +212,7 @@ export class PiRpc implements ChatDriver {
       this.exited = true
       this.antumi.cancelAll(record.at)
       if (!this.ready() && this.options.resume && /session/i.test(record.stderr) && /not found|no such|does not exist|ENOENT/i.test(record.stderr)) this.lost = true
-      this.finish(this.stopping ? 'interrupted' : 'failed', this.startError ?? (record.stderr.trim() || 'Pi 进程已退出'), record.at, record.requests, false, true)
+      this.finish(this.stopping ? 'interrupted' : 'failed', this.startError ?? (record.stderr.trim() || 'Pi 进程已退出'), record.at)
       for (const requestId of [...this.plans.keys()]) this.resolvePlan(requestId, 'cancelled', null, record.at)
     }
     this.publishOptions()
@@ -245,7 +242,7 @@ export class PiRpc implements ChatDriver {
   providerSessionId(): string | null { return this.persisted ? this.sessionFile : null }
   canSteer(): boolean { return Boolean(this.turn) && !this.stopping }
   queuedToSend() { return this.ready() && !this.turn && !this.changing() ? this.queue.next() : null }
-  takeExitRequests(): ChatModelRequest[] | undefined { const taken = this.exitRequests; this.exitRequests = undefined; return taken }
+  takeTurnRequests(): Array<{ turn: string; requests: ChatModelRequest[] }> { const taken = this.turnRequests; this.turnRequests = []; return taken }
   takeMessages(): StageMessage[] { const taken = this.messages; this.messages = []; return taken }
   waitingPlans(): string[] { return this.turn ? [] : [...this.plans.keys()] }
 
@@ -357,33 +354,20 @@ export class PiRpc implements ChatDriver {
       case 'message_start':
         return MessageEvent.safeParse(frame).data?.message.role === 'assistant' ? { type: 'message_start', message: { role: 'assistant' } } : null
       case 'message_end': {
-        const timing = this.loggedMessageTiming
-        this.loggedMessageTiming = null
         const message = MessageEvent.safeParse(frame).data?.message
         // The system prompt and every tool result: the tools' own events carry what the chat shows.
         if (!message || (message.role !== 'assistant' && message.role !== 'user')) return null
-        const antumiTiming = message.role === 'assistant' ? (timing ?? message.antumiTiming) : undefined
-        return { type: 'message_end', message: { ...message, ...(antumiTiming ? { antumiTiming } : {}), content: typeof message.content === 'string' ? message.content : (message.content ?? []).map(({ type, text, thinking }) => ({ type, ...(text !== undefined ? { text } : {}), ...(thinking !== undefined ? { thinking } : {}) })) } }
-      }
-      case 'agent_settled': {
-        const requests = this.loggedFinishRequests
-        this.loggedFinishRequests = null
-        if (!requests || typeof frame !== 'object' || frame === null) return stripImageBytes(kept ?? frame)
-        return stripImageBytes({ ...frame, antumiRequests: requests })
+        return { type: 'message_end', message: { ...message, content: typeof message.content === 'string' ? message.content : (message.content ?? []).map(({ type, text, thinking }) => ({ type, ...(text !== undefined ? { text } : {}), ...(thinking !== undefined ? { thinking } : {}) })) } }
       }
       case 'extension_ui_request': {
         const method = UiRequest.safeParse(frame).data?.method
         return method && (DIALOGS.has(method) || method === 'notify') ? frame : null
       }
       case 'response': {
-        const response = Response.safeParse(frame).data
-        const requests = this.loggedFinishRequests
-        this.loggedFinishRequests = null
+        const command = Response.safeParse(frame).data?.command
         // What is read of the bulky answers; the rest go as they are.
-        if (response?.command === 'get_messages' || response?.command === 'get_session_stats') return null
-        const target = kept ?? frame
-        if (!requests || typeof target !== 'object' || target === null) return stripImageBytes(target)
-        return stripImageBytes({ ...target, antumiRequests: requests })
+        if (command === 'get_messages' || command === 'get_session_stats') return null
+        return stripImageBytes(kept ?? frame)
       }
       default:
         return stripImageBytes(kept ?? frame)
@@ -414,9 +398,6 @@ export class PiRpc implements ChatDriver {
 
   private open(ref: string, request: string | null, message: string, images: readonly ChatImage[], at: number): void {
     this.stopping = false
-    this.loggedMessageTiming = null
-    this.loggedFinishRequests = null
-    this.exitRequests = undefined
     this.turn = { ref, began: at, request, mode: this.mode, messages: 0, reply: '', pendingMessage: false, stopReason: null, error: null, models: new Map(), calls: 0, requests: [], currentRequest: null, sawStream: false }
     this.state.set({ turnUsage: null })
     this.items.put({ id: `u:${ref}`, kind: 'user', text: message, images: [...images] }, at)
@@ -497,26 +478,24 @@ export class PiRpc implements ChatDriver {
       case 'agent_settled': {
         const turn = this.turn
         if (!turn) return
-        const settled = Settled.safeParse(raw).data
-        const replayedRequests = settled?.antumiRequests
         if (this.stopping) {
-          this.finish('interrupted', null, at, replayedRequests, true)
+          this.finish('interrupted', null, at)
           return
         }
         if (turn.error) {
-          this.finish('failed', turn.error, at, replayedRequests, true)
+          this.finish('failed', turn.error, at)
           return
         }
         const truncated = turn.stopReason === 'length'
-        if (truncated || turn.stopReason === 'aborted' || settled?.aborted === true || turn.pendingMessage) {
-          this.finish('interrupted', truncated ? '输出达到长度上限' : '回复未完成', at, replayedRequests, true)
+        if (truncated || turn.stopReason === 'aborted' || Settled.safeParse(raw).data?.aborted === true || turn.pendingMessage) {
+          this.finish('interrupted', truncated ? '输出达到长度上限' : '回复未完成', at)
           this.items.notice('warning', truncated ? '回复达到输出长度上限已被截断，可重新连接并重试。' : '回复未完成即中断，可重新连接并重试。', at, {
             id: `pi-incomplete:${turn.ref}`,
             action: { kind: 'retryTurn', userItemId: `u:${turn.ref}` }
           })
           return
         }
-        this.finish('completed', null, at, replayedRequests, true)
+        this.finish('completed', null, at)
         if (turn.mode === 'plan' && turn.reply.trim()) this.offerPlan(turn, at)
         return
       }
@@ -558,7 +537,7 @@ export class PiRpc implements ChatDriver {
       if (request.type === 'prompt') {
         const steer = this.steering.get(id)
         if (steer) { this.steered(id, error, at); return }
-        if (this.turn?.request === id) this.finish(this.stopping ? 'interrupted' : 'failed', this.explainFailure(error) ?? error, at, response.antumiRequests, true)
+        if (this.turn?.request === id) this.finish(this.stopping ? 'interrupted' : 'failed', this.explainFailure(error) ?? error, at)
       }
       return
     }
@@ -610,7 +589,7 @@ export class PiRpc implements ChatDriver {
         const steer = this.steering.get(id)
         if (steer) { this.steered(id, null, at, disposition === 'started'); return }
         // A command Pi ran itself, without the model: the turn is over.
-        if (disposition === 'handled' && this.turn?.request === id) this.finish('completed', null, at, response.antumiRequests, true)
+        if (disposition === 'handled' && this.turn?.request === id) this.finish('completed', null, at)
         return
       }
     }
@@ -757,25 +736,13 @@ export class PiRpc implements ChatDriver {
       hadThinking,
       hadToolCall
     })
-    if (message.antumiTiming) {
-      turn.sawStream = true
-      this.loggedMessageTiming = null
+    if (turn.sawStream) {
       turn.requests.push({
-        startedAt: message.antumiTiming.startedAt,
-        firstTextAt: message.antumiTiming.firstTextAt,
-        streamEndedAt: message.antumiTiming.streamEndedAt,
-        outputTokens
-      })
-    } else if (turn.sawStream) {
-      const timing = {
         startedAt: turn.currentRequest?.startedAt ?? null,
         firstTextAt: turn.currentRequest?.firstTextAt ?? null,
-        streamEndedAt: turn.currentRequest?.streamEndedAt ?? null
-      }
-      this.loggedMessageTiming = timing
-      turn.requests.push({ ...timing, outputTokens })
-    } else {
-      this.loggedMessageTiming = null
+        streamEndedAt: turn.currentRequest?.streamEndedAt ?? null,
+        outputTokens
+      })
     }
     turn.currentRequest = null
     const usage = message.usage
@@ -847,21 +814,18 @@ export class PiRpc implements ChatDriver {
     }
   }
 
-  private finish(state: ChatTurnState, error: string | null, at: number, replayedRequests?: ChatModelRequest[], fromLoggedFrame = false, fromExit = false): void {
+  private finish(state: ChatTurnState, error: string | null, at: number): void {
     const turn = this.turn
     if (!turn) return
     for (const item of this.items.list()) if ((item.kind === 'assistant' || item.kind === 'reasoning') && item.streaming) this.items.put({ ...item, streaming: false }, at)
     this.items.settleTools(state === 'failed' ? 'failed' : 'interrupted', at)
-    const hadOpenStreamed = turn.sawStream && turn.currentRequest !== null
-    if (hadOpenStreamed && turn.currentRequest) {
+    if (turn.sawStream && turn.currentRequest) {
       turn.requests.push(finalizeRequestDraft(turn.currentRequest))
       turn.currentRequest = null
     }
-    const liveRequests = turn.requests.length > 0 ? turn.requests : undefined
-    const requests = replayedRequests ?? liveRequests
-    this.loggedFinishRequests = fromLoggedFrame && !replayedRequests && hadOpenStreamed && liveRequests ? liveRequests : null
-    this.exitRequests = fromExit && !replayedRequests && hadOpenStreamed && liveRequests ? liveRequests : undefined
-    this.items.put({ id: `turn:${turn.ref}`, kind: 'turn', state, error, durationMs: at - turn.began, ...this.metering(turn), ...(requests ? { requests } : {}) }, at)
+    const id = `turn:${turn.ref}`
+    this.items.put({ id, kind: 'turn', state, error, durationMs: at - turn.began, ...this.metering(turn) }, at)
+    if (turn.requests.length > 0) this.turnRequests.push({ turn: id, requests: turn.requests })
     if (turn.reply) this.messages.push({ role: 'assistant', text: turn.reply, eventKey: `chat:${turn.ref}:assistant`, complete: state === 'completed' })
     this.queue.turnEnded(state)
     this.state.endTurn()

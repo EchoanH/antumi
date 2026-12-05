@@ -35,7 +35,8 @@ export type ChatRecord =
   // before restores a failed send to its original position without clearing the queue; move
   // reorders without releasing it.
   | { dir: 'queue'; at: number; text: string | null; ref?: string; images?: ChatImage[]; references?: ChatReference[]; release?: boolean; held?: boolean; before?: string; move?: 'up' | 'down'; edit?: boolean; deliveryAttempt?: string; literalSlashPrompt?: boolean }
-  | { dir: 'exit'; at: number; code: number | null; stderr: string; requests?: ChatModelRequest[] }
+  | { dir: 'exit'; at: number; code: number | null; stderr: string }
+  | { dir: 'requests'; at: number; turn: string; requests: ChatModelRequest[] }
   // An item as another record showed it: a session run outside Antumi, imported.
   | { dir: 'item'; at: number; item: ChatItem }
   // Antumi asked the user something mid-chat (the site its browser may open), and what they answered.
@@ -192,8 +193,8 @@ export interface ChatDriver {
   // What of an incoming frame to keep in the log, or null for nothing: streamed deltas are
   // covered by the frames that complete them.
   logged(frame: unknown): unknown | null
-  // Streamed model-request metrics collected before an unexpected process exit, for the exit log line.
-  takeExitRequests?(): ChatModelRequest[] | undefined
+  // Per-request timing and token counts for turns settled since the last call.
+  takeTurnRequests?(): Array<{ turn: string; requests: ChatModelRequest[] }>
   // Messages seen since the last call.
   takeMessages(): StageMessage[]
   // What the agent reported about its limits since the last call. Only live frames carry it:

@@ -1,10 +1,13 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { turnPerformance, type ChatItem } from '@antumi/protocol'
+import { AttachmentStore } from './attachment-store'
 import type { ChatDriver, ChatRecord, ChatStageOptions } from './chat-driver'
+import { ChatHost, type ChatStage } from './chat-host'
 import { ChatLog } from './chat-log'
+import { fakeChatDaemon } from './fake-chat-agent'
 import { AcpDriver } from './agents/acp/acp-driver'
 import type { AcpDialect } from './agents/acp/acp-dialect'
 import { ClaudeStream } from './agents/claude/claude-stream'
@@ -30,26 +33,33 @@ function turnsOf(driver: ChatDriver): Array<Extract<ChatItem, { kind: 'turn' }>>
 
 function runAndReplay<D extends ChatDriver>(
   make: () => D,
-  records: readonly ChatRecord[]
+  records: readonly ChatRecord[],
+  options: { statelessLogged?: boolean } = {}
 ): { live: D; replayed: D } {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'antumi-perf-'))
   tempDirs.push(dir)
   const log = ChatLog.of(dir, 'conv-1', 'stage-1')
   const live = make()
+  const stateless = options.statelessLogged !== false ? make() : null
   for (const record of records) {
     live.apply(record)
     if (record.dir === 'in') {
       const kept = live.logged(record.frame)
+      if (stateless) expect(stateless.logged(record.frame)).toEqual(kept)
       if (kept !== null) log.append([{ dir: 'in', at: record.at, frame: kept }])
-    } else if (record.dir === 'exit') {
-      const requests = live.takeExitRequests?.()
-      log.append([requests?.length ? { ...record, requests } : record])
     } else {
       log.append([record])
     }
+    for (const entry of live.takeTurnRequests?.() ?? []) {
+      const reqRecord: ChatRecord = { dir: 'requests', at: record.at, turn: entry.turn, requests: entry.requests }
+      log.append([reqRecord])
+      live.apply(reqRecord)
+    }
   }
+  const persisted = log.read().records
+  expect(JSON.stringify(persisted.filter((r) => r.dir === 'in'))).not.toContain('antumiRequests')
   const replayed = make()
-  for (const record of log.read().records) replayed.apply(record)
+  for (const record of persisted) replayed.apply(record)
   return { live, replayed }
 }
 
@@ -254,7 +264,7 @@ describe('request-level TTFB and TPS collection and ChatLog replay', () => {
       { dir: 'in', at: 2800, frame: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'ses-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Part 2' } } } } },
       { dir: 'in', at: 2810, frame: { jsonrpc: '2.0', id: 'plain-prompt-2', result: { stopReason: 'end_turn', usage: { inputTokens: 0, outputTokens: 0, thoughtTokens: 0 } } } }
     ]
-    const { live: plainLive, replayed: plainReplayed } = runAndReplay(() => new AcpDriver(plainAcpDialect, 'stage-1', OPTIONS), cursorLike)
+    const { live: plainLive, replayed: plainReplayed } = runAndReplay(() => new AcpDriver(plainAcpDialect, 'stage-1', OPTIONS), cursorLike, { statelessLogged: false })
     const plainTurns = turnsOf(plainLive)
     expect(turnsOf(plainReplayed)).toEqual(plainTurns)
     expect(turnPerformance(plainTurns[0]!)).toEqual({ ttfbMs: null, tps: null, requests: [{ index: 1, ttfbMs: null, streamMs: 500, outputTokens: null, tps: null }] })
@@ -269,7 +279,7 @@ describe('request-level TTFB and TPS collection and ChatLog replay', () => {
       { dir: 'in', at: 6200, frame: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'ses-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'here.' } } } } },
       { dir: 'in', at: 6210, frame: { jsonrpc: '2.0', id: 'opencode-prompt-1', result: { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 300 } } } }
     ]
-    const { live: ocLive } = runAndReplay(() => new AcpDriver(opencodeDialect, 'stage-1', OPTIONS), openCodeRecords)
+    const { live: ocLive } = runAndReplay(() => new AcpDriver(opencodeDialect, 'stage-1', OPTIONS), openCodeRecords, { statelessLogged: false })
     expect(turnPerformance(turnsOf(ocLive)[0]!)).toEqual({
       ttfbMs: null,
       tps: null,
@@ -286,7 +296,7 @@ describe('request-level TTFB and TPS collection and ChatLog replay', () => {
       { dir: 'in', at: 4500, frame: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'ses-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'is /repo.' } } } } },
       { dir: 'in', at: 4510, frame: { jsonrpc: '2.0', id: 'trae-prompt-1', result: { stopReason: 'end_turn', usage: { inputTokens: 80, outputTokens: 70, thoughtTokens: 10 }, _meta: { '_trae/tokenUsage': { last: { outputTokens: 35, thoughtTokens: 5 } } } } } }
     ]
-    const { live: trLive, replayed: trReplayed } = runAndReplay(() => new AcpDriver(traeDialect, 'stage-1', OPTIONS), traeRecords)
+    const { live: trLive, replayed: trReplayed } = runAndReplay(() => new AcpDriver(traeDialect, 'stage-1', OPTIONS), traeRecords, { statelessLogged: false })
     expect(turnsOf(trReplayed)).toEqual(turnsOf(trLive))
     expect(turnPerformance(turnsOf(trLive)[0]!)).toEqual({
       ttfbMs: null,
@@ -460,7 +470,7 @@ describe('request-level TTFB and TPS collection and ChatLog replay', () => {
       requests: [{ index: 1, ttfbMs: null, streamMs: 1000, outputTokens: null, tps: null }]
     })
 
-    // 2. ZCode turn finished via snapshot preserves antumiRequests on replay
+    // 2. ZCode turn finished via snapshot preserves requests via ChatLog requests record on replay
     const topic = (payload: unknown, toSeq: number) => ({
       method: 'v4/conversation/frame',
       params: { wireVersion: 3, kind: 'complete', topic: 'conversation/sess_snap', logicalFrameId: `lf-${toSeq}`, frame: { topic: 'conversation/sess_snap', subscriptionId: 's', fromSeq: toSeq - 1, toSeq, payload } }
@@ -508,6 +518,86 @@ describe('request-level TTFB and TPS collection and ChatLog replay', () => {
       ttfbMs: null,
       tps: null,
       requests: [{ index: 1, ttfbMs: null, streamMs: 500, outputTokens: null, tps: null }]
+    })
+  })
+
+  it('ChatHost: writes standalone requests records to ChatLog for normal turns and process exits without mutating wire frames', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'antumi-perf-host-'))
+    tempDirs.push(root)
+    mkdirSync(path.join(root, 'attachments'))
+    const attachments = new AttachmentStore(path.join(root, 'attachments'))
+    const daemon = fakeChatDaemon()
+    let clock = 1000
+    const stage: ChatStage = {
+      conversationId: 'conv-host',
+      stageId: 'stage-host',
+      agent: 'claude',
+      options: { cwd: '/repo', extraDirs: [], resume: null }
+    }
+    const host = new ChatHost(
+      daemon,
+      root,
+      attachments,
+      { items: () => {}, delta: () => {}, messages: () => {}, provider: () => {}, activity: () => {}, offset: () => {}, usage: () => {} },
+      () => clock
+    )
+    daemon.deliver = (event) => {
+      if (event.event === 'data') host.handleData(event.sessionId, event.offset, event.data)
+      if (event.event === 'exit') host.handleExit(event.sessionId, event.exitCode)
+    }
+    const { sessionId } = await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: '/repo', env: {} })
+    await host.open(stage, sessionId, 0, true)
+    daemon.reply = () => {}
+
+    // Turn 1: completes normally
+    clock = 2000
+    await host.send(stage.conversationId, 'first')
+    clock = 2500
+    daemon.emit(sessionId, { type: 'stream_event', parent_tool_use_id: null, ttft_ms: 300, event: { type: 'message_start', message: { id: 'm1', usage: { output_tokens: 0 } } } })
+    clock = 2600
+    daemon.emit(sessionId, { type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Hello ' } } })
+    clock = 3600
+    daemon.emit(sessionId, { type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'world!' } } })
+    clock = 3610
+    daemon.emit(sessionId, { type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_delta', usage: { output_tokens: 50, output_tokens_details: { thinking_tokens: 10 } } } })
+    clock = 3620
+    daemon.emit(sessionId, { type: 'assistant', parent_tool_use_id: null, message: { id: 'm1', model: 'claude-sonnet-4-6', content: [{ type: 'text', text: 'Hello world!' }], usage: { input_tokens: 20, output_tokens: 50 } } })
+    clock = 3630
+    daemon.emit(sessionId, { type: 'result', subtype: 'success', is_error: false, duration_ms: 1630, usage: { input_tokens: 20, output_tokens: 50 } })
+
+    // Turn 2: interrupted by unexpected process exit after streaming first text
+    clock = 5000
+    await host.send(stage.conversationId, 'second')
+    clock = 5400
+    daemon.emit(sessionId, { type: 'stream_event', parent_tool_use_id: null, ttft_ms: 250, event: { type: 'message_start', message: { id: 'm2', usage: { output_tokens: 0 } } } })
+    clock = 5500
+    daemon.emit(sessionId, { type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Partial' } } })
+    clock = 5800
+    host.handleExit(sessionId, 1)
+
+    const logRecords = ChatLog.of(root, stage.conversationId, stage.stageId).read().records
+    const requestRecords = logRecords.filter((r): r is Extract<ChatRecord, { dir: 'requests' }> => r.dir === 'requests')
+    expect(requestRecords).toHaveLength(2)
+    expect(JSON.stringify(logRecords.filter((r) => r.dir === 'in' || r.dir === 'exit'))).not.toContain('antumiRequests')
+
+    // Fresh ChatHost reading the ended stage from disk reconstructs identical turn.requests
+    const restarted = new ChatHost(
+      daemon,
+      root,
+      attachments,
+      { items: () => {}, delta: () => {}, messages: () => {}, provider: () => {}, activity: () => {}, offset: () => {}, usage: () => {} }
+    )
+    const turns = restarted.items({ ...stage, ended: true }).filter((item): item is Extract<ChatItem, { kind: 'turn' }> => item.kind === 'turn')
+    expect(turns).toHaveLength(2)
+    expect(turnPerformance(turns[0]!)).toEqual({
+      ttfbMs: 400,
+      tps: 40,
+      requests: [{ index: 1, ttfbMs: 400, streamMs: 1000, outputTokens: 40, tps: 40 }]
+    })
+    expect(turnPerformance(turns[1]!)).toEqual({
+      ttfbMs: 350,
+      tps: null,
+      requests: [{ index: 1, ttfbMs: 350, streamMs: null, outputTokens: null, tps: null }]
     })
   })
 })

@@ -31,7 +31,7 @@ export const hermes: AgentDescriptor = {
   discussionMode: 'ask',
   readOnlyMode: 'ask',
   unattendedModes: ['auto'],
-  capabilities: { readOnly: false, unattended: true, bypass: false, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: [], accounts: false },
+  capabilities: { readOnly: false, unattended: true, bypass: false, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: [], accounts: false, turnMetrics: { tps: true } },
   environment: {
     role: '聊天界面以 `hermes acp` 运行它，使用 Hermes 已配置的模型服务商凭证。',
     install: '安装 Hermes Agent：见 github.com/NousResearch/hermes-agent 顶部安装脚本',

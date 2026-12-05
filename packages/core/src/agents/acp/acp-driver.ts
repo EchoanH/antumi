@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { addedPatch, CHAT_PERMISSION_MODES, ChatPermissionMode, CONTEXT_COMPACTED, editPatch, RESERVED_MCP_SERVER_NAME, takeImageMarkers, type ChatReference, type ChatQueued, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
+import { addedPatch, CHAT_PERMISSION_MODES, ChatPermissionMode, CONTEXT_COMPACTED, editPatch, RESERVED_MCP_SERVER_NAME, takeImageMarkers, type ChatModelRequest, type ChatReference, type ChatQueued, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
 import { ChatItems, clip } from '../../chat-items'
 import { StageState } from '../../chat-stage-state'
 import { ChatQueue } from '../../chat-queue'
@@ -247,6 +247,7 @@ export class AcpDriver implements ChatDriver {
     plan?: boolean
   } | null = null
   private lastTurnState: ChatTurnState | null = null
+  private turnRequests: Array<{ turn: string; requests: ChatModelRequest[] }> = []
   private messages: StageMessage[] = []
   private execution: { text: string; images: ChatImage[]; ref: string; references?: ChatReference[] } | null = null
   private subagents = new Map<string, Subagent>()
@@ -347,6 +348,7 @@ export class AcpDriver implements ChatDriver {
       }
     }
     else if (record.dir === 'item') this.items.restore(record.item)
+    else if (record.dir === 'requests') this.items.attachRequests(record.turn, record.requests, record.at)
     else if (record.dir === 'exit') {
       this.exited = true
       this.antumi.cancelAll(record.at)
@@ -457,6 +459,7 @@ export class AcpDriver implements ChatDriver {
     return { wire, logged: rpc(id, method, params([{ type: 'text', text }])) }
   }
   queuedToSend() { return this.ready() && !this.turn && !this.changing() ? this.execution ?? this.queue.next() : null }
+  takeTurnRequests(): Array<{ turn: string; requests: ChatModelRequest[] }> { const taken = this.turnRequests; this.turnRequests = []; return taken }
   takeMessages(): StageMessage[] { const taken = this.messages; this.messages = []; return taken }
 
   supportsImageInput(): boolean { return this.images }
@@ -1737,7 +1740,9 @@ export class AcpDriver implements ChatDriver {
     this.cancelPending(at)
     for (const item of this.items.list()) if ((item.kind === 'assistant' || item.kind === 'reasoning') && item.streaming) this.items.put({ ...item, streaming: false }, at)
     this.items.settleTools(state === 'failed' ? 'failed' : 'interrupted', at)
-    this.items.put({ id: `turn:${turn.ref}`, kind: 'turn', state, error, durationMs: at - turn.began, ...used, ...(requests ? { requests } : {}) }, at)
+    const id = `turn:${turn.ref}`
+    this.items.put({ id, kind: 'turn', state, error, durationMs: at - turn.began, ...used }, at)
+    if (requests) this.turnRequests.push({ turn: id, requests })
     const limit = state === 'failed' && error ? this.dialect.usageLimit?.(error) ?? null : null
     if (limit) this.items.usageLimit(`turn:${turn.ref}`, { message: error, resetsAt: limit.resetsAt }, at)
     if (turn.text) this.messages.push({ role: 'assistant', text: turn.text, eventKey: `chat:${turn.ref}:assistant`, complete: state === 'completed' })

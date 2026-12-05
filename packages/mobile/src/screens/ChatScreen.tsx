@@ -100,7 +100,7 @@ function ItemView({ item, conversation }: { item: ChatItem; conversation: Conver
     case 'question': return <RequestLine item={item} />
     case 'notice': return <ChatNotice item={item} conversationId={conversation.id} />
     case 'usageLimit': return <UsageLimitLine item={item} />
-    case 'turn': return <TurnEnd item={item} />
+    case 'turn': return <TurnEnd item={item} agent={conversation.agent} />
     case 'todos': return <TodosCard item={item} />
     default: return null
   }

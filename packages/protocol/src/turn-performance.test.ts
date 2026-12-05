@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { agentDescriptor } from './agents'
 import { ChatItem } from './chat'
-import { evaluateModelRequest, formatTps, formatTtfb, turnPerformance } from './turn-performance'
+import { evaluateModelRequest, formatTps, formatTtfb, shouldShowTurnPerformance, turnPerformance, turnPerformanceVisibility } from './turn-performance'
 
 describe('turnPerformance', () => {
   it('computes TTFB and streaming TPS for a normal streamed request', () => {
@@ -95,5 +96,60 @@ describe('turnPerformance', () => {
     expect(formatTps(0, empty)).toBe('暂无数据')
     expect(formatTps(0.05, empty)).toBe('0.05 tokens/s')
     expect(formatTps(64.26, empty)).toBe('64.3 tokens/s')
+  })
+
+  it('hides the entire row when requests are absent or unsupported, and hides metrics an agent cannot report', () => {
+    const claudeMetrics = agentDescriptor('claude').capabilities.turnMetrics
+    const codexMetrics = agentDescriptor('codex').capabilities.turnMetrics
+    const cursorMetrics = agentDescriptor('cursor').capabilities.turnMetrics
+    const qoderMetrics = agentDescriptor('qoder').capabilities.turnMetrics
+
+    expect(claudeMetrics).toEqual({ ttfb: true, tps: true })
+    expect(codexMetrics).toEqual({ tps: true })
+    expect(cursorMetrics).toBeUndefined()
+    expect(qoderMetrics).toBeUndefined()
+
+    // Historical or imported turn without requests -> hidden everywhere
+    expect(turnPerformanceVisibility({ state: 'completed' }, claudeMetrics)).toEqual({
+      visible: false,
+      showTtfb: false,
+      showTps: false
+    })
+    expect(shouldShowTurnPerformance({ state: 'completed', requests: [] }, claudeMetrics)).toBe(false)
+
+    // Agents without turnMetrics capabilities (Cursor, Kimi, Qoder, etc.) -> strictly hidden even if non-null numbers appear
+    const noMetricRequests = [{ startedAt: null, firstTextAt: 100, streamEndedAt: 600, outputTokens: null }]
+    const unexpectedNumbers = [{ startedAt: 50, firstTextAt: 100, streamEndedAt: 600, outputTokens: 25 }]
+    expect(turnPerformanceVisibility({ state: 'completed', requests: noMetricRequests }, cursorMetrics)).toEqual({
+      visible: false,
+      showTtfb: false,
+      showTps: false
+    })
+    expect(turnPerformanceVisibility({ state: 'completed', requests: unexpectedNumbers }, qoderMetrics)).toEqual({
+      visible: false,
+      showTtfb: false,
+      showTps: false
+    })
+
+    // TPS-only agent (Codex, Pi, ZCode, OpenCode, TRAE): never shows TTFB, shows TPS (or fallback when this turn lacked it)
+    expect(turnPerformanceVisibility({ state: 'completed', requests: noMetricRequests }, codexMetrics)).toEqual({
+      visible: true,
+      showTtfb: false,
+      showTps: true
+    })
+
+    // Claude Code: shows both TTFB and TPS when requests exist
+    expect(turnPerformanceVisibility({ state: 'completed', requests: noMetricRequests }, claudeMetrics)).toEqual({
+      visible: true,
+      showTtfb: true,
+      showTps: true
+    })
+
+    // Failed/interrupted turn with a single unmeasured request -> hidden
+    expect(turnPerformanceVisibility({ state: 'interrupted', requests: noMetricRequests }, claudeMetrics)).toEqual({
+      visible: false,
+      showTtfb: false,
+      showTps: false
+    })
   })
 })

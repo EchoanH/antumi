@@ -251,11 +251,18 @@ describe('turn performance metrics (TTFB & TPS)', () => {
     expect(compactHtml).not.toContain('输出速度')
   })
 
-  it('shows 暂无数据 without throwing on legacy turns or turns missing tokens or streaming duration', () => {
+  it('hides the entire row on legacy turns without requests, and shows 暂无数据 only on supported metrics that were not computed', () => {
     const items: ChatItem[] = [
       message('u:legacy', '旧会话'),
       { kind: 'assistant', id: 'a:legacy', stageId: 'first', revision: 0, at: 2, text: '旧回复', streaming: false },
-      { kind: 'turn', id: 'turn:legacy', stageId: 'first', revision: 0, at: 3, state: 'completed', error: null, durationMs: 1200 },
+      { kind: 'turn', id: 'turn:legacy', stageId: 'first', revision: 0, at: 3, state: 'completed', error: null, durationMs: 1200 }
+    ]
+    useChat.setState({ [conversation.id]: { items, before: null } }, true)
+    const legacyHtml = render()
+    expect(legacyHtml).not.toContain('首字耗时')
+    expect(legacyHtml).not.toContain('输出速度')
+
+    const partialItems: ChatItem[] = [
       message('u:notok', '无 token 统计'),
       { kind: 'assistant', id: 'a:notok', stageId: 'first', revision: 0, at: 5, text: '新回复', streaming: false },
       {
@@ -263,22 +270,52 @@ describe('turn performance metrics (TTFB & TPS)', () => {
         requests: [{ startedAt: 4000, firstTextAt: 5250, streamEndedAt: 5250, outputTokens: null }]
       }
     ]
-    useChat.setState({ [conversation.id]: { items, before: null } }, true)
-    const html = render()
-    expect(html).toContain('首字耗时 暂无数据')
-    expect(html).toContain('首字耗时 1.3 秒')
-    expect(html.match(/输出速度 暂无数据/g)).toHaveLength(2)
-    expect(html).not.toContain('0.0 tokens/s')
+    useChat.setState({ [conversation.id]: { items: partialItems, before: null } }, true)
+    const partialHtml = render()
+    expect(partialHtml).toContain('首字耗时 1.3 秒')
+    expect(partialHtml).toContain('输出速度 暂无数据')
+    expect(partialHtml).not.toContain('0.0 tokens/s')
+  })
+
+  it('omits TTFB on TPS-only agents (Codex) and hides the entire row on agents without usage metrics (Cursor)', () => {
+    const codexItems: ChatItem[] = [
+      message('u:codex', '写个脚本'),
+      { kind: 'assistant', id: 'a:codex', stageId: 'first', revision: 0, at: 2, text: '已完成。', streaming: false },
+      {
+        kind: 'turn', id: 'turn:codex', stageId: 'first', revision: 0, at: 3, state: 'completed', error: null, durationMs: 2000,
+        requests: [{ startedAt: null, firstTextAt: 1000, streamEndedAt: 2000, outputTokens: 60 }]
+      }
+    ]
+    useChat.setState({ [conversation.id]: { items: codexItems, before: null } }, true)
+    const codexHtml = render({ ...conversation, agent: 'codex' })
+    expect(codexHtml).not.toContain('首字耗时')
+    expect(codexHtml).toContain('输出速度 60.0 tokens/s')
+
+    const cursorItems: ChatItem[] = [
+      message('u:cursor', '你好'),
+      { kind: 'assistant', id: 'a:cursor', stageId: 'first', revision: 0, at: 2, text: '你好！', streaming: false },
+      {
+        kind: 'turn', id: 'turn:cursor', stageId: 'first', revision: 0, at: 3, state: 'completed', error: null, durationMs: 1500,
+        requests: [{ startedAt: null, firstTextAt: 1000, streamEndedAt: 2000, outputTokens: null }]
+      }
+    ]
+    useChat.setState({ [conversation.id]: { items: cursorItems, before: null } }, true)
+    const cursorHtml = render({ ...conversation, agent: 'cursor' })
+    expect(cursorHtml).not.toContain('首字耗时')
+    expect(cursorHtml).not.toContain('输出速度')
   })
 
   it('omits redundant empty 暂无数据 metrics on failed or interrupted turns without recorded metrics', () => {
     const items: ChatItem[] = [
       message('u:fail', '报错回合'),
-      { kind: 'turn', id: 'turn:fail', stageId: 'first', revision: 0, at: 2, state: 'failed', error: 'API Error', durationMs: 300 }
+      {
+        kind: 'turn', id: 'turn:fail', stageId: 'first', revision: 0, at: 2, state: 'failed', error: 'API Error', durationMs: 300,
+        requests: [{ startedAt: 1000, firstTextAt: null, streamEndedAt: null, outputTokens: null }]
+      }
     ]
     useChat.setState({ [conversation.id]: { items, before: null } }, true)
     const html = render()
-    expect(html).not.toContain('首字耗时 暂无数据')
-    expect(html).not.toContain('输出速度 暂无数据')
+    expect(html).not.toContain('首字耗时')
+    expect(html).not.toContain('输出速度')
   })
 })

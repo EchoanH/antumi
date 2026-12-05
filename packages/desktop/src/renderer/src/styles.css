@@ -7234,7 +7234,7 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .copy-button.copy-button-text svg { width: 12px; height: 12px; }
 
 /* A message's own actions, showing when the pointer is over it. */
-.chat-message-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-height: 22px; margin-top: 2px; opacity: 0; transition: opacity 0.12s; }
+.chat-message-actions { display: flex; align-items: center; gap: 2px; height: 22px; margin-top: 2px; opacity: 0; transition: opacity 0.12s; }
 .chat-assistant:hover > .chat-message-actions,
 .chat-entry:hover > .chat-message-actions,
 .chat-message-actions:focus-within { opacity: 1; }
@@ -7978,15 +7978,16 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .chat-turn:not(.chat-turn-inline) { display: flex; flex-wrap: wrap; align-items: center; }
 .chat-turn-performance {
   display: inline-flex;
-  flex-wrap: wrap;
   align-items: center;
+  min-width: 0;
   color: var(--text-3);
   font-size: var(--chat-font-small, 12px);
   font-variant-numeric: tabular-nums;
 }
-.chat-turn-metric,
-.chat-turn-metric-dot { white-space: nowrap; }
-.chat-turn-requests-anchor { display: inline-flex; align-items: center; }
+.chat-turn:not(.chat-turn-inline) > .chat-turn-performance { flex-wrap: wrap; }
+.chat-turn-metric { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chat-turn-metric-dot { white-space: nowrap; flex-shrink: 0; }
+.chat-turn-requests-anchor { display: inline-flex; align-items: center; flex-shrink: 0; }
 .chat-turn-requests-button {
   display: inline-flex;
   align-items: center;
@@ -8021,10 +8022,19 @@ div.inspector-empty > p { margin: 0 0 8px; }
   font-variant-numeric: tabular-nums;
 }
 .chat-turn-requests-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   padding-bottom: 4px;
   border-bottom: 1px solid var(--border);
   color: var(--text-3);
   font-weight: 500;
+}
+.chat-turn-requests-summary {
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 400;
 }
 .chat-turn-request-row {
   display: flex;

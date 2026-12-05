@@ -227,7 +227,6 @@ describe('ClaudeStream', () => {
     const live = replay(records)
     const logger = new ClaudeStream('stage-1', OPTIONS)
     const kept = records.flatMap((record): ChatRecord[] => {
-      logger.apply(record)
       if (record.dir !== 'in') return [record]
       const frame = logger.logged(record.frame)
       return frame === null ? [] : [{ ...record, frame }]
@@ -850,7 +849,6 @@ describe('ClaudeStream usage limits', () => {
 
     const logger = new ClaudeStream('stage-1', OPTIONS)
     const kept = records.flatMap((record): ChatRecord[] => {
-      logger.apply(record)
       if (record.dir !== 'in') return [record]
       const frame = logger.logged(record.frame)
       return frame === null ? [] : [{ ...record, frame }]

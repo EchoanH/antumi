@@ -79,6 +79,8 @@ export type AgentDescriptor = {
     // too late is refused or runs at once, where whoever waits on the turn can see it. Unset: it
     // takes none into a turn, or may run one later with nothing said, after the work was handed back.
     managedSteer?: boolean
+    // Streaming metrics a turn can report for its model requests. Unset: the protocol exposes none.
+    turnMetrics?: { ttfb?: boolean; tps?: boolean }
   }
   // Sites its sign-in can be done at (TRAE's China and international ones), the first the default: an
   // account added with one of these ids signs in there. Without it, the agent has one site.

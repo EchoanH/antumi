@@ -5,7 +5,7 @@ import {
   type LucideIcon
 } from 'lucide-react-native'
 import {
-  CONTEXT_COMPACTED, agentResultCallIds, browserToolKind, commandExitCode, deliveredResults, diffCounts, formatTokens, isCommandTool, isPlanApproval, isPreviewTool, isSubagent,
+  CONTEXT_COMPACTED, agentDescriptor, agentResultCallIds, browserToolKind, commandExitCode, deliveredResults, diffCounts, formatTokens, isCommandTool, isPlanApproval, isPreviewTool, isSubagent,
   isTerminalRunTool, parseHandoffMessage, parseQuotes, shouldShowTurnPerformance, subagentBrief, terminalToolKind, toolDisplayStatus, toolRunStatus, withoutBranchSwitchNote, withoutDelegationWritingNote,
   type AgentKind, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatPermissionMode, type ChatQuestion, type Conversation
 } from '@antumi/protocol'
@@ -562,11 +562,12 @@ export function UsageLimitLine({ item }: { item: Extract<ChatItem, { kind: 'usag
 }
 
 // How a turn ended: a quiet line when it completed, a notice when it did not, with per-request TTFB and TPS.
-export function TurnEnd({ item }: { item: Extract<ChatItem, { kind: 'turn' }> }) {
+export function TurnEnd({ item, agent }: { item: Extract<ChatItem, { kind: 'turn' }>; agent: AgentKind }) {
   const theme = useTheme()
   const [open, setOpen] = useState(false)
-  const showMetrics = shouldShowTurnPerformance(item)
-  const requests = showMetrics ? turnRequestLines(item) : []
+  const capability = agentDescriptor(agent).capabilities.turnMetrics
+  const showMetrics = shouldShowTurnPerformance(item, capability)
+  const requests = showMetrics ? turnRequestLines(item, capability) : []
   const expandable = requests.length > 1
   return (
     <View style={styles.turnWrap}>
@@ -582,7 +583,7 @@ export function TurnEnd({ item }: { item: Extract<ChatItem, { kind: 'turn' }> })
           style={styles.turnMetricsRow}
         >
           <Text style={[type.micro, { color: theme.text3 }]}>
-            {turnPerformanceText(item)}
+            {turnPerformanceText(item, capability)}
             {expandable ? ` · ${t('turnRequestsCount', { count: requests.length })}` : ''}
           </Text>
           {expandable ? (open ? <ChevronDown size={12} color={theme.text3} /> : <ChevronRight size={12} color={theme.text3} />) : null}

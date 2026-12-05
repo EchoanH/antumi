@@ -1,5 +1,5 @@
 import { ClaudeTokenUsage, claudeMetering, withoutCost } from '../../model-metering'
-import { ChatModelRequest, type FileRewind, type ModelMetering } from '@antumi/protocol'
+import type { ChatModelRequest, FileRewind, ModelMetering } from '@antumi/protocol'
 import { createRequestDraft, finalizeRequestDraft, recordVisibleText, visibleOutputTokens, type RequestDraft } from '../../turn-requests'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -193,8 +193,7 @@ const ResultFrame = z.looseObject({
   // a background subagent's report back as a frame, so this count is what says one is done.
   subagent_stats: z.looseObject({ completed: z.number().optional() }).optional().catch(undefined),
   // Every model the turn used, the main one and any the CLI ran for itself.
-  modelUsage: z.record(z.string(), z.looseObject({ contextWindow: z.number().optional() })).optional().catch(undefined),
-  antumiRequests: z.array(ChatModelRequest).optional().catch(undefined)
+  modelUsage: z.record(z.string(), z.looseObject({ contextWindow: z.number().optional() })).optional().catch(undefined)
 })
 const Input = z.record(z.string(), z.unknown()).catch({})
 const ControlRequest = z.looseObject({
@@ -448,8 +447,7 @@ export class ClaudeStream implements ChatDriver {
   private lastApiRetryAt: number | null = null
   private readonly requestDrafts = new Map<string, RequestDraft>()
   private sawStreamEvents = false
-  private loggedTurnRequests: ChatModelRequest[] | null = null
-  private exitRequests: ChatModelRequest[] | undefined
+  private turnRequests: Array<{ turn: string; requests: ChatModelRequest[] }> = []
   private interrupts = 0
   private results = 0
   private messages: StageMessage[] = []
@@ -507,7 +505,10 @@ export class ClaudeStream implements ChatDriver {
         // Claude Code takes options through its own control requests, which the log also holds.
         break
       case 'exit':
-        this.ended(record.code, record.stderr, record.at, record.requests)
+        this.ended(record.code, record.stderr, record.at)
+        break
+      case 'requests':
+        this.items.attachRequests(record.turn, record.requests, record.at)
         break
       case 'item':
         this.items.restore(record.item)
@@ -728,21 +729,15 @@ export class ClaudeStream implements ChatDriver {
         const { subtype, request_id, error } = response.data.response
         return { type: 'control_response', response: { subtype, request_id, ...(error ? { error } : {}), ...this.keptAnswer(response.data.response) } }
       }
-      case 'result': {
-        const requests = this.loggedTurnRequests
-        this.loggedTurnRequests = null
-        if (!requests || typeof frame !== 'object' || frame === null) return frame
-        return { ...frame, antumiRequests: requests }
-      }
       default:
         return frame
     }
   }
 
-  takeExitRequests(): ChatModelRequest[] | undefined {
-    const requests = this.exitRequests
-    this.exitRequests = undefined
-    return requests
+  takeTurnRequests(): Array<{ turn: string; requests: ChatModelRequest[] }> {
+    const taken = this.turnRequests
+    this.turnRequests = []
+    return taken
   }
 
   takeMessages(): StageMessage[] {
@@ -1301,7 +1296,7 @@ export class ClaudeStream implements ChatDriver {
     const empty = state === 'completed' && this.turn?.resumed === true && !this.turn.assistant && result.num_turns === 0
     const metering = claudeMetering(frame, this.currentModel()?.resolvedModel ?? this.reportedModel, [...this.modelRequests.values()])
     this.turnMetering = metering && this.options.providerModels ? withoutCost(metering) : metering
-    this.endTurn(state, error, result.duration_ms ?? null, at, usage, limit, empty, result.antumiRequests)
+    this.endTurn(state, error, result.duration_ms ?? null, at, usage, limit, empty)
   }
 
   // The window of the model the stage runs; a turn's usage also lists models the CLI ran for itself.
@@ -1340,8 +1335,7 @@ export class ClaudeStream implements ChatDriver {
     at: number,
     usage: { input: number; output: number } | null = null,
     limit: UsageLimitHit | null = null,
-    unseen = false,
-    replayedRequests?: ChatModelRequest[]
+    unseen = false
   ): void {
     this.finishStreaming(at)
     if (state !== 'completed') this.items.settleTools(state, at, true)
@@ -1351,12 +1345,11 @@ export class ClaudeStream implements ChatDriver {
     for (const requestId of [...this.pending.keys()]) this.resolve(requestId, 'cancelled', null, at)
     const turn = this.turn
     const id = turn ? `turn:${turn.ref}` : `turn:result-${++this.results}`
-    const liveRequests = this.sawStreamEvents && this.requestDrafts.size > 0
+    const liveRequests = !unseen && this.sawStreamEvents && this.requestDrafts.size > 0
       ? [...this.requestDrafts.values()].map(finalizeRequestDraft)
       : undefined
-    const requests = replayedRequests ?? liveRequests
-    this.loggedTurnRequests = !unseen && liveRequests ? liveRequests : null
-    if (!unseen) this.items.put({ id, kind: 'turn', state, error, durationMs, usage, ...(this.turnMetering ? { metering: this.turnMetering } : {}), ...(turn?.resumed ? { resumed: true, ...(turn.resumedBy ? { resumedBy: turn.resumedBy } : {}) } : {}), providerRef: turn?.uuid ?? null, ...(requests ? { requests } : {}) }, at)
+    if (!unseen) this.items.put({ id, kind: 'turn', state, error, durationMs, usage, ...(this.turnMetering ? { metering: this.turnMetering } : {}), ...(turn?.resumed ? { resumed: true, ...(turn.resumedBy ? { resumedBy: turn.resumedBy } : {}) } : {}), providerRef: turn?.uuid ?? null }, at)
+    if (liveRequests) this.turnRequests.push({ turn: id, requests: liveRequests })
     if (limit) this.items.usageLimit(id, limit, at)
     this.refused = null
     this.modelRequests.clear()
@@ -1599,14 +1592,10 @@ export class ClaudeStream implements ChatDriver {
     }
   }
 
-  private ended(code: number | null, stderr: string, at: number, replayedRequests?: ChatModelRequest[]): void {
+  private ended(code: number | null, stderr: string, at: number): void {
     if (this.exited) return
     this.suggested = null
-    if (this.turn) {
-      this.endTurn('interrupted', 'Agent 已退出', null, at, null, null, false, replayedRequests)
-      this.exitRequests = !replayedRequests ? (this.loggedTurnRequests ?? undefined) : undefined
-      this.loggedTurnRequests = null
-    }
+    if (this.turn) this.endTurn('interrupted', 'Agent 已退出', null, at)
     // What it ran in the background goes with it.
     this.items.settleTools('interrupted', at)
     this.finishStreaming(at)

@@ -30,7 +30,7 @@ export const claude: AgentDescriptor = {
   readOnlyMode: 'ask',
   // Its classifier decides what needs asking; edits alone where the model lacks it.
   unattendedModes: ['auto', 'acceptEdits'],
-  capabilities: { unattended: true, usageRanking: true, bypass: true, autoMode: true, pathMentions: true, optionsWhileBusy: true, skills: true, userMcp: true, modelProviders: ['anthropic'], accounts: true, lockdown: { images: true }, managedSteer: true },
+  capabilities: { unattended: true, usageRanking: true, bypass: true, autoMode: true, pathMentions: true, optionsWhileBusy: true, skills: true, userMcp: true, modelProviders: ['anthropic'], accounts: true, lockdown: { images: true }, managedSteer: true, turnMetrics: { ttfb: true, tps: true } },
   mcpStepChecklist: true,
   environment: {
     role: '聊天界面以 `claude -p` 运行它；没装也可以只用 Codex。',

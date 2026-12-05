@@ -56,13 +56,43 @@ export function turnPerformance(turn: Pick<Extract<ChatItem, { kind: 'turn' }>, 
   return { ttfbMs, tps, requests }
 }
 
+export type TurnMetricsCapability = {
+  ttfb?: boolean
+  tps?: boolean
+}
+
+export type TurnPerformanceVisibility = {
+  visible: boolean
+  showTtfb: boolean
+  showTps: boolean
+}
+
+export function turnPerformanceVisibility(
+  turn: Pick<Extract<ChatItem, { kind: 'turn' }>, 'state' | 'requests'>,
+  capability?: TurnMetricsCapability,
+  evaluated?: TurnPerformance
+): TurnPerformanceVisibility {
+  if (!turn.requests || turn.requests.length === 0) {
+    return { visible: false, showTtfb: false, showTps: false }
+  }
+  const showTtfb = Boolean(capability?.ttfb)
+  const showTps = Boolean(capability?.tps)
+  if (!showTtfb && !showTps) {
+    return { visible: false, showTtfb: false, showTps: false }
+  }
+  const perf = evaluated ?? turnPerformance(turn)
+  if (turn.state !== 'completed' && (!showTtfb || perf.ttfbMs === null) && (!showTps || perf.tps === null) && perf.requests.length <= 1) {
+    return { visible: false, showTtfb: false, showTps: false }
+  }
+  return { visible: true, showTtfb, showTps }
+}
+
 export function shouldShowTurnPerformance(
   turn: Pick<Extract<ChatItem, { kind: 'turn' }>, 'state' | 'requests'>,
+  capability?: TurnMetricsCapability,
   evaluated?: TurnPerformance
 ): boolean {
-  if (turn.state === 'completed') return true
-  const perf = evaluated ?? turnPerformance(turn)
-  return perf.ttfbMs !== null || perf.tps !== null || perf.requests.length > 1
+  return turnPerformanceVisibility(turn, capability, evaluated).visible
 }
 
 export function formatTpsValue(tps: number): string {
