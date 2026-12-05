@@ -4,8 +4,8 @@ import { useState } from 'react'
 import { openTodoCount, todoGroupDone, type RpcMethod, type RpcParams, type TodoGroup, type TodoItem, type TodoOwner } from '@antumi/protocol'
 import { addQuote } from '../chat-quotes'
 import { receiveTodos, useConversationTodos } from '../conversation-todos'
-import { perform } from '../core-store'
-import { PencilIcon, PlusIcon, QuoteIcon, TrashIcon } from './icons'
+import { perform, revealChatTodo } from '../core-store'
+import { ChatIcon, PencilIcon, PlusIcon, QuoteIcon, TrashIcon } from './icons'
 import { TitleEditor } from './TitleEditor'
 import { askConfirm } from '../confirm-dialog'
 
@@ -76,13 +76,14 @@ function Group({ conversationId, group }: { conversationId: string; group: TodoG
         <span className="todo-side">
           <span className="todo-group-count">{done}/{group.items.length}</span>
           <span className="todo-actions">
+            <button type="button" aria-label={t('TodoPanel.locateInChat')} data-tooltip={t('TodoPanel.locateInChat')} onClick={() => revealChatTodo({ conversationId, groupId: group.id, itemId: null, title: group.title, text: group.title, createdAt: group.createdAt })}><ChatIcon /></button>
             <button type="button" aria-label={t('TodoPanel.addItem')} data-tooltip={t('TodoPanel.addItem')} onClick={() => setAdding(true)}><PlusIcon /></button>
             <button type="button" aria-label={t('TodoPanel.deleteGroup')} data-tooltip={t('TodoPanel.deleteGroup')} onClick={remove}><TrashIcon /></button>
           </span>
         </span>
       </div>
       <ul className="todo-items">
-        {group.items.map((item) => <Item key={item.id} conversationId={conversationId} groupId={group.id} item={item} />)}
+        {group.items.map((item) => <Item key={item.id} conversationId={conversationId} groupId={group.id} groupTitle={group.title} item={item} />)}
         {adding && (
           <li className="todo-item">
             <TitleEditor title="" label={t('TodoPanel.newItem')} maxLength={500} onSave={(text) => void change('todos.add', { id: conversationId, groupId: group.id, title: group.title, items: [{ text, owner: 'user' }] })} onDone={() => setAdding(false)} />
@@ -93,7 +94,7 @@ function Group({ conversationId, group }: { conversationId: string; group: TodoG
   )
 }
 
-function Item({ conversationId, groupId, item }: { conversationId: string; groupId: string; item: TodoItem }) {
+function Item({ conversationId, groupId, groupTitle, item }: { conversationId: string; groupId: string; groupTitle: string; item: TodoItem }) {
   const [editing, setEditing] = useState(false)
   return (
     <li className="todo-item" data-done={item.done || undefined}>
@@ -105,7 +106,16 @@ function Item({ conversationId, groupId, item }: { conversationId: string; group
       />
       {editing
         ? <TitleEditor title={item.text} label={t('TodoPanel.thisItem')} maxLength={500} onSave={(text) => void change('todos.edit', { id: conversationId, groupId, itemId: item.id, text })} onDone={() => setEditing(false)} />
-        : <span className="todo-item-text">{item.text}</span>}
+        : (
+          <button
+            type="button"
+            className="todo-item-text todo-locate-button"
+            title={t('TodoPanel.locateInChat')}
+            onClick={() => revealChatTodo({ conversationId, groupId, itemId: item.id, title: groupTitle, text: item.text, createdAt: item.createdAt })}
+          >
+            {item.text}
+          </button>
+        )}
       {/* The owner, or on hover the actions in its place: a slot as wide as both, so the text never rewraps. */}
       <span className="todo-side">
         <span className="todo-owner" data-owner={item.owner}>{OWNER_LABEL[item.owner]}</span>

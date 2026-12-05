@@ -43,7 +43,7 @@ The descriptor is plain data shared by core, the desktop app and the phone app.
    - `setup`: where credentials come from: `'account'` (it signs in itself), `'provider'` (a model provider) or `'first-use'`.
    - `modes`: which of Antumi's permission modes (`ask`, `acceptEdits`, `plan`, `auto`, `readOnly`, `bypass`) it has, named as its own users know them. Leave out the ones it lacks.
    - `startModes`, `defaultStartMode`: the modes a new conversation can start in, and the default.
-   - `discussionMode`: the read-only mode for group chat members and issue analysis; `readOnlyMode`: the mode for a team's read-only members (not a planning mode).
+   - `discussionMode`: the read-only mode for issue analysis, automatic analysis included; a group chat member's mode picker starts on it only when the agent can neither bypass approvals nor run unattended in a careful mode; `readOnlyMode`: the mode for a team's read-only members (not a planning mode).
    - `capabilities`: whether it can run unattended (schedules, routines), bypass approvals, load Antumi's skills and the user's MCP servers, and so on. When unsure, start with `false`.
    - `environment`: what it is for, how to install it, how to sign in. `usageWhere`: where to check usage.
    - `translations.en`: the interface is bilingual; the main fields hold Chinese, and the English for `modes`, `environment` and `usageWhere` goes here.

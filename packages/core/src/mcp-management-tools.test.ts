@@ -233,6 +233,23 @@ describe('Antumi management MCP', () => {
     expect(routines.list()[0]).toMatchObject({ id: created.id, title: routine.title, schedule: routine.schedule, enabled: false, nextRunAt: null })
   })
 
+  it('creates and updates the trigger minute of an hourly routine through MCP', async () => {
+    const schedule = { kind: 'hourly', every: 2, minute: 12 }
+    expect((await use(MANAGEMENT_TOOLS.routineCreate, { ...routine, schedule })).isError).toBe(false)
+    const created = routines.list()[0]!
+    expect(created.schedule).toEqual(schedule)
+    expect(new Date(created.nextRunAt!).getMinutes()).toBe(12)
+
+    const updated = { ...schedule, minute: 48 }
+    expect((await use(MANAGEMENT_TOOLS.routineUpdate, { id: created.id, schedule: updated })).isError).toBe(false)
+    const saved = routines.list()[0]!
+    expect(saved.schedule).toEqual(updated)
+    expect(new Date(saved.nextRunAt!).getMinutes()).toBe(48)
+
+    expect((await use(MANAGEMENT_TOOLS.routineUpdate, { id: created.id, schedule: { ...updated, minute: 60 } })).isError).toBe(true)
+    expect(routines.list()[0]!.schedule).toEqual(updated)
+  })
+
   it('returns scheduled status and routine next-run time from the existing services', async () => {
     const notBefore = Date.now() + 86_400_000
     const target = { kind: 'conversation', conversationId, text: 'Continue tomorrow' }

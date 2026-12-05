@@ -5327,7 +5327,7 @@ export const MESSAGES = {
   "DiscussionAttachments.uploading": {"zh": "正在上传文本文件…", "en": "Uploading text files…"},
   "DiscussionDraft.imagesStayBehind": {"zh": "单人会话草稿中仍保留已添加的 {count} 张图片。", "en": "The one-agent draft still has its {count} {count, plural, one {image} other {images}}."},
   "DiscussionDraft.membersReadOnly": {"zh": "成员只读", "en": "Read-only members"},
-  "DiscussionDraft.membersReadOnlyHint": {"zh": "成员可以读所选项目的代码，不改文件、不执行计划", "en": "Members can read the projects' code but not edit files or run plans"},
+  "DiscussionDraft.membersReadOnlyHint": {"zh": "讨论规则要求成员只读：可以读所选项目的代码，不改文件、不执行计划。权限模式只决定它们是否先问你", "en": "The discussion's rules keep members read-only: they read the projects' code but do not edit files or run plans. The permission mode only decides whether they ask you first"},
   "DiscussionDraft.newGroupChat": {
     "zh": "新群聊",
     "en": "New group chat"
@@ -5364,6 +5364,7 @@ export const MESSAGES = {
     "zh": "＋ 添加成员",
     "en": "＋ Add member"
   },
+  "DiscussionDraft.profilesComingSoon": {"zh": "功能预告：后续将可直接选择已定义好的智能体作为成员。", "en": "Coming soon: pick one of your saved agents as a member."},
   "DiscussionDraft.twoMembersAreNamedRenameOneSoThey": {
     "zh": "有两个成员都叫「{clash}」，改一个名字，好在消息里 @ 它。",
     "en": "Two members are named “{clash}”. Rename one so they can be @mentioned."
@@ -8024,9 +8025,25 @@ export const MESSAGES = {
     "zh": "星期",
     "en": "Weekday"
   },
-  "RoutineEditor.everyHoursStartingAtMidnight": {
-    "zh": "每{value1}小时，从 0 点起算",
-    "en": "Every {value1} {value1, plural, one {hour} other {hours}}, starting at midnight"
+  "RoutineEditor.everyHours": {
+    "zh": "每 {value1} 小时",
+    "en": "Every {value1} h"
+  },
+  "RoutineEditor.atMinute": {
+    "zh": "第 {value1} 分钟",
+    "en": "At minute {value1}"
+  },
+  "RoutineEditor.hourInterval": {
+    "zh": "小时间隔",
+    "en": "Interval in hours"
+  },
+  "RoutineEditor.triggerMinute": {
+    "zh": "触发分钟",
+    "en": "Trigger minute"
+  },
+  "RoutineEditor.minuteRange": {
+    "zh": "请输入 0 到 59 的整数。",
+    "en": "Enter a whole number from 0 to 59."
   },
   "RoutineEditor.runsOnlyWhenYouClickRunNow": {
     "zh": "只在你点「立即运行一次」时运行，不会自动执行。",
@@ -11067,6 +11084,10 @@ export const MESSAGES = {
     "zh": "每行一项",
     "en": "One item per line"
   },
+  "TodoPanel.locateInChat": {
+    "zh": "定位到聊天位置",
+    "en": "Locate in chat"
+  },
   "TranslateButton.translatedBy": {
     "zh": "由 {value1} 翻译",
     "en": "Translated by {value1}"
@@ -12920,6 +12941,10 @@ export const MESSAGES = {
   "routines.everyHours": {
     "zh": "每 {value1} 小时",
     "en": "Every {value1} {value1, plural, one {hour} other {hours}}"
+  },
+  "routines.hourlyAtMinute": {
+    "zh": "{interval}，第 {minute} 分钟",
+    "en": "{interval} at minute {minute}"
   },
   "routines.dailyAt": {
     "zh": "每天 {value1}",
@@ -15198,5 +15223,56 @@ export const MESSAGES = {
   "Voice.errTimeout": {"zh": "语音转写超时，请检查网络或在语音设置中将「网络代理策略」切换为直连。", "en": "Voice transcription timed out. Check your network or switch Network proxy to Direct in Voice settings."},
   "Voice.errGeneric": {"zh": "语音转写失败：{detail}", "en": "Voice transcription failed: {detail}"},
   "Voice.dismissError": {"zh": "关闭提示", "en": "Dismiss"},
-  "Voice.desktopOnly": {"zh": "内置语音输入仅在桌面端客户端可用。", "en": "Built-in voice input is available in the desktop app."}
+  "Voice.desktopOnly": {"zh": "内置语音输入仅在桌面端客户端可用。", "en": "Built-in voice input is available in the desktop app."},
+  "AgentProfiles.discussions": {"zh": "群聊配置", "en": "Group chat configs"},
+  "DiscussionPresets.title": {"zh": "群聊配置", "en": "Group chat configs"},
+  "DiscussionPresets.description": {"zh": "保存常用的成员组合、主持人、讨论方式、轮次与讨论要求，发起群聊时直接选用。", "en": "Save reusable member lineups, chairs, formats, rounds, and requirements for starting group chats."},
+  "DiscussionPresets.create": {"zh": "新建配置", "en": "New config"},
+  "DiscussionPresets.createHint": {"zh": "配置成员、模型与讨论规则，方便下次直接复用", "en": "Save members, models, and rules for one-click reuse"},
+  "DiscussionPresets.editTitle": {"zh": "编辑配置 · {name}", "en": "Edit {name}"},
+  "DiscussionPresets.newTitle": {"zh": "新建群聊配置", "en": "New group chat config"},
+  "DiscussionPresets.copyTitle": {"zh": "复制群聊配置", "en": "Duplicate group chat config"},
+  "DiscussionPresets.back": {"zh": "返回群聊配置", "en": "Back to group chat configs"},
+  "DiscussionPresets.search": {"zh": "搜索群聊配置", "en": "Search group chat configs"},
+  "DiscussionPresets.empty": {"zh": "还没有保存的群聊配置。你可以直接新建，或在任意群聊中点击「另存为配置」。", "en": "No saved group chat configs yet. Create one here or choose Save as config in any group chat."},
+  "DiscussionPresets.noSearchMatches": {"zh": "没有匹配「{query}」的群聊配置。", "en": "No group chat configs match \"{query}\"."},
+  "DiscussionPresets.start": {"zh": "发起群聊", "en": "Start group chat"},
+  "DiscussionPresets.edit": {"zh": "编辑", "en": "Edit"},
+  "DiscussionPresets.delete": {"zh": "删除配置", "en": "Delete config"},
+  "DiscussionPresets.deleteConfirm": {"zh": "删除群聊配置「{name}」？已发起的群聊不受影响。", "en": "Delete group chat config \"{name}\"? Existing group chats are not affected."},
+  "DiscussionPresets.nameLabel": {"zh": "配置名称", "en": "Config name"},
+  "DiscussionPresets.namePlaceholder": {"zh": "例如：架构评审团、正反辩论组", "en": "For example, Architecture Review or Debate Panel"},
+  "DiscussionPresets.descriptionLabel": {"zh": "简短说明", "en": "Short description"},
+  "DiscussionPresets.descriptionPlaceholder": {"zh": "说明这套群聊配置适合什么场景", "en": "When to use this group chat config"},
+  "DiscussionPresets.formatSection": {"zh": "讨论方式与规则", "en": "Format and rules"},
+  "DiscussionPresets.membersSection": {"zh": "成员顺序与角色", "en": "Members & order"},
+  "DiscussionPresets.membersHint": {"zh": "成员顺序、主持人（评审作者/研究主持人）、模型服务商、模型、推理强度和各自立场会随配置保存；发起群聊时临时修改不会覆盖这套配置。", "en": "Member order, chair (or review author), model provider, model, effort, and role are saved. Temporary edits when starting a chat never overwrite this config."},
+  "DiscussionPresets.moveUp": {"zh": "上移", "en": "Move up"},
+  "DiscussionPresets.moveDown": {"zh": "下移", "en": "Move down"},
+  "DiscussionPresets.checkConfig": {"zh": "请检查群聊配置内容", "en": "Check the group chat config"},
+  "DiscussionPresets.nameRequired": {"zh": "请填写配置名称", "en": "Enter a config name"},
+  "DiscussionPresets.modelUnavailable": {"zh": "模型已不可用", "en": "Model unavailable"},
+  "DiscussionPresets.modelUnavailableHint": {"zh": "已保存的模型不在当前可用列表中（可能已下架），请重新选择默认模型或可用模型", "en": "This saved model is no longer in the available model list and may have been retired. Choose the default model or another available model."},
+  "DiscussionPresets.modelUnverified": {"zh": "模型列表不可用", "en": "Models unavailable"},
+  "DiscussionPresets.modelUnverifiedHint": {"zh": "暂时无法读取可用模型列表来核验该已保存模型，可切换为默认模型或检查智能体配置", "en": "Could not load the available model list to verify this saved model. Switch to the default model or check agent settings."},
+  "DiscussionPresets.savedNote": {"zh": "使用此配置发起群聊时，本次议题与项目按需填写；草稿中的临时调整不会回写到此配置。", "en": "Topic and projects are filled per chat. Temporary adjustments in the draft will not overwrite this saved config."},
+  "DiscussionPresets.metaSummary": {"zh": "{count} 位成员 · {format}", "en": "{count} {count, plural, one {member} other {members}} · {format}"},
+  "DiscussionPresets.roundsShort": {"zh": "最多 {rounds} 轮", "en": "up to {rounds} {rounds, plural, one {round} other {rounds}}"},
+  "DiscussionPresets.revisionsShort": {"zh": "最多 {rounds} 版修订", "en": "up to {rounds} {rounds, plural, one {revision} other {revisions}}"},
+  "SaveDiscussionPreset.title": {"zh": "另存为群聊配置", "en": "Save as group chat config"},
+  "SaveDiscussionPreset.hint": {"zh": "保存当前群聊的成员顺序、模型、推理强度、服务商、主持人、讨论方式、轮次与讨论要求；本次议题、项目和讨论记录留在原群聊中。", "en": "Saves member order, models, effort, providers, chair, format, rounds, and requirements. The topic, projects, and discussion history stay in this chat."},
+  "SaveDiscussionPreset.save": {"zh": "保存配置", "en": "Save config"},
+  "SaveDiscussionPreset.saving": {"zh": "保存中…", "en": "Saving…"},
+  "DiscussionView.saveAsConfig": {"zh": "另存为配置", "en": "Save as config"},
+  "DiscussionView.saveAsConfigHint": {"zh": "把成员、讨论方式和设置存为可复用配置，下次填入新议题即可开聊", "en": "Save these members, format, and rules as a reusable config"},
+  "DiscussionDraft.presetLabel": {"zh": "群聊配置", "en": "Saved config"},
+  "DiscussionDraft.presetPlaceholder": {"zh": "不使用已保存配置（自定义）", "en": "No saved config (custom)"},
+  "DiscussionDraft.presetCustom": {"zh": "自定义配置", "en": "Custom (no saved config)"},
+  "DiscussionDraft.presetApplied": {"zh": "已按「{name}」预填成员、讨论方式与规则。你现在做的调整只作用于本次群聊，不会改动已保存的配置。", "en": "Prefilled from \"{name}\". Any edits here apply only to this group chat and will not overwrite the saved config."},
+  "DiscussionDraft.managePresets": {"zh": "管理配置", "en": "Manage configs"},
+  "labels.discussionPresetNotFound": {"zh": "找不到这个群聊配置", "en": "Group chat config not found"},
+  "labels.discussionPresetNameTaken": {"zh": "已有同名的群聊配置，请换一个名称", "en": "A group chat config with that name already exists"},
+  "labels.discussionPresetChairInvalid": {"zh": "主持人必须是成员列表中的一员", "en": "The chair must be one of the members"},
+  "labels.discussionPresetInvalid": {"zh": "群聊配置格式无效", "en": "Invalid group chat config"},
+  "labels.discussionPresetsUnavailable": {"zh": "当前连接的 Antumi Core 不支持群聊配置", "en": "The connected Antumi Core does not support group chat configs"}
 } as const

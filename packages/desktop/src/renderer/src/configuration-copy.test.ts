@@ -1,9 +1,9 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { AgentProfile, AgentProfileFields, Squad, SquadFields } from '@antumi/protocol'
+import { AgentProfile, AgentProfileFields, DiscussionPreset, DiscussionPresetFields, Squad, SquadFields } from '@antumi/protocol'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { profileCopyDraftKey, readProfileDraft, saveProfileDraft, useAgentProfileDraft } from './agent-profile-drafts'
-import { agentProfileCopySeed, squadCopySeed } from './configuration-copy'
+import { agentProfileCopySeed, discussionPresetCopySeed, squadCopySeed } from './configuration-copy'
 import { setLocale } from './i18n'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -104,4 +104,49 @@ it('recovers only the selected draft and starts a fresh copy after cancellation'
   saveProfileDraft(copyKey, null)
   expect(renderDraft({ seed, copyFrom: source.id })).toContain(seed.name)
   expect(readProfileDraft(source.id)?.name).toBe('Draft 1')
+})
+
+it('copies saved group chat configs with unique localized names, preserves member order and settings, and leaves the source untouched', () => {
+  const preset = DiscussionPreset.parse({
+    id: id(20),
+    name: '架构评审',
+    description: '多模型联合评审',
+    members: [
+      { agent: 'claude', modelProvider: 'gateway', model: 'claude-sonnet', effort: 'high', name: 'Security', role: 'Check security' },
+      { agent: 'codex', model: 'gpt-5', effort: 'medium', name: 'Architect', role: 'Check architecture' }
+    ],
+    chair: 1,
+    format: 'review',
+    maxRounds: 4,
+    anonymous: true,
+    requirements: 'Focus on correctness and rollback safety.',
+    createdAt: 10,
+    updatedAt: 20
+  })
+
+  const copied = discussionPresetCopySeed(preset, [preset])
+  expect(DiscussionPresetFields.safeParse(copied).success).toBe(true)
+  expect(copied).toEqual({
+    name: '架构评审（副本）',
+    description: '多模型联合评审',
+    members: [
+      { agent: 'claude', modelProvider: 'gateway', model: 'claude-sonnet', effort: 'high', name: 'Security', role: 'Check security' },
+      { agent: 'codex', model: 'gpt-5', effort: 'medium', name: 'Architect', role: 'Check architecture' }
+    ],
+    chair: 1,
+    format: 'review',
+    maxRounds: 4,
+    anonymous: true,
+    requirements: 'Focus on correctness and rollback safety.'
+  })
+  copied.members[0]!.role = 'Changed'
+  expect(preset.members[0]?.role).toBe('Check security')
+
+  setLocale('en')
+  const longPreset = { ...preset, name: 'a'.repeat(191) + '😀😀😀' }
+  const first = discussionPresetCopySeed(longPreset, [])
+  const second = discussionPresetCopySeed(longPreset, [{ ...preset, name: first.name.toUpperCase() }])
+  expect(first.name).toBe('a'.repeat(191) + '😀 (copy)')
+  expect(second.name).toBe('a'.repeat(191) + ' (copy) 2')
+  expect(DiscussionPresetFields.safeParse(second).success).toBe(true)
 })

@@ -226,6 +226,8 @@ export class ConversationService {
   private readonly pendingLaunchRecovery = new Map<string, Promise<void>>()
   private readonly pendingLaunchReleases = new Map<string, Promise<void>>()
   private readonly launching = new Map<string, PendingLaunch>()
+  // Idle chats being stopped so a launch fits (see room).
+  private readonly evicting = new Set<string>()
   // Issue conversations whose issue is being fetched, or failed to be (see openInvestigation).
   private readonly fetchingIssues = new Map<string, NonNullable<Conversation['preparing']>>()
   // Conversations whose last start took its opening into the handoff it began from.
@@ -513,18 +515,56 @@ export class ConversationService {
     return Boolean(sessionId && this.readied.has(sessionId))
   }
 
-  // Count sessions, not turns: an agent awaiting approval still owns a process and a slot. A
-  // launch in progress reserves its slot until it either attaches a session or fails.
+  // Whether an agent may start: there is a free slot, or an idle chat to stop for one (see room).
   capacityAvailable(agent: AgentKind, conversationId?: string | null): boolean {
-    const existing = conversationId ? this.store.get(conversationId) : null
-    if (existing?.sessionId && existing.agent === agent) return true
-    const active = new Map(this.store.list().filter((conversation) => conversation.sessionId !== null)
+    return this.room(agent, conversationId) !== null
+  }
+
+  // Count sessions, not turns: an agent awaiting approval still owns a process and a slot. A
+  // launch in progress reserves its slot until it either attaches a session or fails; a chat being
+  // stopped to make room has given its slot up already.
+  private slots(): Map<string, AgentKind> {
+    const active = new Map(this.store.list().filter((conversation) => conversation.sessionId !== null && !this.evicting.has(conversation.id))
       .map((conversation) => [conversation.id, conversation.agent]))
+    for (const [id, launch] of this.launching) if (!active.has(id)) active.set(id, launch.agent)
+    return active
+  }
+
+  private agentLimit(agent: AgentKind): number { return this.agentConcurrency[agent] ?? DEFAULT_AGENT_CONCURRENCY }
+
+  // What starting the agent takes: nothing (evict null), stopping the chat idle longest that frees
+  // the limit in the way, or null when no such chat is there. Only one of the same agent frees its
+  // own limit. Never one launching, nor one readied for a message on its way.
+  private room(agent: AgentKind, conversationId?: string | null): { evict: string | null } | null {
+    const existing = conversationId ? this.store.get(conversationId) : null
+    if (existing?.sessionId && existing.agent === agent) return { evict: null }
+    const active = this.slots()
     // A handoff may replace this conversation's old process before starting the new agent.
     if (existing?.sessionId && conversationId) active.delete(conversationId)
-    for (const [id, launch] of this.launching) if (!active.has(id)) active.set(id, launch.agent)
-    return active.size < this.maxConcurrentAgents &&
-      [...active.values()].filter((kind) => kind === agent).length < (this.agentConcurrency[agent] ?? DEFAULT_AGENT_CONCURRENCY)
+    const sameAgent = [...active.values()].filter((kind) => kind === agent).length >= this.agentLimit(agent)
+    if (active.size < this.maxConcurrentAgents && !sameAgent) return { evict: null }
+    const evict = this.chats.idleOldestFirst().find((id) => {
+      const sessionId = this.store.get(id)?.sessionId
+      return id !== conversationId && active.has(id) && !this.launching.has(id) && !(sessionId && this.readied.has(sessionId)) &&
+        (!sameAgent || active.get(id) === agent)
+    })
+    return evict ? { evict } : null
+  }
+
+  // Stops the chat room() picked, then checks the launch, already holding its slot, still fits.
+  private async evict(id: string, agent: AgentKind): Promise<void> {
+    this.evicting.add(id)
+    try {
+      await this.stop(id)
+    } catch (error) {
+      console.error('[antumi-core] stopping an idle chat agent to make room failed', error)
+    } finally {
+      this.evicting.delete(id)
+    }
+    const active = this.slots()
+    if (active.size > this.maxConcurrentAgents || [...active.values()].filter((kind) => kind === agent).length > this.agentLimit(agent)) {
+      throw new Rejection('agent-capacity', 'Agent 运行数量已达到上限，请等待其他会话结束，或预约稍后执行')
+    }
   }
 
   // Task summaries are opt-in; older clients expect only free conversations. A group chat's members
@@ -1730,12 +1770,15 @@ export class ConversationService {
     if (this.launching.has(id) || this.retiring.has(id)) throw new Rejection('conversation-running')
     // Its agent waits for the issue, which only beginInvestigation hands over.
     if (!launch.brief && this.preparingOf(this.store.get(id)!)) throw new Rejection('conversation-preparing', 'the issue is still being fetched')
-    if (!this.capacityAvailable(agent)) throw new Rejection('agent-capacity', 'Agent 运行数量已达到上限，请等待其他会话结束，或预约稍后执行')
+    // Picked and its slot taken in one go, so two launches cannot count on the same idle chat.
+    const room = this.room(agent)
+    if (!room) throw new Rejection('agent-capacity', 'Agent 运行数量已达到上限，请等待其他会话结束，或预约稍后执行')
     let finish = () => {}
     const finished = new Promise<void>((resolve) => { finish = resolve })
     this.launching.set(id, { agent, opening: null, finished })
     try {
       this.changed(this.get(id))
+      if (room.evict) await this.evict(room.evict, agent)
       if (this.store.pendingLaunch(id)) {
         const listedAt = Date.now()
         await this.recoverPendingLaunch(id, (await this.daemon.request('list', {})).sessions, listedAt, true)

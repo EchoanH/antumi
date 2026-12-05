@@ -45,7 +45,7 @@ TRAE CLI 的 `app-server` 能读到每个账号的额度：Antumi 为这个账�
 
 命令审批提供 TRAE 自己的三个选项：允许一次、允许并以后不再询问同样开头的命令、拒绝并告诉它换个做法。提问是 ACP 的表单（`elicitation/create`）：每个字段一道题，选项取自字段的 `oneOf`；它附带的「Other」自由输入字段 Antumi 不显示。计划审批是 Plan 轮次结束时的权限请求（`kind: switch_mode`，正文在 `rawInput.proposed_plan`）；Plan 里只回答了问题、没写出计划时，它改发一个只带 `target_mode` 的「Start implementing」请求，Antumi 同样当作计划审批显示，否则这一轮会一直等着没人回答。批准后 TRAE 回到工作区编辑（Workspace Edit）并自动发「Implement the plan.」继续执行；Antumi 在批准的同时把模式切到工作区编辑，计划卡只提供这一执行模式。仅规划阶段可以保存或退回计划，不能批准执行。
 
-TRAE 的规划（Plan）只是提示模型不要改动，本身不拦写操作，所以它没有只读工作模式：团队设置和启动会提前检查队长、只读成员是否支持只读模式，TRAE 可担任开发测试成员；群聊讨论使用规划，此时文件修改请求由 Antumi 拒绝。参考项目的明确文件修改请求也由 Antumi 拒绝，命令的副作用由 TRAE 自己的沙箱和权限规则控制。
+TRAE 的规划（Plan）只是提示模型不要改动，本身不拦写操作，所以它没有只读工作模式：团队设置和启动会提前检查队长、只读成员是否支持只读模式，TRAE 可担任开发测试成员；群聊成员默认以完全访问运行（加成员时可改），靠讨论规则保持只读。参考项目的明确文件修改请求也由 Antumi 拒绝，命令的副作用由 TRAE 自己的沙箱和权限规则控制。
 
 会话绑定原工作目录，恢复使用 `session/load`，历史重放不会重复进入聊天。它在 ACP 里声明了 `session/fork`，没有验证过，分叉通过交接创建新会话。额外项目通过 ACP `additionalDirectories` 传入。
 

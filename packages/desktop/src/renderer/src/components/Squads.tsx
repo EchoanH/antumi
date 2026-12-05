@@ -2,7 +2,7 @@ import { SupportActions } from './ContactAuthor'
 import { t, tr } from '../i18n'
 import { useId, useRef, useState, type ReactNode } from 'react'
 import { agentSupportsReadOnly, forChannels, AgentKind, SquadFields, SquadMember, squadReadOnlyIssues, type Squad } from '@antumi/protocol'
-import { openConversationDraft, perform, selectSquad, useCore, useSquadsSupported } from '../core-store'
+import { openConversationDraft, perform, selectSquad, useCore, useDiscussionPresetsSupported, useSquadsSupported } from '../core-store'
 import { squadCopySeed } from '../configuration-copy'
 import { useInstalledAgents } from '../installed-agents'
 import { agentLabel, reasonText } from '../labels'
@@ -29,13 +29,26 @@ const LEADER_DUTY = () => t('Squads.readOnlyLeaderBreaksDownWorkAssignsMembers')
 export function SquadsEntry() {
   const supported = useSquadsSupported()
   const profilesSupported = useCore((state) => state.rpc?.features.includes('agent-profiles') ?? false)
+  const presetsSupported = useDiscussionPresetsSupported()
   const open = useCore((state) => state.section === 'squads' && !state.routinesOpen && !state.overviewOpen && !state.worktreesOpen)
-  if (!supported && !profilesSupported) return null
+  if (!supported && !profilesSupported && !presetsSupported) return null
+  const hubTitle = profilesSupported || presetsSupported
   return (
     <>
-      <button type="button" className="inbox-entry sidebar-squads" aria-current={open} aria-label={t(profilesSupported ? 'AgentProfiles.title' : 'ChatPlan.squad')} title={t(profilesSupported ? 'AgentProfiles.title' : 'ChatPlan.squad')} onClick={() => { selectSquad(null); if (profilesSupported) useCore.setState({ agentProfilesTab: 'profiles' }) }}>
+      <button
+        type="button"
+        className="inbox-entry sidebar-squads"
+        aria-current={open}
+        aria-label={t(hubTitle ? 'AgentProfiles.title' : 'ChatPlan.squad')}
+        title={t(hubTitle ? 'AgentProfiles.title' : 'ChatPlan.squad')}
+        onClick={() => {
+          selectSquad(null)
+          if (profilesSupported) useCore.setState({ agentProfilesTab: 'profiles' })
+          else if (presetsSupported) useCore.setState({ agentProfilesTab: 'discussions' })
+        }}
+      >
         <SquadIcon />
-        <span className="sidebar-navigation-label">{t(profilesSupported ? 'AgentProfiles.title' : 'ChatPlan.squad')}</span>
+        <span className="sidebar-navigation-label">{t(hubTitle ? 'AgentProfiles.title' : 'ChatPlan.squad')}</span>
       </button>
       {profilesSupported && <SidebarPinnedAgents />}
     </>

@@ -11,9 +11,14 @@ export const HOURLY_EVERY = [1, 2, 3, 4, 6, 8, 12] as const
 const Time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
 // JS weekday: 0 is Sunday.
 const Weekday = z.number().int().min(0).max(6)
+const HourlyMinute = z.number().int().min(0).max(59)
 
 export const RoutineSchedule = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('hourly'), every: z.number().int().refine((every) => (HOURLY_EVERY as readonly number[]).includes(every)) }),
+  z.object({
+    kind: z.literal('hourly'),
+    every: z.number().int().refine(validHourly),
+    minute: HourlyMinute.optional()
+  }),
   z.object({ kind: z.literal('daily'), time: Time }),
   z.object({ kind: z.literal('weekdays'), time: Time }),
   z.object({ kind: z.literal('weekly'), days: z.array(Weekday).min(1).max(7), time: Time }),
@@ -114,9 +119,10 @@ function timesOn(schedule: RoutineSchedule, from: Date, offset: number): number[
   const day = (hour: number, minute: number) => new Date(from.getFullYear(), from.getMonth(), from.getDate() + offset, hour, minute, 0, 0).getTime()
   if (schedule.kind === 'manual') return []
   if (schedule.kind === 'hourly') {
-    if (!validHourly(schedule.every)) return []
+    const minute = schedule.minute ?? 0
+    if (!validHourly(schedule.every) || !HourlyMinute.safeParse(minute).success) return []
     const times: number[] = []
-    for (let hour = 0; hour < 24; hour += schedule.every) times.push(day(hour, 0))
+    for (let hour = 0; hour < 24; hour += schedule.every) times.push(day(hour, minute))
     return times
   }
   const at = clock(schedule.time)

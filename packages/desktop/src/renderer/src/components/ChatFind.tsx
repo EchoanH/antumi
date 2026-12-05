@@ -15,7 +15,10 @@ type FindState = { id: string; open: boolean; query: string; seek: number; targe
 
 export function useChatFindState(id: string) {
   const [state, setState] = useState<FindState>({ id, open: false, query: '', seek: 0, target: null })
-  const setOpen = useCallback((open: boolean) => setState((previous) => ({ id, open, query: previous.id === id && open ? previous.query : '', seek: 0, target: null })), [id])
+  const setOpen = useCallback((open: boolean) => setState((previous) => {
+    if (!open && previous.id === id && !previous.open) return previous
+    return { id, open, query: previous.id === id && open ? previous.query : '', seek: 0, target: null }
+  }), [id])
   const setQuery = useCallback((query: string) => setState({ id, open: true, query, seek: 0, target: null }), [id])
   const seekFound = useCallback((query: string, target: FindTarget | null) => setState((previous) => ({ id, open: true, query, seek: previous.seek + 1, target })), [id])
   const open = state.id === id && state.open

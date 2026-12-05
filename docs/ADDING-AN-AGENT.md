@@ -43,7 +43,7 @@ descriptor 是纯数据，core、桌面端和手机端共用。
    - `setup`：凭据来源，`'account'`（自己登录）、`'provider'`（模型服务商）或 `'first-use'`。
    - `modes`：Antumi 的权限模式（`ask`、`acceptEdits`、`plan`、`auto`、`readOnly`、`bypass`）里它有哪些，以及在它的用户眼里叫什么。没有的模式不写。
    - `startModes`、`defaultStartMode`：新会话可选的起始模式和默认模式。
-   - `discussionMode`：群聊成员和分析事项时用的只读模式；`readOnlyMode`：团队里只读成员用的模式（不能是规划模式）。
+   - `discussionMode`：分析事项（包括自动分析）时用的只读模式，群聊成员的权限模式只在既不能全部放行、也没有无人值守的谨慎模式时才默认选它；`readOnlyMode`：团队里只读成员用的模式（不能是规划模式）。
    - `capabilities`：能否无人值守（定时、例程）、能否全部放行、是否加载 Antumi 的技能和用户的 MCP 服务器等。拿不准的先写 `false`。
    - `environment`：作用说明、安装命令、登录提示。`usageWhere`：去哪里看用量。
    - `translations.en`：界面是中英双语，`modes`、`environment`、`usageWhere` 的英文写在这里。

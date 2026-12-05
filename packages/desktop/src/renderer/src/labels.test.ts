@@ -69,3 +69,32 @@ describe('agoText', () => {
     expect(agoText(at(2025, 11, 31, 8, 0), now)).toBe('2025年12月31日')
   })
 })
+
+it('translates group chat config rejection reasons in Chinese and English', () => {
+  const reasons = [
+    'discussion-preset-not-found',
+    'discussion-preset-name-taken',
+    'discussion-preset-chair-invalid',
+    'discussion-preset-invalid',
+    'discussion-presets-unavailable'
+  ]
+  setLocale('zh-CN')
+  for (const reason of reasons) {
+    expect(reasonText(reason, 'fallback')).not.toBe('fallback')
+  }
+  setLocale('en')
+  for (const reason of reasons) {
+    expect(reasonText(reason, 'fallback')).not.toBe('fallback')
+  }
+  setLocale('zh-CN')
+})
+
+it('uses consistent English and Chinese labels for Agents group chat configs tab and page title', async () => {
+  const { t } = await import('./i18n')
+  setLocale('en')
+  expect(t('AgentProfiles.discussions')).toBe('Group chat configs')
+  expect(t('AgentProfiles.discussions')).toBe(t('DiscussionPresets.title'))
+  setLocale('zh-CN')
+  expect(t('AgentProfiles.discussions')).toBe('群聊配置')
+  expect(t('AgentProfiles.discussions')).toBe(t('DiscussionPresets.title'))
+})

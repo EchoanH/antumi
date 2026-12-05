@@ -367,7 +367,10 @@ describe('TaskService', () => {
     const repo = initRepo('capacity-project')
     const task = readyTask('Wait for capacity', [repo])
     conversations.setCapacity({ maxConcurrentAgents: 1, agentConcurrency: { claude: 1 } }, () => {})
-    await conversations.create('claude', [])
+    const working = await conversations.create('claude', [])
+    // At work: an idle one would be stopped to make room.
+    daemon.reply = () => {}
+    await conversations.send(working.id, 'still going')
 
     await expect(service.start(task.id)).rejects.toMatchObject({ reason: 'agent-capacity' })
     expect(service.get(task.id).status).toBe('pending')

@@ -337,16 +337,98 @@ describe('DiscussionService', () => {
     expect(existsSync(stored(shared.id))).toBe(false)
   })
 
-  it('starts each member read-only, and keeps their conversations out of the list and search', async () => {
+  it('starts each member in bypass, read-only by its rules alone, and keeps their conversations out of the list and search', async () => {
     const discussion = await discussions.create(fields())
     await until(() => state(discussion.id) === 'done')
     for (const member of discussion.members) {
       const conversation = conversations.get(member.conversationId)
       expect(conversation.discussionId).toBe(discussion.id)
-      expect(conversation.chatOptions?.permissionMode).toBe('plan')
+      expect(conversation.chatOptions?.permissionMode).toBe('bypass')
+      expect(conversations.allowsBypass(member.conversationId)).toBe(true)
+      expect(prompts(discussion, member.name)[0]).toContain('不要修改、创建或删除任何文件')
     }
+    expect(daemon.spawns).toHaveLength(3)
+    for (const spawn of daemon.spawns) expect(spawn.args).toEqual(expect.arrayContaining(['--permission-mode', 'bypassPermissions']))
     expect(conversations.list(true)).toEqual([])
     expect(conversations.search('Should the cache')).toEqual([])
+  })
+
+  it('gives a member joining on an agent with bypass that mode, and one without its careful unattended mode or else its read-only mode', async () => {
+    const discussion = await discussions.create(fields({ members: [{ agent: 'claude', name: 'Ann' }, { agent: 'claude', name: 'Bob' }], chair: 1 }))
+    await until(() => state(discussion.id) === 'done')
+    const joined = [['codex', 'Cy', 'bypass', true], ['kiro', 'Kim', 'acceptEdits', false], ['hermes', 'Hal', 'auto', false]] as const
+    for (const [agent, name] of joined) await discussions.addMember(discussion.id, { agent, name })
+    const members = discussions.get(discussion.id).members
+    for (const [, name, mode, bypass] of joined) {
+      const member = members.find((each) => each.name === name)!
+      expect(conversations.get(member.conversationId).chatOptions?.permissionMode).toBe(mode)
+      expect(conversations.allowsBypass(member.conversationId)).toBe(bypass)
+    }
+  })
+
+  it('keeps a member on its read-only mode where its agent has no mode a careful unattended run can work in', async () => {
+    const discussion = await discussions.create(fields({ members: [{ agent: 'claude', name: 'Ann' }, { agent: 'claude', name: 'Bob' }], chair: 1 }))
+    await until(() => state(discussion.id) === 'done')
+    // As for Cursor, which has neither bypass nor a careful unattended mode.
+    vi.spyOn(conversations, 'unattendedStartMode').mockRejectedValue(new Rejection('chat-option-invalid'))
+    const joined = await discussions.addMember(discussion.id, { agent: 'claude', name: 'Cy' })
+    const member = joined.members.find((each) => each.name === 'Cy')!
+    expect(conversations.get(member.conversationId).chatOptions?.permissionMode).toBe('plan')
+    expect(conversations.allowsBypass(member.conversationId)).toBe(false)
+  })
+
+  it('starts each member in the mode picked for it, stores it, and allows bypass only to the one picked so', async () => {
+    const discussion = await discussions.create(fields({ members: [
+      { agent: 'claude', name: 'Ann', permissionMode: 'acceptEdits' },
+      { agent: 'claude', name: 'Bob', permissionMode: 'bypass' },
+      { agent: 'claude', name: 'Cid' }
+    ] }))
+    await until(() => state(discussion.id) === 'done')
+    const picked = { Ann: ['acceptEdits', false], Bob: ['bypass', true], Cid: ['bypass', true] } as const
+    for (const member of discussions.get(discussion.id).members) {
+      const [mode, bypass] = picked[member.name as keyof typeof picked]
+      expect(member.permissionMode).toBe(mode)
+      expect(conversations.get(member.conversationId).chatOptions?.permissionMode).toBe(mode)
+      expect(conversations.allowsBypass(member.conversationId)).toBe(bypass)
+      expect(prompts(discussion, member.name)[0]).toContain('不要修改、创建或删除任何文件')
+    }
+    const joined = await discussions.addMember(discussion.id, { agent: 'claude', name: 'Dee', permissionMode: 'plan' })
+    const dee = joined.members.find((each) => each.name === 'Dee')!
+    expect(dee.permissionMode).toBe('plan')
+    expect(conversations.get(dee.conversationId).chatOptions?.permissionMode).toBe('plan')
+    expect(conversations.allowsBypass(dee.conversationId)).toBe(false)
+  })
+
+  it('refuses a mode the member\'s agent does not offer, making nothing', async () => {
+    await expect(discussions.create(fields({ members: [{ agent: 'claude', name: 'Ann', permissionMode: 'readOnly' }, { agent: 'claude', name: 'Bob' }], chair: 1 })))
+      .rejects.toMatchObject({ reason: 'chat-option-invalid' })
+    expect(discussions.list()).toEqual([])
+    const discussion = await discussions.create(fields({ members: [{ agent: 'claude', name: 'Ann' }, { agent: 'claude', name: 'Bob' }], chair: 1 }))
+    await until(() => state(discussion.id) === 'done')
+    await expect(discussions.addMember(discussion.id, { agent: 'kiro', name: 'Kim', permissionMode: 'bypass' })).rejects.toMatchObject({ reason: 'chat-option-invalid' })
+    expect(discussions.get(discussion.id).members.map((member) => member.name)).toEqual(['Ann', 'Bob'])
+  })
+
+  it('remakes a missing member conversation after a restart in its stored mode, or the least asking for one made before modes were stored', async () => {
+    const create = vi.spyOn(conversations, 'create').mockImplementation(() => new Promise(() => {}))
+    void discussions.create(fields({ members: [
+      { agent: 'claude', name: 'Ann', permissionMode: 'acceptEdits' },
+      { agent: 'claude', name: 'Bob', permissionMode: 'plan' },
+      { agent: 'claude', name: 'Cid', permissionMode: 'ask' }
+    ] }))
+    await until(() => create.mock.calls.length === 1)
+    const discussion = discussions.list()[0]!
+    // Cid as a member from before: no mode stored.
+    const db = new DatabaseSync(path.join(root, 'antumi.db'))
+    try { db.prepare('UPDATE discussion_members SET permission_mode = NULL WHERE id = ?').run(by(discussion, 'Cid').id) } finally { db.close() }
+    discussions.close()
+    serve()
+    await discussions.reconcile()
+    await until(() => state(discussion.id) === 'done')
+    const modes = Object.fromEntries(discussion.members.map((member) => [member.name, conversations.get(member.conversationId).chatOptions?.permissionMode]))
+    expect(modes).toEqual({ Ann: 'acceptEdits', Bob: 'plan', Cid: 'bypass' })
+    expect(conversations.allowsBypass(by(discussion, 'Cid').conversationId)).toBe(true)
+    expect(discussions.get(discussion.id).members.map((member) => member.permissionMode)).toEqual(['acceptEdits', 'plan', null])
   })
 
   it.each(['请用表格比较方案，不限制字数。', ''])('persists requirements (%j) and sends them to every member and the chair', async (requirements) => {
@@ -354,7 +436,7 @@ describe('DiscussionService', () => {
     await until(() => state(discussion.id) === 'done')
     expect(discussions.get(discussion.id).requirements).toBe(requirements)
     for (const member of discussion.members) {
-      expect(conversations.get(member.conversationId).chatOptions?.permissionMode).toBe('plan')
+      expect(conversations.get(member.conversationId).chatOptions?.permissionMode).toBe('bypass')
       for (const prompt of prompts(discussion, member.name)) {
         expect(prompt).toContain('这是只读讨论')
         expect(prompt).not.toContain('600 字')

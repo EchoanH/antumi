@@ -1,7 +1,8 @@
 import { localized, t } from './i18n'
 import { create } from 'zustand'
-import { researchRound, reviewRound, type AgentKind, type Discussion, type DiscussionAction, type DiscussionAttachmentInput, type DiscussionCreate, type DiscussionFormat, type DiscussionMemberFields, type DiscussionMemberStatus, type DiscussionPost, type DiscussionState } from '@antumi/protocol'
-import { perform } from './core-store'
+import { researchRound, reviewRound, type AgentKind, type Discussion, type DiscussionAction, type DiscussionAttachmentInput, type DiscussionCreate, type DiscussionFormat, type DiscussionMemberFields, type DiscussionMemberStatus, type DiscussionPost, type DiscussionPreset, type DiscussionPresetFields, type DiscussionState } from '@antumi/protocol'
+import { perform, useCore } from './core-store'
+import type { FormatChoice } from './discussion-formats'
 import { agentLabel } from './labels'
 
 // Each open group chat's posts, by discussion id: fetched when its page opens, kept up by
@@ -42,6 +43,84 @@ export async function loadDiscussionPosts(discussionId: string): Promise<void> {
 
 export function createDiscussion(fields: DiscussionCreate): Promise<Discussion | null> {
   return perform((rpc) => rpc.call('discussions.create', fields))
+}
+
+export async function saveDiscussionPreset(fields: DiscussionPresetFields, id?: string): Promise<DiscussionPreset | null> {
+  const preset = await perform((rpc) => rpc.call('discussionPresets.save', { ...fields, ...(id ? { id } : {}) }))
+  if (preset) {
+    useCore.setState((state) => ({
+      discussionPresets: [preset, ...state.discussionPresets.filter((item) => item.id !== preset.id)]
+    }))
+  }
+  return preset
+}
+
+export async function saveDiscussionPresetFromDiscussion(discussionId: string, name: string, description = ''): Promise<DiscussionPreset | null> {
+  const preset = await perform((rpc) => rpc.call('discussionPresets.saveFromDiscussion', { discussionId, name, description }))
+  if (preset) {
+    useCore.setState((state) => ({
+      discussionPresets: [preset, ...state.discussionPresets.filter((item) => item.id !== preset.id)]
+    }))
+  }
+  return preset
+}
+
+export async function deleteDiscussionPreset(id: string): Promise<{ ok: true } | null> {
+  const result = await perform((rpc) => rpc.call('discussionPresets.delete', { id }))
+  if (result) {
+    useCore.setState((state) => ({
+      discussionPresets: state.discussionPresets.filter((item) => item.id !== id)
+    }))
+  }
+  return result
+}
+
+// A member as picked: name is null while it follows the agent and model; permissionMode is unset
+// until its picker settles on the agent's initial mode.
+export type DiscussionMemberDraft = {
+  key: string
+  agent: AgentKind
+  modelProvider?: string
+  model?: string
+  effort?: string
+  permissionMode?: DiscussionMemberFields['permissionMode']
+  name: string | null
+  role: string
+}
+
+// rounds: null while the format's own default applies.
+export type DiscussionDraftSettings = {
+  choice: FormatChoice
+  members: DiscussionMemberDraft[]
+  chair: number
+  rounds: number | null
+  anonymous: boolean
+  requirements: string
+}
+
+// Copies a saved group chat config into independent draft settings so temporary edits never mutate
+// or overwrite the saved preset.
+export function discussionPresetDraftSettings(
+  preset: Pick<DiscussionPreset, 'members' | 'chair' | 'format' | 'maxRounds' | 'anonymous' | 'requirements'>,
+  createKey: () => string = () => crypto.randomUUID()
+): DiscussionDraftSettings {
+  return {
+    choice: preset.format,
+    members: preset.members.map((member) => ({
+      key: createKey(),
+      agent: member.agent,
+      ...(member.modelProvider ? { modelProvider: member.modelProvider } : {}),
+      ...(member.model ? { model: member.model } : {}),
+      ...(member.effort ? { effort: member.effort } : {}),
+      ...(member.permissionMode ? { permissionMode: member.permissionMode } : {}),
+      name: member.name,
+      role: member.role
+    })),
+    chair: Math.min(Math.max(0, preset.chair), Math.max(0, preset.members.length - 1)),
+    rounds: preset.maxRounds,
+    anonymous: preset.anonymous,
+    requirements: preset.requirements
+  }
 }
 
 export function addDiscussionMember(id: string, member: DiscussionMemberFields): Promise<Discussion | null> {

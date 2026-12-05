@@ -1,7 +1,8 @@
 import { agentDescriptor, DEFAULT_DISCUSSION_REQUIREMENTS, memberLetter, type Discussion, type DiscussionMember, type DiscussionPost } from '@antumi/protocol'
 
 // What each member of a group chat is sent. A member keeps its own agent session, so after the
-// first message it is sent only what was said since it last spoke.
+// first message it is sent only what was said since it last spoke. The rules go with every
+// message: no permission mode holds a member read-only, they do.
 
 type Members = Pick<Discussion, 'members' | 'formerMembers' | 'anonymous' | 'chairId'>
 
@@ -13,7 +14,8 @@ function rules(discussion: Pick<Discussion, 'requirements'>): string[] {
   const requirements = (discussion.requirements ?? DEFAULT_DISCUSSION_REQUIREMENTS).trim()
   return [
     '## 规则',
-    '- 这是只读讨论：可以阅读项目代码、运行只读命令来佐证；不要修改任何文件，不要提交计划或请求执行计划，直接用文字回答。',
+    '- 这是只读讨论：可以阅读项目代码、运行不改变任何东西的命令来佐证；不要修改、创建或删除任何文件，不要提交代码、安装依赖，也不要运行任何有副作用的命令。',
+    '- 不要提交计划或请求执行计划，也不要向用户提问或请求确认：需要用户决定的事和你做的假设都写进发言里，直接用文字回答。',
     ...(requirements ? ['', '## 用户的讨论要求', requirements] : [])
   ]
 }

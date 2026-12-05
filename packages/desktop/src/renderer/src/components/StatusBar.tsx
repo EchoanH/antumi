@@ -11,6 +11,7 @@ import { BoltIcon, BookIcon, BugIcon, WorktreeIcon, ChatIcon, CheckIcon, ClockIc
 import { setPreference, usePreferences } from '../preferences'
 import { usePorts } from '../port-state'
 import { UsageBar } from './UsageBar'
+import { ProviderQuotaAlert } from './ProviderQuotaAlert'
 import { useFolderChanges } from './ConversationInspector'
 import { openRuns } from '../schedules'
 import { Popover } from './Popover'
@@ -490,6 +491,7 @@ export function StatusBar({ panelsInTitleBar }: { panelsInTitleBar: boolean }) {
       <ConnectionStatus />
       <UpdatesButton />
       <UsageBar />
+      <ProviderQuotaAlert />
       <ScheduleButton />
       <WorktreeButton />
       {!panelsInTitleBar && <UtilityPanelButtons side="top-end" />}

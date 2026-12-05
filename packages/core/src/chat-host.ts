@@ -395,6 +395,11 @@ export class ChatHost {
     return [...this.lives.values()].filter((live) => live.lastActive < before && this.isIdle(live)).map((live) => live.conversationId)
   }
 
+  // Conversations whose agent sits idle, the one idle longest first.
+  idleOldestFirst(): string[] {
+    return [...this.lives.values()].filter((live) => this.isIdle(live)).sort((a, b) => a.lastActive - b.lastActive).map((live) => live.conversationId)
+  }
+
   private isIdle(live: Live): boolean {
     return live.attached && live.driver.ready() && live.driver.activity() === 'idle' && this.queued(live).length === 0
   }
@@ -844,6 +849,7 @@ export class ChatHost {
       records.push(note)
     }
     let end: number | null = null
+    const busy = live.driver.activity() !== 'idle'
     for (const line of lines) {
       end = line.end
       let frame: unknown
@@ -884,7 +890,9 @@ export class ChatHost {
       }
     }
     live.log.append(records)
-    if (lines.length) live.lastActive = this.now()
+    // What the driver drops of an idle agent (ZCode's minutely resource samples) is no activity,
+    // or it would never count as idle; a turn's dropped frames are.
+    if (records.length || (lines.length && (busy || live.driver.activity() !== 'idle'))) live.lastActive = this.now()
     if (end !== null) this.sink.offset(live.stageId, end)
   }
 

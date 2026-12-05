@@ -1,14 +1,15 @@
 import { t, tr } from '../i18n'
 import { useCallback, useState } from 'react'
-import { checkAddDiscussionMember, MAX_DISCUSSION_MEMBERS, type AgentKind, type Discussion } from '@antumi/protocol'
+import { checkAddDiscussionMember, MAX_DISCUSSION_MEMBERS, type AgentKind, type ChatPermissionMode, type Discussion } from '@antumi/protocol'
 import { resolveModel, useAgentCatalog } from '../agent-models'
 import { addDiscussionMember, defaultMemberName } from '../discussions'
 import { useInstalledAgents } from '../installed-agents'
 import { agentLabel } from '../labels'
 import { providerFor } from '../model-provider-choice'
-import { useCore, useDiscussionModelProvidersSupported } from '../core-store'
+import { useCore, useDiscussionMemberModesSupported, useDiscussionModelProvidersSupported } from '../core-store'
 import { effortLabel } from './ChatOptionsBar'
 import { ChatModelPicker, ChatPicker } from './ChatPicker'
+import { DiscussionMemberModePicker } from './DiscussionMemberModePicker'
 import { AgentIcon } from './icons'
 import { Popover } from './Popover'
 import { ProviderPicker } from './ProviderPicker'
@@ -26,10 +27,12 @@ function MemberForm({ discussion, onDone }: { discussion: Discussion; onDone: ()
   const [modelProvider, setModelProvider] = useState<string | undefined>()
   const [model, setModel] = useState<string | undefined>()
   const [effort, setEffort] = useState<string | undefined>()
+  const [permissionMode, setPermissionMode] = useState<ChatPermissionMode | undefined>()
   const [name, setName] = useState<string | null>(null)
   const [role, setRole] = useState('')
   const [busy, setBusy] = useState(false)
   const providersSupported = useDiscussionModelProvidersSupported()
+  const modesSupported = useDiscussionMemberModesSupported()
   const providers = useCore((state) => state.modelProviders)
   const provider = providersSupported ? providerFor(providers, modelProvider, agent) : null
   const catalog = useAgentCatalog(agent, true, provider, modelProvider)
@@ -43,7 +46,8 @@ function MemberForm({ discussion, onDone }: { discussion: Discussion; onDone: ()
     const added = await addDiscussionMember(discussion.id, {
       agent, name: shownName.trim(), role: role.trim(),
       ...(modelProvider ? { modelProvider } : {}),
-      ...(model ? { model } : {}), ...(resolved.effort ? { effort: resolved.effort } : {})
+      ...(model ? { model } : {}), ...(resolved.effort ? { effort: resolved.effort } : {}),
+      ...(modesSupported && permissionMode ? { permissionMode } : {})
     })
     setBusy(false)
     if (added) onDone()
@@ -84,6 +88,16 @@ function MemberForm({ discussion, onDone }: { discussion: Discussion; onDone: ()
             onEffort={setEffort}
           />
         ) : null}
+        {modesSupported && <DiscussionMemberModePicker
+          agent={agent}
+          model={resolved.model}
+          onProvider={Boolean(provider)}
+          loading={catalog === undefined}
+          value={permissionMode}
+          placement="below"
+          disabled={busy}
+          onChange={setPermissionMode}
+        />}
       </div>
       <label className="discussion-member-form-field">
         <span>{t('DiscussionDraft.nameForMentions')}</span>

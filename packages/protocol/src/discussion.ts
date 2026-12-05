@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { AgentKind } from './agent'
 import { AttachmentId, MAX_CHAT_IMAGES } from './attachments'
-import { ChatImage } from './chat'
+import { ChatImage, ChatPermissionMode } from './chat'
 import { ModelProviderId } from './model-provider-id'
 import { MAX_TASK_REPOS } from './task'
 
@@ -65,6 +65,10 @@ export const DiscussionMemberFields = z.object({
   modelProvider: ModelProviderId.optional(),
   model: z.string().trim().min(1).max(200).optional(),
   effort: z.string().trim().min(1).max(200).optional(),
+  // What its conversation starts in, of the modes its agent offers before a start; absent lets core
+  // pick the least asking one (feature discussion-member-modes). Staying read-only is the prompt's
+  // rule whatever the mode.
+  permissionMode: ChatPermissionMode.optional(),
   name: z.string().trim().min(1).max(60),
   // The stance or angle it is to take, in the user's words; empty for none.
   role: z.string().trim().max(2000).default('')
@@ -82,6 +86,8 @@ export const DiscussionMember = DiscussionMemberFields.extend({
   modelProvider: ModelProviderId.nullable().optional(),
   model: z.string().nullable(),
   effort: z.string().nullable(),
+  // The mode it was made with; null for members made before it was stored, absent from older cores.
+  permissionMode: ChatPermissionMode.nullable().catch(null).optional(),
   role: z.string(),
   status: DiscussionMemberStatus.catch('idle'),
   // Its place in the order members joined, never given again, so its letter (A, B…) stays when one

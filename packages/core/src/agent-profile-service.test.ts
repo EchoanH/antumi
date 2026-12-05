@@ -688,6 +688,8 @@ describe('reusable agent roles and delegated work', () => {
   it('says a member waits for a free slot', async () => {
     const other = await chats.create('claude', chats.get(parentId).projectPaths, false, { permissionMode: 'ask' })
     await chats.send(other.id, 'Busy elsewhere')
+    // Gone: an idle caller would be stopped to make room.
+    await chats.stop(parentId)
     chats.setCapacity({ maxConcurrentAgents: 20, agentConcurrency: { claude: 1 } }, () => { profiles.tick(); delivery?.tick() })
     const call = await profiles.dispatch(parentId, reviewer.id, 'Review the module')
     await waitFor(() => store.call(call.id).waiting === 'capacity')

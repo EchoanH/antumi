@@ -33,6 +33,7 @@ import { PluginPageEntries } from './components/PluginPageEntries'
 import { PluginPageStack } from './components/PluginPageStack'
 import { DiscussionView } from './components/DiscussionView'
 import { DiscussionDraft } from './components/DiscussionDraft'
+import { SaveDiscussionPresetDialog } from './components/SaveDiscussionPresetDialog'
 import { OverviewEntry } from './components/OverviewEntry'
 import { OverviewView } from './components/OverviewView'
 import { GuideView } from './components/GuideView'
@@ -81,6 +82,8 @@ export function App() {
   const pluginPage = useCore((s) => s.pluginPage)
   const draftMode = useCore((s) => s.conversationDraftMode)
   const discussionDraftFrom = useCore((s) => s.discussionDraftFrom)
+  const discussionDraftPreset = useCore((s) => s.discussionDraftPreset)
+  const saveDiscussionPresetTarget = useCore((s) => s.saveDiscussionPresetTarget)
   const view = useCore((s) => s.view)
   const error = useCore((s) => s.error)
   const newTaskOpen = useCore((s) => s.newTaskOpen)
@@ -191,7 +194,13 @@ export function App() {
             ) : section === 'conversations' ? (
               splitPanes && selectedConversationId ? <ConversationSplit panes={splitPanes} active={selectedConversationId} /> :
               selectedConversationId ? <ConversationView key={selectedConversationId} id={selectedConversationId} /> :
-                conversationDraft && draftMode === 'group' ? <DiscussionDraft key={discussionDraftFrom?.discussion.id ?? 'blank'} from={discussionDraftFrom?.discussion ?? null} /> :
+                conversationDraft && draftMode === 'group' ? (
+                  <DiscussionDraft
+                    key={discussionDraftFrom ? `from:${discussionDraftFrom.discussion.id}` : discussionDraftPreset ? `preset:${discussionDraftPreset.key}` : 'blank'}
+                    from={discussionDraftFrom?.discussion ?? null}
+                    preset={discussionDraftPreset?.preset ?? null}
+                  />
+                ) :
                 conversationDraft ? <ConversationDraft key={conversationDraftKey(draftProfileId, conversationDraftFrom)} /> :
                 <section className="detail-empty"><div className="detail-empty-body">{t('App.chooseOrCreateAConversation')}</div></section>
             ) : selectedId && view === 'chat' ? (
@@ -222,9 +231,10 @@ export function App() {
       {search && <SearchPalette initial={search} />}
       {newTaskOpen && <NewTaskDialog />}
       {taskLaunchId && <TaskLaunchDialog key={taskLaunchId} taskId={taskLaunchId} />}
+      {saveDiscussionPresetTarget && <SaveDiscussionPresetDialog key={saveDiscussionPresetTarget.id} discussion={saveDiscussionPresetTarget} />}
       {loginOpen && <SourceLoginDialog />}
       <ProjectTrustDialog />
-      {error && !newTaskOpen && !taskLaunchId && <ErrorToast message={error} />}
+      {error && !newTaskOpen && !taskLaunchId && !saveDiscussionPresetTarget && <ErrorToast message={error} />}
       <AppPet />
       <AppDanmaku />
     </div>

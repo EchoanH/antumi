@@ -42,8 +42,10 @@ export function markRoutineAllSeen(routineId: string): void {
 // 每天 09:00 · 工作日 09:00 · 每周一、三 09:00 · 每 3 小时 · 手动
 export function scheduleText(schedule: RoutineSchedule): string {
   switch (schedule.kind) {
-    case 'hourly':
-      return schedule.every === 1 ? t('RoutineEditor.hourly') : t('routines.everyHours', { value1: schedule.every })
+    case 'hourly': {
+      const interval = schedule.every === 1 ? t('RoutineEditor.hourly') : t('routines.everyHours', { value1: schedule.every })
+      return schedule.minute === undefined ? interval : t('routines.hourlyAtMinute', { interval, minute: schedule.minute })
+    }
     case 'daily':
       return t('routines.dailyAt', { value1: schedule.time })
     case 'weekdays':

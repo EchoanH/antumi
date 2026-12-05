@@ -31,7 +31,7 @@ CLI 里带着 OpenCode 1 的 ACP 服务（启动脚本也专门处理 `codearts 
 | Build | `build` | 码道自己的 Build：改文件不问；命令在它的沙箱里运行，它认为有风险的（黑名单命令、沙箱拦下的）先问 |
 | 自动 | `antumi-auto` | 项目和会话里的其他项目可改、可运行命令；项目外只读参考项目和附件，其余直接拒绝；有风险的命令直接拒绝；不读 `.env`；无人值守运行用它 |
 | 规划 | `antumi-plan` | 只读代码、给出计划；没有编辑、命令、子 Agent 和改技能的工具 |
-| 只读 | `antumi-readonly` | 同上，用于群聊成员和只读委派 |
+| 只读 | `antumi-readonly` | 同上，用于分析事项和只读委派 |
 | 全部放行 | `antumi-bypass` | 什么都不问；仅在 Antumi 允许全部放行时出现 |
 
 除 Build 外，这些 agent 由 Antumi 启动时写进 `OPENCODE_CONFIG_CONTENT`，合并在用户自己的配置之上，不改写 `~/.codeartsdoer/` 下的任何文件。

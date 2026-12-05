@@ -62,3 +62,17 @@
 .agent-card .agent-profile-resources { gap: 0; }
 .agent-card .agent-profile-resources > .squad-block { padding: 0 20px; border-left: 1px solid var(--border); }
 .agent-card .agent-profile-resources > .squad-block:first-child { padding-left: 0; border-left: 0; }
+.discussion-presets-page[data-editing] > .squad-editor-form { max-width: var(--page-wide); }
+.discussion-draft-member.discussion-preset-member { grid-template-columns: auto minmax(0, 1fr) auto 24px; }
+.discussion-preset-order { grid-area: index; display: inline-flex; align-items: center; gap: 4px; }
+.discussion-preset-move { display: inline-flex; align-items: center; gap: 2px; }
+.discussion-preset-move .icon-button { width: 22px; height: 22px; }
+.discussion-preset-move .icon-button svg { width: 13px; height: 13px; }
+.discussion-preset-format-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-bottom: 12px; }
+.discussion-preset-inline-field { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); }
+.discussion-preset-anonymous { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); cursor: pointer; }
+.discussion-preset-anonymous input[type='checkbox'],
+.discussion-preset-member input[type='radio'] { accent-color: var(--accent); }
+.discussion-preset-dialog-hint { margin: 0; font-size: 13px; line-height: 1.55; }
+.discussion-preset-dialog-summary { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--fill); }
+.discussion-preset-dialog-meta { display: flex; flex-wrap: wrap; gap: 6px; }

@@ -9,14 +9,15 @@ import { Fragment, createContext, useCallback, useContext, useEffect, useId, use
 import { agentDescriptor, CODEX_IMAGE_GENERATION, cursorProviderError, isBrowserTool, isPlanApproval, isPreviewTool, chatReferencesIn, parseHandoffMessage, toolImagePath, type AgentKind, type ChatItem, type Conversation, type ConversationStage } from '@antumi/protocol'
 import { ChatBrowserTabs, firstBrowserCall, shouldOpenBrowser, useWatchBrowserTabs } from '../browser-state'
 import { ChatBrowserCard, ChatBrowserRun, ChatShotCard } from './ChatBrowserCard'
-import { chatBlocks, finalReplies, foldsOfTools, itemKey, pathShortener, prependChatPage, previousTodos, saidText, stageAgents, thoughtDurations, timeline, useChat, type ChatBlock, type TimelineEntry, type TurnAgent, type TurnFile } from '../chat-state'
+import { chatBlocks, disclosuresOfTools, finalReplies, itemKey, pathShortener, prependChatPage, previousTodos, saidText, stageAgents, thoughtDurations, timeline, useChat, type ChatBlock, type TimelineEntry, type TurnAgent, type TurnFile } from '../chat-state'
 import { DelegationRequests } from './AgentRequests'
 import { holdChat } from '../chat-watch'
 import { ChatDisclosureScope, ChatFindExpansion, setOpened, useDisclosure } from '../chat-disclosure'
 import { isCompaction, noticeSummary, readableNotice } from '../chat-notices'
 import { parseQuotes, withoutQuoteMarkers } from '../chat-quotes'
 import { formatTokens, isSubagent, thoughtFor, workedFor } from '../chat-tools'
-import { perform, useCore } from '../core-store'
+import { clearChatTodoReveal, perform, useCore } from '../core-store'
+import { findTodoChatTool } from '../todo-chat-locate'
 import { SourceTaskDraftButton, useSourceRepair } from './SourceTaskDraftButton'
 import { shownAccountName } from '../agent-accounts'
 import { ChatSurfaceContext, conversationSurface, useChatSurface, type ChatSurface } from './chat-surface'
@@ -989,12 +990,11 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
 
   // Brings a call into view from the working line's list of background work: opens the fold that
   // holds it and the call itself, then marks it for a moment so the eye finds it.
-  const foldOf = useMemo(() => foldsOfTools(blocks), [blocks])
-  const revealTool = useCallback((tool: Extract<ChatItem, { kind: 'tool' }>) => {
+  const disclosuresOf = useMemo(() => disclosuresOfTools(blocks), [blocks])
+  const revealTool = useCallback((tool: Extract<ChatItem, { kind: 'tool' }>, openDetails = true) => {
     const key = itemKey(tool)
-    const fold = foldOf.get(key)
-    if (fold) setOpened(id, fold, true)
-    setOpened(id, `call:${key}`, true)
+    for (const disclosure of disclosuresOf.get(key) ?? []) setOpened(id, disclosure, true)
+    if (openDetails) setOpened(id, `call:${key}`, true)
     pinned.current = false
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const element = list.current
@@ -1004,7 +1004,7 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
       target.dataset.flash = ''
       setTimeout(() => delete target.dataset.flash, 1500)
     }))
-  }, [id, foldOf])
+  }, [id, disclosuresOf])
 
   // Brings one of the user's messages into view, and marks it for a moment so the eye finds it.
   const jumpTo = useCallback((key: string) => jump(key), [])
@@ -1035,6 +1035,43 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
     olderRequest.current = { id, promise }
     return promise
   }, [id])
+
+  // Inspector to-dos locate their creating user_todo_add call (loading older history as needed),
+  // falling back to in-chat keyword find for manually added or unlinked items.
+  const todoReveal = useCore((s) => s.chatTodoReveal?.conversationId === id ? s.chatTodoReveal : null)
+  const { setOpen: setFindOpen } = find
+  useEffect(() => {
+    if (!todoReveal || !page || variant === 'compact') return
+    let cancelled = false
+    const finishFound = (tool: Extract<ChatItem, { kind: 'tool' }>) => {
+      clearChatTodoReveal(todoReveal.seq)
+      setFindOpen(false)
+      revealTool(tool, false)
+    }
+    const finishSearch = () => {
+      clearChatTodoReveal(todoReveal.seq)
+      findOpened()
+      seekFound(todoReveal.text, null)
+    }
+    const outcome = findTodoChatTool(items, todoReveal, Boolean(page.before))
+    if (outcome.kind === 'found') {
+      finishFound(outcome.tool)
+      return
+    }
+    if (outcome.kind === 'not-found') {
+      finishSearch()
+      return
+    }
+    void loadOlder().then((result) => {
+      if (cancelled || result === 'loaded') return
+      // Another caller may have prepended history while loadOlder settled; wait for that render's fresh disclosures.
+      if (useChat.getState()[id]?.items !== page.items) return
+      const fallback = findTodoChatTool(items, todoReveal, false)
+      if (fallback.kind === 'found') finishFound(fallback.tool)
+      else finishSearch()
+    })
+    return () => { cancelled = true }
+  }, [todoReveal, page, items, variant, id, loadOlder, revealTool, setFindOpen, findOpened, seekFound])
 
   const roots = useMemo(
     () => (conversation.projectPaths.length ? conversation.projectPaths : [conversation.workspacePath]),

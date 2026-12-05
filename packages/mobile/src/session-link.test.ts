@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentCall, RpcError, base64Url, createRpcClient, encodeChatLink, encodePairingCode, MOBILE_PROTOCOL_VERSION, type ChatPermissionMode, type Conversation, type RoutineSummary, type Task } from '@antumi/protocol'
 import type { MobileConnection, MobileConnectOptions } from '@antumi/protocol/mobile'
 import type { NetworkSnapshot } from './android-connection'
@@ -143,6 +143,9 @@ beforeEach(async () => {
   })
   session = await import('./session')
 })
+
+// A reconnect timer of one test's session must not fire in the next and take its queued links.
+afterEach(async () => { await session.disconnect() })
 
 it('keeps the phone project view and folded paths separate for each paired computer', async () => {
   await session.boot()
@@ -1918,6 +1921,8 @@ const other = { ...computer, key: otherKey, name: 'Other' }
       await session.connect(otherKey)
       expect(saveComputers).toHaveBeenLastCalledWith([other])
       pushKey.resolve({ key: 'late-key' })
+      // The list snapshot is the 'before' the finish alert compares against.
+      await vi.waitFor(() => expect(session.useSession.getState().conversations[chat.id]?.chat?.turn).toBe('running'))
       otherLink.finished()
       const otherTarget = { ...target, computer: otherKey }
       expect(notices.show).toHaveBeenCalledExactlyOnceWith(otherTarget, 'finished', '')

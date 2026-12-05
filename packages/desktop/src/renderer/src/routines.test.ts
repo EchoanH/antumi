@@ -41,6 +41,8 @@ describe('scheduleText', () => {
   it('names each kind of schedule', () => {
     expect(scheduleText({ kind: 'hourly', every: 1 })).toBe('每小时')
     expect(scheduleText({ kind: 'hourly', every: 3 })).toBe('每 3 小时')
+    expect(scheduleText({ kind: 'hourly', every: 1, minute: 0 })).toBe('每小时，第 0 分钟')
+    expect(scheduleText({ kind: 'hourly', every: 2, minute: 12 })).toBe('每 2 小时，第 12 分钟')
     expect(scheduleText({ kind: 'daily', time: '09:00' })).toBe('每天 09:00')
     expect(scheduleText({ kind: 'weekdays', time: '09:00' })).toBe('工作日 09:00')
     expect(scheduleText({ kind: 'weekly', days: [3, 1, 0], time: '18:30' })).toBe('每周一、三、日 18:30')

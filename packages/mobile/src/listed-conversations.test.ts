@@ -20,6 +20,12 @@ describe('mobile main conversation list visibility', () => {
     expect(isListedMobileConversation(chat({ archivedAt: 10 }))).toBe(false)
   })
 
+  it.each(['done', 'abandoned'] as const)('removes a task chat from the main list when the task becomes %s', (status) => {
+    const conversation = chat({ taskId: crypto.randomUUID() })
+    expect(isListedMobileConversation(conversation, 'review')).toBe(true)
+    expect(isListedMobileConversation(conversation, status)).toBe(false)
+  })
+
   it('excludes helpers, squad members, group chat members and chat platform conversations', () => {
     expect(isListedMobileConversation(chat({ helperOf: crypto.randomUUID() }))).toBe(false)
     expect(isListedMobileConversation(chat({ squadRunId: crypto.randomUUID(), chat: { turn: 'running' } }))).toBe(false)

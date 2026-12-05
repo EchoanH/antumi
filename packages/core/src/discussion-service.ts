@@ -22,8 +22,10 @@ import {
   researchRound,
   reviewRound,
   stepwise,
+  type AgentKind,
   type ChatImage,
   type ChatItem,
+  type ChatPermissionMode,
   type Conversation,
   type DiscussionAction,
   type DiscussionMember,
@@ -46,8 +48,8 @@ const PLAN_DENIAL = '这是只读讨论，不执行计划。请不要提交计�
 const DISCUSSION_SELECT = `SELECT id, title, topic, format, requirements, project_paths AS projectPaths, chair_id AS chairId, max_rounds AS maxRounds,
   anonymous, state, step, round, last_round AS lastRound, topic_start AS topicStart, pinned_at AS pinnedAt, archived_at AS archivedAt, created_at AS createdAt, updated_at AS updatedAt
   FROM discussions`
-const MEMBER_SELECT = `SELECT id, discussion_id AS discussionId, conversation_id AS conversationId, agent, model_provider AS modelProvider, model, effort, name, role,
-  position, removed_at AS removedAt FROM discussion_members`
+const MEMBER_SELECT = `SELECT id, discussion_id AS discussionId, conversation_id AS conversationId, agent, model_provider AS modelProvider, model, effort,
+  permission_mode AS permissionMode, name, role, position, removed_at AS removedAt FROM discussion_members`
 const POST_SELECT = `SELECT id, discussion_id AS discussionId, sequence, round, member_id AS memberId, kind, text, mentions,
   topic, initial, attachments, delivery, reply_to AS replyTo, delivered, state, error, stage, version, verdict,
   created_at AS createdAt, updated_at AS updatedAt FROM discussion_posts`
@@ -75,7 +77,7 @@ export type DiscussionEvents = {
 
 export type DiscussionDeps = {
   conversations: Pick<ConversationService,
-    'create' | 'get' | 'continue' | 'send' | 'messages' | 'chatPage' | 'replyOf' | 'interrupt' | 'respond' | 'delete' | 'stop' | 'validateStartOptions' | 'capacityAvailable' | 'setAdditionalProjects' | 'delegationReceipt' | 'supportsImageInput'>
+    'create' | 'get' | 'continue' | 'send' | 'messages' | 'chatPage' | 'replyOf' | 'interrupt' | 'respond' | 'delete' | 'stop' | 'validateStartOptions' | 'capacityAvailable' | 'setAdditionalProjects' | 'delegationReceipt' | 'supportsImageInput' | 'unattendedStartMode'>
   attachments: AttachmentStore
   sweeper?: AttachmentSweeper
   events: DiscussionEvents
@@ -147,16 +149,15 @@ export class DiscussionService {
 
   async create(fields: DiscussionCreate): Promise<Discussion> {
     const parsed = DiscussionCreate.parse(fields)
-    for (const member of parsed.members) {
-      await this.deps.conversations.validateStartOptions(member.agent, { permissionMode: agentDescriptor(member.agent).discussionMode, model: member.model, effort: member.effort }, member.modelProvider)
-    }
+    const modes: ChatPermissionMode[] = []
+    for (const member of parsed.members) modes.push(await this.memberMode(member))
     for (const agent of new Set(parsed.members.map((member) => member.agent))) {
       if (!this.deps.conversations.capacityAvailable(agent)) throw new Rejection('agent-capacity')
     }
     const id = randomUUID()
     const at = this.now()
     const title = parsed.title || titleOf(parsed.topic)
-    const members = parsed.members.map((member) => ({ ...member, id: randomUUID(), conversationId: randomUUID() }))
+    const members = parsed.members.map((member, index) => ({ ...member, permissionMode: modes[index]!, id: randomUUID(), conversationId: randomUUID() }))
     const chairId = members[parsed.chair]!.id
     const attachments = await this.resolveAttachments(parsed)
     // A review's maxRounds counts revisions; its rounds run to the review of the last one.
@@ -165,9 +166,9 @@ export class DiscussionService {
       this.db.prepare(`INSERT INTO discussions (id, title, topic, format, requirements, project_paths, chair_id, max_rounds, anonymous, state, step, round, last_round, pinned_at, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', NULL, 0, ?, NULL, ?, ?)`)
       .run(id, title, parsed.topic, parsed.format, parsed.requirements, JSON.stringify(parsed.projectPaths), chairId, parsed.maxRounds, Number(parsed.anonymous), lastRound, at, at)
-      const insert = this.db.prepare(`INSERT INTO discussion_members (id, discussion_id, position, conversation_id, agent, model_provider, model, effort, name, role)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      members.forEach((member, position) => insert.run(member.id, id, position, member.conversationId, member.agent, member.modelProvider ?? null, member.model ?? null, member.effort ?? null, member.name, member.role))
+      const insert = this.db.prepare(`INSERT INTO discussion_members (id, discussion_id, position, conversation_id, agent, model_provider, model, effort, permission_mode, name, role)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      members.forEach((member, position) => insert.run(member.id, id, position, member.conversationId, member.agent, member.modelProvider ?? null, member.model ?? null, member.effort ?? null, member.permissionMode, member.name, member.role))
       if (attachments.images || attachments.files) {
         this.insertPost(id, { round: 0, memberId: null, kind: 'user', text: parsed.topic, mentions: [], state: 'done', initial: true, ...attachments })
       }
@@ -175,7 +176,7 @@ export class DiscussionService {
     return this.serially(id, async () => {
       const discussion = this.get(id)
       try {
-        for (const member of discussion.members) await this.createMemberConversation(discussion, member)
+        for (const [index, member] of discussion.members.entries()) await this.createMemberConversation(discussion, member, modes[index])
       } catch (error) {
         for (const member of discussion.members) {
           if (this.conversation(member.conversationId)) await this.deps.conversations.delete(member.conversationId).catch(() => {})
@@ -192,12 +193,42 @@ export class DiscussionService {
     })
   }
 
-  private createMemberConversation(discussion: Discussion, member: DiscussionMember): Promise<Conversation> {
+  // In the mode just settled, else the one stored with it, else (made before modes were stored, or
+  // no longer offered) the least asking.
+  private async createMemberConversation(discussion: Discussion, member: DiscussionMember, settled?: ChatPermissionMode): Promise<Conversation> {
     const { agent, name, conversationId } = member
-    return this.deps.conversations.create(agent, discussion.projectPaths, undefined, {
-      permissionMode: agentDescriptor(agent).discussionMode, modelProvider: member.modelProvider ?? undefined,
+    const permissionMode = settled ?? await this.memberMode(member).catch(() => this.memberMode({ ...member, permissionMode: null }))
+    return this.deps.conversations.create(agent, discussion.projectPaths, permissionMode === 'bypass' ? true : undefined, {
+      permissionMode, modelProvider: member.modelProvider ?? undefined,
       model: member.model ?? undefined, effort: member.effort ?? undefined, deferStart: true
     }, null, conversationId, { id: discussion.id, title: `${discussion.title} · ${name}` })
+  }
+
+  // What a member starts in: the mode the user picked, if its agent offers it there; else the mode
+  // its agent asks least in, bypass where it has one, else its careful unattended mode, as the
+  // client's picker starts at. Staying read-only and not asking the user are the prompt's rules
+  // either way. An agent with neither keeps its read-only mode.
+  private async memberMode(member: { agent: AgentKind; modelProvider?: string | null; model?: string | null; effort?: string | null; permissionMode?: ChatPermissionMode | null }): Promise<ChatPermissionMode> {
+    const { conversations } = this.deps
+    const { agent, model, effort } = member
+    const provider = member.modelProvider ?? undefined
+    if (member.permissionMode) {
+      await conversations.validateStartOptions(agent, { permissionMode: member.permissionMode, model, effort, requirePermissionMode: true }, provider)
+      return member.permissionMode
+    }
+    for (const wanted of ['bypass', 'acceptEdits'] as const) {
+      const mode = await conversations.unattendedStartMode(agent, wanted, model, provider).catch(() => null)
+      if (!mode) continue
+      try {
+        await conversations.validateStartOptions(agent, { permissionMode: mode, model, effort }, provider)
+        return mode
+      } catch {
+        // Not offered where it runs (bypass on some backends): the next one down.
+      }
+    }
+    const reading = agentDescriptor(agent).discussionMode
+    await conversations.validateStartOptions(agent, { permissionMode: reading, model, effort }, provider)
+    return reading
   }
 
   // The user's word: to the members it names, who answer it alone, or to all in the next round.
@@ -320,17 +351,17 @@ export class DiscussionService {
       if (discussion.members.some((each) => each.name.toLowerCase() === member.name.toLowerCase())) {
         throw new Rejection('discussion-member-name-taken', `a member is already called ${member.name}`)
       }
-      await this.deps.conversations.validateStartOptions(member.agent, { permissionMode: agentDescriptor(member.agent).discussionMode, model: member.model, effort: member.effort }, member.modelProvider)
+      const permissionMode = await this.memberMode(member)
       if (!this.deps.conversations.capacityAvailable(member.agent)) throw new Rejection('agent-capacity')
       const memberId = randomUUID()
       const conversationId = randomUUID()
       const last = this.db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS next FROM discussion_members WHERE discussion_id = ?').get(id)
-      this.db.prepare(`INSERT INTO discussion_members (id, discussion_id, position, conversation_id, agent, model_provider, model, effort, name, role)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(memberId, id, Number(last?.next ?? 0), conversationId, member.agent, member.modelProvider ?? null, member.model ?? null, member.effort ?? null, member.name, member.role)
+      this.db.prepare(`INSERT INTO discussion_members (id, discussion_id, position, conversation_id, agent, model_provider, model, effort, permission_mode, name, role)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(memberId, id, Number(last?.next ?? 0), conversationId, member.agent, member.modelProvider ?? null, member.model ?? null, member.effort ?? null, permissionMode, member.name, member.role)
       try {
-        await this.deps.conversations.create(member.agent, discussion.projectPaths, undefined,
-          { permissionMode: agentDescriptor(member.agent).discussionMode, modelProvider: member.modelProvider, model: member.model, effort: member.effort, deferStart: true },
+        await this.deps.conversations.create(member.agent, discussion.projectPaths, permissionMode === 'bypass' ? true : undefined,
+          { permissionMode, modelProvider: member.modelProvider, model: member.model, effort: member.effort, deferStart: true },
           null, conversationId, { id, title: `${discussion.title} · ${member.name}` })
       } catch (error) {
         this.db.prepare('DELETE FROM discussion_members WHERE id = ?').run(memberId)

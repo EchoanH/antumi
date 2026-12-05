@@ -63,8 +63,8 @@ describe('ChatHost', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  async function started(sink: ChatSink = recordingSink().sink) {
-    const host = new ChatHost(daemon, root, attachments, sink)
+  async function started(sink: ChatSink = recordingSink().sink, now: () => number = Date.now) {
+    const host = new ChatHost(daemon, root, attachments, sink, now)
     daemon.deliver = (event) => {
       if (event.event === 'data') host.handleData(event.sessionId, event.offset, event.data)
       if (event.event === 'exit') host.handleExit(event.sessionId, event.exitCode)
@@ -100,6 +100,24 @@ describe('ChatHost', () => {
     expect(kinds(host.items(STAGE))).toEqual(['user', 'assistant', 'turn'])
     expect(recorded.messages.map((message) => [message.role, message.text])).toEqual([['user', 'hello'], ['assistant', 'echo: hello']])
     expect(recorded.offsets.at(-1)).toBe(daemon.sessions.get(sessionId)?.output.length)
+  })
+
+  it('counts an agent idle though it writes frames the driver drops, until it writes one it keeps', async () => {
+    let clock = 1_000_000
+    const { host, sessionId } = await started(recordingSink().sink, () => clock)
+    await host.send(STAGE.conversationId, 'hello')
+    await flushMicrotasks()
+    const idleFrom = clock
+    for (let minute = 1; minute <= 31; minute++) {
+      clock = idleFrom + minute * 60_000
+      daemon.emit(sessionId, { type: 'keep_alive' })
+    }
+    expect(host.idleSince(idleFrom + 30 * 60_000)).toEqual([STAGE.conversationId])
+
+    await host.send(STAGE.conversationId, 'next')
+    await flushMicrotasks()
+    expect(host.idle(STAGE.conversationId)).toBe(true)
+    expect(host.idleSince(idleFrom + 30 * 60_000)).toEqual([])
   })
 
   it('accepts a stop arriving after the turn has already ended', async () => {

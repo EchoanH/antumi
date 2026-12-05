@@ -30,8 +30,10 @@ export type AgentDescriptor = {
   // Modes available when running on a model provider, where they differ from backendModes/startModes.
   providerModes?: readonly ChatPermissionMode[]
   defaultStartMode: ChatPermissionMode
-  // What it runs in as a member of a group chat: it reads the projects and answers in words, and
-  // changes nothing. A conversation opened to look into an inbox issue starts in it too.
+  // Its read-only mode: it reads the projects and answers in words, and changes nothing. A
+  // conversation opened to look into an inbox issue starts in it. A group chat member's mode is
+  // picked with it and starts here only where the agent has neither bypass nor a careful unattended
+  // mode; members keep read-only by their prompt whatever the mode.
   discussionMode: ChatPermissionMode
   // What it works in as a squad's leader or read-only member: its folders stay read-only whatever
   // the mode, so not a planning mode, in which it would propose a plan rather than do the work.

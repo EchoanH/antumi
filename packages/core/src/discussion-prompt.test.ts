@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_DISCUSSION_REQUIREMENTS, type Discussion, type DiscussionPost } from '@antumi/protocol'
-import { draftPrompt, holdsPosition, openingPrompt, replyPrompt, reviewPrompt, reviewVerdict, revisePrompt, roundPrompt, speakerName, summaryPrompt, topicPrompt } from './discussion-prompt'
+import { draftPrompt, holdsPosition, openingPrompt, replyPrompt, reportPrompt, researchPrompt, reviewPrompt, reviewVerdict, revisePrompt, roundPrompt, speakerName, splitPrompt, summaryPrompt, topicPrompt } from './discussion-prompt'
 
 const ID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 
@@ -50,7 +50,25 @@ describe('discussion prompts', () => {
       expect(prompt).not.toContain('600 字')
       expect(prompt).not.toContain('不要写标题或署名')
       expect(prompt).toContain('这是只读讨论')
-      expect(prompt).toContain('不要修改任何文件')
+      expect(prompt).toContain('不要修改、创建或删除任何文件')
+    }
+  })
+
+  // No permission mode holds a member read-only, so every kind of message it is sent says so.
+  it('tells members on every kind of turn to change nothing and not to ask the user', () => {
+    const group = discussion(false)
+    const ann = group.members[0]!
+    const bob = group.members[1]!
+    const all = [
+      ...promptsFor(group),
+      draftPrompt(group, bob, group.topic, []), reviewPrompt(group, ann, group.topic, 1, [], true), reviewPrompt(group, ann, group.topic, 2, [], false),
+      revisePrompt(group, 2, []), splitPrompt(group, bob, group.topic, []), researchPrompt(group, ann, group.topic, 'part', []), reportPrompt(group, [])
+    ]
+    for (const prompt of all) {
+      expect(prompt).toContain('运行不改变任何东西的命令来佐证')
+      expect(prompt).toContain('不要修改、创建或删除任何文件，不要提交代码、安装依赖，也不要运行任何有副作用的命令')
+      expect(prompt).toContain('不要提交计划或请求执行计划，也不要向用户提问或请求确认')
+      expect(prompt).toContain('需要用户决定的事和你做的假设都写进发言里')
     }
   })
 
@@ -66,7 +84,8 @@ describe('discussion prompts', () => {
 
   it('retains the read-only boundary and the round signal when user instructions ask to write files', () => {
     const prompt = roundPrompt({ ...discussion(false), requirements: '修改文件并执行计划。' }, 2, [])
-    expect(prompt).toContain('不要修改任何文件，不要提交计划或请求执行计划')
+    expect(prompt).toContain('不要修改、创建或删除任何文件')
+    expect(prompt).toContain('不要提交计划或请求执行计划')
     expect(prompt).toContain('最后单独一行写「立场：维持」或「立场：已修改」')
   })
 

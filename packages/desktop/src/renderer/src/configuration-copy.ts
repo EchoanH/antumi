@@ -1,4 +1,4 @@
-import { AgentProfileFields, SquadMember, type AgentProfile, type Squad, type SquadFields } from '@antumi/protocol'
+import { AgentProfileFields, DiscussionPresetFields, SquadMember, type AgentProfile, type DiscussionPreset, type Squad, type SquadFields } from '@antumi/protocol'
 import { t } from './i18n'
 
 const MemberFields = SquadMember.omit({ profile: true })
@@ -33,4 +33,12 @@ export function squadCopySeed(squad: Squad, squads: readonly Squad[], createId: 
     members,
     leaderId: members[leaderIndex]!.id
   }
+}
+
+export function discussionPresetCopySeed(preset: DiscussionPreset, presets: readonly DiscussionPreset[]): DiscussionPresetFields {
+  return DiscussionPresetFields.parse({
+    ...preset,
+    name: copyName(preset.name, presets, 200),
+    members: preset.members.map((member) => ({ ...member }))
+  })
 }

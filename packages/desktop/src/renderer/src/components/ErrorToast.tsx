@@ -5,8 +5,8 @@ import { CloseIcon, WarningIcon } from './icons'
 
 export const ERROR_TOAST_DURATION_MS = 3_000
 
-export function scheduleErrorToastDismiss(dismiss: () => void) {
-  let remaining = ERROR_TOAST_DURATION_MS
+export function scheduleErrorToastDismiss(dismiss: () => void, durationMs = ERROR_TOAST_DURATION_MS) {
+  let remaining = durationMs
   let started = Date.now()
   let timer: ReturnType<typeof setTimeout> | undefined
   const pause = () => {

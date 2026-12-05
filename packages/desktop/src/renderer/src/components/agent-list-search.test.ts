@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StateCreator } from 'zustand'
-import { AgentProfile, Squad, createRpcClient, type RpcConnection } from '@antumi/protocol'
+import { AgentProfile, DiscussionPreset, Squad, createRpcClient, type RpcConnection } from '@antumi/protocol'
 import { useCore } from '../core-store'
 import { setLocale } from '../i18n'
 import { DEFAULT_PREFERENCES, usePreferences } from '../preferences'
@@ -39,6 +39,22 @@ const squad = Squad.parse({
     { id: id(22), name: 'Dev', agent: 'codex', capability: 'develop' }
   ]
 })
+const preset = DiscussionPreset.parse({
+  id: id(3),
+  name: '架构评审团',
+  description: '多模型联合评审',
+  members: [
+    { agent: 'claude', name: 'Security', role: 'Check security' },
+    { agent: 'codex', model: 'gpt-5', effort: 'high', name: 'Architect', role: 'Check architecture' }
+  ],
+  chair: 1,
+  format: 'review',
+  maxRounds: 3,
+  anonymous: true,
+  requirements: 'Keep feedback actionable',
+  createdAt: 0,
+  updatedAt: 5
+})
 
 const send = vi.fn()
 const connection = (features: readonly string[]): RpcConnection => ({ ...createRpcClient(send), features, close() {}, closed: Promise.resolve() })
@@ -56,6 +72,7 @@ describe('agent list search boxes', () => {
     expect(html).toContain('aria-label="搜索我的智能体"')
     expect(html).toContain('placeholder="按名称或描述搜索"')
     expect(html).toContain('还没有使用中的智能体。')
+    expect(html).not.toContain('群聊配置')
 
     useCore.setState({ agentProfiles: { [profile.id]: profile } })
     html = renderToStaticMarkup(createElement(AgentsView))
@@ -72,5 +89,26 @@ describe('agent list search boxes', () => {
     useCore.setState({ squads: { [squad.id]: squad } })
     html = renderToStaticMarkup(createElement(SquadsView))
     expect(html).toContain('Review team')
+  })
+
+  it('shows group chat configs tab with empty state, search, and ordered preset cards when supported', () => {
+    useCore.setState({
+      rpc: connection(['agent-profiles', 'squads', 'discussion-presets']),
+      agentProfilesTab: 'discussions'
+    })
+    let html = renderToStaticMarkup(createElement(AgentsView))
+    expect(html).toContain('群聊配置')
+    expect(html).toContain('aria-label="搜索群聊配置"')
+    expect(html).toContain('还没有保存的群聊配置')
+    expect(html).toContain('新建配置')
+
+    useCore.setState({ discussionPresets: [preset] })
+    html = renderToStaticMarkup(createElement(AgentsView))
+    expect(html).toContain('架构评审团')
+    expect(html).toContain('多模型联合评审')
+    expect(html).toContain('发起群聊')
+    expect(html).toContain('Security')
+    expect(html).toContain('data-lead="true"')
+    expect(html).not.toContain('还没有保存的群聊配置')
   })
 })

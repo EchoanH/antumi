@@ -221,7 +221,7 @@ export function ChatModelMenu({ models, model, effort, switching, efforts, onPic
 // The model and how hard it thinks, as one button: "Opus 5.5 · 高". Its menu puts the models
 // in their own scroller above a fixed effort footer so a long list cannot scroll or shake the chips.
 // Picking a model that has efforts keeps the menu open for them.
-export function ChatModelPicker({ models, model, effort, onModel, onEffort, disabled = false, title, align = 'end', placement, size }: {
+export function ChatModelPicker({ models, model, effort, onModel, onEffort, disabled = false, title, tone, align = 'end', placement, size }: {
   models: readonly ModelOption[]
   model: string | null
   effort: string | null
@@ -229,6 +229,7 @@ export function ChatModelPicker({ models, model, effort, onModel, onEffort, disa
   onEffort: (effort: string) => void
   disabled?: boolean
   title?: string
+  tone?: string
   align?: 'start' | 'end'
   placement?: 'above' | 'below'
   size?: PickerSize
@@ -245,6 +246,7 @@ export function ChatModelPicker({ models, model, effort, onModel, onEffort, disa
     <PickerShell
       label={t('ChatPicker.modelAndReasoningEffort')}
       spoken={t('ChatPicker.model', { modelLabel: modelLabel, value2: effortLabel ? t('ChatPicker.reasoningEffort', { effortLabel: effortLabel }) : '' })}
+      tone={tone}
       disabled={disabled}
       title={title}
       align={align}

@@ -466,6 +466,9 @@ describe('ScheduleService', () => {
   it('keeps a capacity-blocked run queued without using retry attempts and starts when a slot opens', async () => {
     conversations.setCapacity({ maxConcurrentAgents: 1, agentConcurrency: { claude: 1 } }, () => { void schedules.tick() })
     const live = await conversations.create('claude', [])
+    // At work: an idle one would be stopped to make room.
+    daemon.reply = () => {}
+    await conversations.send(live.id, 'still going')
     task = pendingTask()
     const queued = schedules.create({ kind: 'task', taskId: 'task-1' }, null)
     await due()

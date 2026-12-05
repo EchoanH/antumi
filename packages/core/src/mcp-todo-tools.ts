@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { turnedOff } from './mcp-setting-gate'
-import { openTodoCount, todoToolName, TodoOwner, TodoText, TodoTitle, type RpcConnection, type TodoGroup, type TodoToolKind } from '@antumi/protocol'
+import { openTodoCount, todoGroupMarker, todoItemMarker, todoToolName, TodoOwner, TodoText, TodoTitle, type RpcConnection, type TodoGroup, type TodoToolKind } from '@antumi/protocol'
 
 const argumentsFor = {
   list: z.object({}),
@@ -69,8 +69,8 @@ export function todosText(groups: readonly TodoGroup[]): string {
   if (groups.length === 0) return '这条会话还没有待办。'
   const head = `共 ${groups.length} 组，${openTodoCount(groups)} 项未完成：`
   const blocks = groups.map((group) => [
-    `## ${group.title}${group.note ? ` · ${group.note}` : ''}（组 id ${group.id}）`,
-    ...group.items.map((item) => `- [${item.done ? 'x' : ' '}] ${item.text} · ${OWNER[item.owner]}（id ${item.id}）`)
+    `## ${group.title}${group.note ? ` · ${group.note}` : ''}${todoGroupMarker(group.id)}`,
+    ...group.items.map((item) => `- [${item.done ? 'x' : ' '}] ${item.text} · ${OWNER[item.owner]}${todoItemMarker(item.id)}`)
   ].join('\n'))
   return [head, ...blocks].join('\n\n')
 }

@@ -1,7 +1,7 @@
 {
   "name": "@antumi/harmony",
   "private": true,
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "The phone app on HarmonyOS NEXT. Built with hvigor (see docs/MOBILE.md, 鸿蒙原生版); this package.json only gives the Node tests, typecheck and release script their dependencies.",
   "type": "module",
   "scripts": {

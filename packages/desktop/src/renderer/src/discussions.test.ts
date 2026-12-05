@@ -1,6 +1,18 @@
-import { describe, expect, it } from 'vitest'
-import type { DiscussionPost } from '@antumi/protocol'
-import { discussionProgress, EVERYONE, mentionChoices, mentionedMembers, mentionQuery, mergePosts } from './discussions'
+import { describe, expect, it, vi } from 'vitest'
+import { createRpcClient, DiscussionPreset, type DiscussionPost, type RpcConnection } from '@antumi/protocol'
+import { useCore } from './core-store'
+import {
+  deleteDiscussionPreset,
+  discussionPresetDraftSettings,
+  discussionProgress,
+  EVERYONE,
+  mentionChoices,
+  mentionedMembers,
+  mentionQuery,
+  mergePosts,
+  saveDiscussionPreset,
+  saveDiscussionPresetFromDiscussion
+} from './discussions'
 
 const post = (sequence: number, patch: Partial<DiscussionPost> = {}): DiscussionPost => ({
   id: `00000000-0000-4000-8000-${String(sequence).padStart(12, '0')}`, discussionId: '00000000-0000-4000-8000-000000000100',
@@ -61,5 +73,96 @@ describe('group chat helpers', () => {
     expect(at(4, 'running', 'summary')).toBe('整理定稿')
     expect(at(4, 'done', 'summary')).toBe('已定稿')
   })
-})
 
+  it('copies preset settings into an independent draft without mutating the saved preset', () => {
+    const preset = DiscussionPreset.parse({
+      id: '00000000-0000-4000-8000-000000000200',
+      name: '架构评审',
+      description: '用于方案评审',
+      members: [
+        { agent: 'codex', modelProvider: 'gateway', model: 'gpt-5', effort: 'high', name: 'Reviewer', role: 'Design' },
+        { agent: 'claude', model: 'sonnet', effort: 'medium', name: 'Reviewer', role: 'Risks' }
+      ],
+      chair: 1,
+      format: 'review',
+      maxRounds: 4,
+      anonymous: true,
+      requirements: 'Focus on security',
+      createdAt: 10,
+      updatedAt: 20
+    })
+
+    let seq = 1
+    const draft = discussionPresetDraftSettings(preset, () => `key-${seq++}`)
+    expect(draft).toEqual({
+      choice: 'review',
+      members: [
+        { key: 'key-1', agent: 'codex', modelProvider: 'gateway', model: 'gpt-5', effort: 'high', name: 'Reviewer', role: 'Design' },
+        { key: 'key-2', agent: 'claude', model: 'sonnet', effort: 'medium', name: 'Reviewer', role: 'Risks' }
+      ],
+      chair: 1,
+      rounds: 4,
+      anonymous: true,
+      requirements: 'Focus on security'
+    })
+
+    // Temporary edits to draft do not alter the source preset.
+    draft.members[0]!.name = 'Reviewer A'
+    draft.members[0]!.role = 'Temporary override'
+    draft.members.pop()
+    draft.chair = 0
+    draft.requirements = 'Custom'
+    expect(preset.members.map((member) => member.name)).toEqual(['Reviewer', 'Reviewer'])
+    expect(preset.members[0]?.role).toBe('Design')
+    expect(preset.chair).toBe(1)
+    expect(preset.requirements).toBe('Focus on security')
+  })
+
+  it('updates saved presets in the store through save, saveFromDiscussion, and delete RPCs', async () => {
+    const sent: Array<{ id: number; method: string; params: unknown }> = []
+    const client = createRpcClient((frame) => sent.push(JSON.parse(frame)))
+    const rpc: RpcConnection = { ...client, features: ['discussions', 'discussion-presets'], close: vi.fn(), closed: new Promise(() => {}) }
+    useCore.setState({ ...useCore.getInitialState(), connection: 'connected', rpc }, true)
+
+    const saved = DiscussionPreset.parse({
+      id: '00000000-0000-4000-8000-000000000301',
+      name: '核心评审组',
+      members: [
+        { agent: 'claude', name: 'Reviewer', role: 'Security' },
+        { agent: 'codex', name: 'Builder', role: 'Code' }
+      ],
+      chair: 0,
+      createdAt: 10,
+      updatedAt: 20
+    })
+
+    const saving = saveDiscussionPreset({
+      name: saved.name,
+      description: '',
+      members: saved.members,
+      chair: 0,
+      format: 'roundtable',
+      maxRounds: 3,
+      anonymous: false,
+      requirements: saved.requirements
+    })
+    expect(sent[0]?.method).toBe('discussionPresets.save')
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: saved }))
+    expect(await saving).toEqual(saved)
+    expect(useCore.getState().discussionPresets).toEqual([saved])
+
+    const fromDiscussion = { ...saved, id: '00000000-0000-4000-8000-000000000302', name: '从群聊另存', updatedAt: 30 }
+    const savingFrom = saveDiscussionPresetFromDiscussion('00000000-0000-4000-8000-000000000999', fromDiscussion.name, 'desc')
+    expect(sent[1]?.method).toBe('discussionPresets.saveFromDiscussion')
+    expect(sent[1]?.params).toEqual({ discussionId: '00000000-0000-4000-8000-000000000999', name: '从群聊另存', description: 'desc' })
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[1]?.id, result: fromDiscussion }))
+    expect(await savingFrom).toEqual(fromDiscussion)
+    expect(useCore.getState().discussionPresets.map((item) => item.id)).toEqual([fromDiscussion.id, saved.id])
+
+    const deleting = deleteDiscussionPreset(saved.id)
+    expect(sent[2]?.method).toBe('discussionPresets.delete')
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[2]?.id, result: { ok: true } }))
+    expect(await deleting).toEqual({ ok: true })
+    expect(useCore.getState().discussionPresets.map((item) => item.id)).toEqual([fromDiscussion.id])
+  })
+})

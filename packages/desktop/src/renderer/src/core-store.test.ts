@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AgentProfile, Discussion, Squad, SquadRun, Task, createRpcClient, type Conversation, type RpcConnection } from '@antumi/protocol'
+import { AgentProfile, Discussion, DiscussionPreset, Squad, SquadRun, Task, createRpcClient, type Conversation, type RpcConnection } from '@antumi/protocol'
 import { actionableItems } from './attention'
 import {
   conversationDraftKey, reusableAgentAccount, reusableAgentProfile, openAttentionItem, openConversationDraft, selectConversation, selectTask, openOverview, openGit, setGitLocation, setGitMaximized, toggleGitPanel, toggleFilesPanel, setFilesMaximized, toggleBrowserPanel, filesContext, setOverviewFilter, setOverviewScroll, setOverviewView, setRoutinesOpen,
   openPluginPage, leavePluginPage, receivePlugins, refreshAttentionSummaries, setInboxOpen, setTaskStarting, openChatWhileStarting, setSchedulesOpen, setSettingsOpen, setWorktreesOpen, useCore,
-  clearInspectorFile, closeConversationDraft, installAgentCli, openConversationTarget, openDiscussionDraft, switchDraftMode, showConversationChanges, showInspectorFile, showTaskChanges, selectSquad, selectDiscussion
+  clearInspectorFile, closeConversationDraft, closeSaveDiscussionPreset, installAgentCli, openConversationTarget, openDiscussionDraft, openDiscussionDraftPreset, openDiscussionPresets, openSaveDiscussionPreset, switchDraftMode, showConversationChanges, showInspectorFile, showTaskChanges, selectSquad, selectDiscussion
 } from './core-store'
 import { conversationSurface } from './components/chat-surface'
 import { PluginInfo } from '@antumi/protocol'
@@ -613,5 +613,124 @@ describe('plugin pages', () => {
     selectConversation(chat.id)
     receivePlugins([])
     expect(useCore.getState()).toMatchObject({ section: 'conversations', selectedConversationId: chat.id, pluginPage: null })
+  })
+})
+
+describe('group chat presets', () => {
+  const preset = DiscussionPreset.parse({
+    id: '33333333-3333-4333-8333-333333333333',
+    name: '架构评审团',
+    description: '多模型评审',
+    members: [
+      { agent: 'claude', name: 'Security', role: 'Check security' },
+      { agent: 'codex', name: 'Architect', role: 'Check design' }
+    ],
+    chair: 0,
+    format: 'review',
+    maxRounds: 3,
+    anonymous: false,
+    requirements: 'Focus on risks',
+    createdAt: 1,
+    updatedAt: 2
+  })
+
+  it('opens the group chat configs tab under Agents and clears competing overlays', () => {
+    openOverview()
+    setSettingsOpen(true)
+    openDiscussionPresets()
+    expect(useCore.getState()).toMatchObject({
+      section: 'squads',
+      agentProfilesTab: 'discussions',
+      overviewOpen: false,
+      settingsOpen: false,
+      selectedSquadId: null,
+      squadDraft: false
+    })
+  })
+
+  it('opens a fresh group chat draft per preset launch and clears preset state on ordinary/history/switch', () => {
+    openDiscussionDraftPreset(preset)
+    const firstKey = useCore.getState().discussionDraftPreset?.key
+    expect(useCore.getState()).toMatchObject({
+      section: 'conversations',
+      conversationDraft: true,
+      conversationDraftMode: 'group',
+      discussionDraftFrom: null,
+      discussionDraftPreset: { key: firstKey, preset }
+    })
+    expect(firstKey).toBeTruthy()
+
+    openDiscussionDraftPreset(preset)
+    expect(useCore.getState().discussionDraftPreset?.key).not.toBe(firstKey)
+
+    // Opening from Agents -> Group chat configs is a fresh draft and must clear previous draft projects.
+    openConversationDraft(['/code/previous'], {
+      provider: 'github',
+      instance: 'default',
+      key: '99',
+      title: 'Old issue',
+      url: 'https://example.com/99',
+      source: 'GitHub'
+    })
+    expect(useCore.getState().conversationDraftProjects).toEqual({ paths: ['/code/previous'] })
+    openDiscussionDraftPreset(preset)
+    expect(useCore.getState()).toMatchObject({
+      section: 'conversations',
+      conversationDraft: true,
+      conversationDraftMode: 'group',
+      conversationDraftProjects: null,
+      conversationDraftCarry: null,
+      conversationDraftIssue: null,
+      conversationDraftFrom: null,
+      discussionDraftFrom: null,
+      draftProfileId: null,
+      discussionDraftPreset: { preset }
+    })
+
+    openConversationDraft(['/code/previous'])
+    openDiscussionDraft()
+    expect(useCore.getState()).toMatchObject({
+      conversationDraftMode: 'group',
+      conversationDraftProjects: null,
+      conversationDraftCarry: null,
+      discussionDraftPreset: null
+    })
+
+    openDiscussionDraftPreset(preset)
+    switchDraftMode('single', { text: 'Topic', projects: ['/p'], agent: 'claude', model: null })
+    expect(useCore.getState()).toMatchObject({ conversationDraftMode: 'single', discussionDraftPreset: null })
+
+    openDiscussionDraftPreset(preset)
+    openConversationDraft()
+    expect(useCore.getState()).toMatchObject({ conversationDraftMode: 'single', discussionDraftPreset: null })
+  })
+
+  it('tracks the target discussion for Save as config and clears it on close', () => {
+    const group = Discussion.parse({
+      id: '44444444-4444-4444-8444-444444444444',
+      title: '评审记录',
+      topic: '检查边界情况',
+      projectPaths: ['/repo/app'],
+      members: [
+        { id: '55555555-5555-4555-8555-555555555551', agent: 'claude', model: null, effort: null, conversationId: '66666666-6666-4666-8666-666666666661', name: 'Security', role: 'Check security' },
+        { id: '55555555-5555-4555-8555-555555555552', agent: 'codex', model: null, effort: null, conversationId: '66666666-6666-4666-8666-666666666662', name: 'Architect', role: 'Check design' }
+      ],
+      chairId: '55555555-5555-4555-8555-555555555551',
+      format: 'review',
+      maxRounds: 3,
+      anonymous: false,
+      state: 'done',
+      step: null,
+      round: 1,
+      lastRound: 1,
+      pinnedAt: null,
+      archivedAt: null,
+      createdAt: 1,
+      updatedAt: 2
+    })
+    openSaveDiscussionPreset(group)
+    expect(useCore.getState().saveDiscussionPresetTarget).toEqual(group)
+    closeSaveDiscussionPreset()
+    expect(useCore.getState().saveDiscussionPresetTarget).toBeNull()
   })
 })
