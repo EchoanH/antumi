@@ -24,9 +24,11 @@ let store: ConversationStore
 let projects: ProjectRegistry
 let service: ConversationService
 let daemon: ReturnType<typeof fakeChatDaemon>
+let nextPromptOutcome: 'complete' | 'truncated' = 'complete'
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 beforeEach(() => {
+  nextPromptOutcome = 'complete'
   root = mkdtempSync(path.join(os.tmpdir(), 'antumi-pi-conversation-'))
   vi.stubEnv('PI_CODING_AGENT_DIR', path.join(root, 'pi-account'))
   const database = path.join(root, 'antumi.db')
@@ -63,13 +65,23 @@ beforeEach(() => {
       else if (frame.type === 'get_available_models') respond({ models: [MODEL] })
       else if (frame.type === 'get_commands') respond({ commands: [] })
       else if (frame.type === 'prompt') {
+        const outcome = nextPromptOutcome
+        nextPromptOutcome = 'complete'
         queueMicrotask(() => {
           emit({ id: frame.id, type: 'response', command: 'prompt', success: true, data: { disposition: 'started' } })
           emit({ type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: frame.message }] } })
           emit({ type: 'message_start', message: { role: 'assistant', content: [] } })
+          if (outcome === 'truncated') {
+            emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: `partial: ${frame.message}` }], provider: 'anthropic', model: MODEL.id, stopReason: 'length', usage: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 12, cost: { total: 0.001 } } } })
+            emit({ type: 'compaction_start', reason: 'threshold' })
+            emit({ type: 'compaction_end', reason: 'threshold', result: { summary: 'compacted' }, aborted: false, willRetry: false })
+            emit({ type: 'agent_end', messages: [] })
+            emit({ type: 'agent_settled', aborted: false })
+            return
+          }
           emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: `echo: ${frame.message}` }], provider: 'anthropic', model: MODEL.id, stopReason: 'stop', usage: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 12, cost: { total: 0.001 } } } })
           emit({ type: 'agent_end', messages: [] })
-          emit({ type: 'agent_settled' })
+          emit({ type: 'agent_settled', aborted: false })
         })
       }
     }
@@ -192,4 +204,27 @@ it('starts a fork from an earlier turn afresh, with the chat up to it as a hando
   await settle()
   expect(spawn(1).args).not.toContain('--fork')
   expect(spawn(1).args).not.toContain('--session')
+})
+
+it('retries a truncated turn after compaction by restarting Pi on the same session', async () => {
+  const created = await service.create('pi', [])
+  nextPromptOutcome = 'truncated'
+  await service.send(created.id, 'write full summary')
+  await settle()
+
+  const before = service.chatPage(created.id).items
+  expect(before.filter((item) => item.kind === 'assistant').map((item) => item.text)).toEqual(['partial: write full summary'])
+  expect(turns(created.id)).toEqual([expect.objectContaining({ state: 'interrupted', error: '输出达到长度上限' })])
+  const retryNotice = before.find((item) => item.kind === 'notice' && item.action?.kind === 'retryTurn')
+  expect(retryNotice).toBeDefined()
+
+  await service.retryTurn(created.id, retryNotice!.stageId, retryNotice!.id)
+  await settle()
+
+  expect(daemon.spawns).toHaveLength(2)
+  expect(spawn(1).args).toEqual(expect.arrayContaining(['--session', '/home/user/.pi/agent/sessions/--work--/pipe-1.jsonl']))
+  const after = service.chatPage(created.id).items
+  expect(after.filter((item) => item.kind === 'assistant').map((item) => item.text)).toEqual(['partial: write full summary', 'echo: write full summary'])
+  expect(turns(created.id).map((turn) => turn.state)).toEqual(['interrupted', 'completed'])
+  expect(after.find((item) => item.id === retryNotice!.id)).toMatchObject({ kind: 'notice', level: 'info', action: null })
 })

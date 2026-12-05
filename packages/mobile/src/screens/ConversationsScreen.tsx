@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import { Archive, ArrowDownWideNarrow, ChevronDown, Clock, Trash2, ListTodo, MessageSquare, Plus, Search, Settings, X } from 'lucide-react-native'
-import { conversationAsking, conversationCrashed, conversationWaiting, conversationWorking, conversationProject, isHelper, projectColor, type Conversation } from '@antumi/protocol'
+import { conversationAsking, conversationCrashed, conversationWaiting, conversationWorking, conversationProject, projectColor, type Conversation } from '@antumi/protocol'
 import { canArchiveConversation, canManageConversation } from '../conversation-actions'
+import { isListedMobileConversation } from '../listed-conversations'
 import { ConversationSwipe } from '../components/conversation-swipe'
 import { ProjectConversations } from '../components/conversation-projects'
 import { conversationsByProject } from '../conversation-projects'
@@ -120,8 +121,7 @@ export function ConversationsScreen() {
   }
   const [recentShown, setRecentShown] = useState(RECENT)
   // A delegated member is reached from its caller's chat, but listed while it waits on the user.
-  const visible = useMemo(() => Object.values(conversations).filter((conversation) => !isHelper(conversation) && conversation.archivedAt == null
-    && (!conversation.parentConversationId || conversationWaiting(conversation) || conversationAsking(conversation))), [conversations])
+  const visible = useMemo(() => Object.values(conversations).filter(isListedMobileConversation), [conversations])
   const routineIds = useMemo(() => new Set(routines?.map((routine) => routine.id)), [routines])
   const matching = useMemo(() => {
     if (!needle) return visible.filter((conversation) => !groupedUnderRoutine(conversation, routineIds))

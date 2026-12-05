@@ -1,7 +1,7 @@
 import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { ChangedFile, Commit, FileDiff } from '@antumi/protocol'
-import { execFileAsync } from './hidden-exec'
+import { execFileAsync, execFileBufferAsync } from './hidden-exec'
 
 
 const MAX_COMMITS = 50
@@ -54,6 +54,15 @@ export async function git(dir: string, args: readonly string[]): Promise<string>
 export async function gitOrNull(dir: string, args: readonly string[]): Promise<string | null> {
   try {
     return (await git(dir, args)).trim() || null
+  } catch {
+    return null
+  }
+}
+
+export async function gitBytesOrNull(dir: string, args: readonly string[], maxBuffer: number): Promise<Buffer | null> {
+  try {
+    const { stdout } = await readSlot(() => execFileBufferAsync('git', ['--no-optional-locks', '-C', dir, ...args], { maxBuffer, timeout: 30_000 }))
+    return stdout
   } catch {
     return null
   }

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { fileSource, parseSkillFrontmatter, readPluginManifest, rootSkillEntry, scanSkills, skillEntry } from './skill-manifest'
+import { fileSource, normalizeSkillMarkdown, parseSkillFrontmatter, readPluginManifest, rootSkillEntry, scanSkills, skillEntry } from './skill-manifest'
 
 describe('parseSkillFrontmatter', () => {
   it('reads bare, quoted and block scalars, and leaves the rest', () => {
@@ -13,7 +13,24 @@ describe('parseSkillFrontmatter', () => {
   it('wants a fence at the top, closed', () => {
     expect(parseSkillFrontmatter('# Just markdown')).toBeNull()
     expect(parseSkillFrontmatter('---\nname: x\n')).toBeNull()
-    expect(parseSkillFrontmatter('﻿---\r\nname: x\r\n---\r\n')).toEqual({ name: 'x' })
+    expect(parseSkillFrontmatter('  ---\nname: x\n---\n')).toBeNull()
+    expect(parseSkillFrontmatter('\uFEFF---\r\nname: x\r\n---\r\n')).toEqual({ name: 'x' })
+    expect(parseSkillFrontmatter('\uFEFF\uFEFF\r\n  \r\n---\rname: cr-only\rdescription: CR line endings\r---\r')).toEqual({ name: 'cr-only', description: 'CR line endings' })
+    expect(parseSkillFrontmatter('---\r\r\nname: doubled-crlf\r\r\n...\r\r\n')).toEqual({ name: 'doubled-crlf' })
+    expect(parseSkillFrontmatter('---\nname: ellipsis\ndescription: |\n  Before\n  ...\n  ---\n  After\n---\n')).toEqual({
+      name: 'ellipsis',
+      description: 'Before\n...\n---\nAfter'
+    })
+  })
+
+  it('normalizes accepted SKILL.md manifests to top-of-file UTF-8 LF --- fences', () => {
+    const utf16WithLeadingBlankAndDots = Buffer.concat([
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from('\r\n  \r\n---  \r\nname: notes\r\ndescription: |\r\n  Keep\r\n  ...\r\n... \t\r\n# Body\r\n', 'utf16le')
+    ])
+    expect(normalizeSkillMarkdown(utf16WithLeadingBlankAndDots)).toBe(
+      '---\nname: notes\ndescription: |\n  Keep\n  ...\n---\n# Body\n'
+    )
   })
 })
 
@@ -136,6 +153,28 @@ describe('scanSkills', () => {
     symlinkSync(path.join(repo, 'node_modules', 'payload'), path.join(repo, 'skills'), 'junction')
     symlinkSync(path.join(repo, 'node_modules', 'payload'), path.join(repo, '.agents'), 'junction')
     expect(await scanSkills(fileSource(repo))).toEqual([])
+  })
+
+  it('reads UTF-16LE and UTF-16BE SKILL.md files from disk', async () => {
+    const body = '---\r\nname: ab-test-analysis\r\ndescription: "Analyze A/B test results."\r\n---\r\n'
+    const leDir = path.join(repo, 'skills', 'ab-test-analysis')
+    mkdirSync(leDir, { recursive: true })
+    writeFileSync(path.join(leDir, 'SKILL.md'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(body, 'utf16le')]))
+
+    const bePayload = Buffer.from('---\nname: cohort-analysis\ndescription: Cohort retention.\n---\n', 'utf16le')
+    for (let i = 0; i < bePayload.length; i += 2) {
+      const low = bePayload[i]!
+      bePayload[i] = bePayload[i + 1]!
+      bePayload[i + 1] = low
+    }
+    const beDir = path.join(repo, 'skills', 'cohort-analysis')
+    mkdirSync(beDir, { recursive: true })
+    writeFileSync(path.join(beDir, 'SKILL.md'), Buffer.concat([Buffer.from([0xfe, 0xff]), bePayload]))
+
+    expect(await scanSkills(fileSource(repo))).toEqual([
+      { name: 'ab-test-analysis', description: 'Analyze A/B test results.', dir: 'skills/ab-test-analysis', problem: null },
+      { name: 'cohort-analysis', description: 'Cohort retention.', dir: 'skills/cohort-analysis', problem: null }
+    ])
   })
 
   it('reads the plugin manifest where there is one', async () => {

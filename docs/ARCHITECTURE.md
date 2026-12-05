@@ -695,6 +695,8 @@ MiniMax Code 的 ACP 会话模式和工具权限互相独立。适配器通过 `
 
 Qoder（国际版 `qoder`）与 Qoder CN（国内版 `qodercn`）注册为两个独立 Agent，但共用同一份 Qoder ACP dialect、CLI 探测、多账号隔离和适配器工厂（`agents/qoder/`），复用通用 ACP driver。两个版本分别使用 `QODER_CONFIG_DIR`（默认 `~/.qoder`）与 `QODERCN_CONFIG_DIR`（默认 `~/.qoder-cn`），凭据与配置完全隔离；Windows 上跳过官方安装器放在 `entry/` 里的 `.cmd` 分发器，直接以 argv 启动原生 `qodercli.exe` / `qoderclicn.exe`。权限映射 `default` / `acceptEdits` / `auto` / `yolo`，不声明 `plan` 与 `readOnly`；`AskUserQuestion` 走 `elicitation/create` 表单并由 `formFieldDescriptions` 读取字段 `description` 作为题干；技能通过 `--plugin-dir` 注入，恢复走 `session/resume`。见 [Qoder](QODER.md)。
 
+Kiro CLI（`kiro`）使用官方 `kiro-cli acp --agent-engine=v3` 和通用 ACP driver（要求 3.0.0+）。Kiro v3 的工作流 `mode` 与工具审批 `autopilot`（`off` = Supervised / `on` = Autopilot）互相独立，dialect 通过 `permissionConfigId: 'autopilot'` 映射审批开关，屏蔽同类的工作流 `mode`，新会话默认切换为 `off`（监督确认），只读阶段锁定 `off` 并由 `AcpDriver` 自动拒绝文件写入请求；ACP v3 不接受 `--trust-all-tools`，因此不声明 `bypass`。会话恢复通过 `loadMeta` 附带 `_meta.kiro.requireExisting: true`，避免缺失会话时被静默创建空会话；`additionalDirectories` 在 `initialize` 未声明能力位时仍随开会话传入；模型目录在临时 `KIRO_HOME` 下探测，不污染 `~/.kiro/sessions`，模型倍率从 `_meta.kiro.rateMultiplier` 读取；历史会话从 `$KIRO_HOME/sessions/*/*/messages.jsonl` 与 `session.json` 导入并支持原生 `session/load` 恢复。见 [Kiro CLI](KIRO.md)。
+
 ### 项目 Star
 
 设置 → 支持与反馈集中提供项目地址、GitHub Star 和 GitHub Issues 反馈入口，交流尚未开放时显示文字占位；关于页保留版本、更新、连接状态、Git 与快捷键。支持页可查询并为 `flyhero/antumi` 点 Star。desktop 仅调用 `support.starStatus` / `support.star`，通过 `project-star` 能力判断 core 是否支持；旧 core 只提供 GitHub 网页入口。状态不写入本机偏好，进入支持页或返回窗口时自动检查，以 GitHub 的响应为准，不提供手动检测按钮。

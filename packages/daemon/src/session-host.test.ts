@@ -206,6 +206,122 @@ describe('pipe sessions', () => {
     }
   })
 
+  const extractPid = (chunks: ReadonlyArray<{ data: string }>): number | null => {
+    const line = chunks.map((event) => event.data).join('').split('\n').find((each) => each.startsWith('{"pid":'))
+    if (!line) return null
+    try {
+      const parsed: unknown = JSON.parse(line)
+      if (parsed && typeof parsed === 'object' && 'pid' in parsed && typeof parsed.pid === 'number') return parsed.pid
+    } catch { /* partial line */ }
+    return null
+  }
+
+  it('finishes after the main process exits even while a detached child keeps stdout and stderr open', async () => {
+    const { host, until, spawn, stdout, exited } = pipeHost()
+    const script = [
+      "const { spawn } = require('node:child_process')",
+      "const bg = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 30_000)'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] })",
+      'bg.unref()',
+      "process.stderr.write('final-stderr\\n')",
+      "process.stdout.write(JSON.stringify({ pid: bg.pid }) + '\\nfinal-stdout\\n')",
+      'process.exitCode = 5'
+    ].join('\n')
+    const sessionId = spawn(script)
+    let bgPid: number | null = null
+    try {
+      await until(() => exited(sessionId))
+      bgPid = extractPid(stdout(sessionId))
+      const out = stdout(sessionId).map((event) => event.data).join('')
+      expect(out).toContain('final-stdout')
+      expect(host.handlers.attach({ sessionId })).toMatchObject({ exited: true, exitCode: 5, stderr: 'final-stderr\n' })
+      expect(() => host.handlers.release({ sessionId })).not.toThrow()
+      expect(bgPid).toBeTypeOf('number')
+      if (bgPid !== null) {
+        const pid = bgPid
+        expect(() => process.kill(pid, 0)).not.toThrow()
+      }
+    } finally {
+      bgPid ??= extractPid(stdout(sessionId))
+      if (!exited(sessionId)) host.handlers.kill({ sessionId, force: true })
+      if (bgPid !== null) {
+        try { process.kill(bgPid, 'SIGKILL') } catch { /* already gone */ }
+      }
+    }
+  })
+
+  it('finishes with a noisy inherited child without killing it or forwarding later output', async () => {
+    const { host, events, until, spawn, stdout, exited } = pipeHost()
+    const bgScript = [
+      "setInterval(() => { console.log('bg-out'); console.error('bg-err') }, 25)",
+      'setTimeout(() => process.exit(0), 30_000)',
+      "process.send?.('ready')"
+    ].join('\n')
+    const script = [
+      "const { spawn } = require('node:child_process')",
+      `const bg = spawn(process.execPath, ['-e', ${JSON.stringify(bgScript)}], { detached: true, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] })`,
+      "bg.once('message', () => {",
+      '  bg.disconnect()',
+      '  bg.unref()',
+      "  process.stdout.write(JSON.stringify({ pid: bg.pid }) + '\\n', () => process.exit(0))",
+      '})'
+    ].join('\n')
+    const sessionId = spawn(script)
+    let bgPid: number | null = null
+    try {
+      await until(() => {
+        bgPid = extractPid(stdout(sessionId))
+        return bgPid !== null
+      })
+      await until(() => exited(sessionId))
+      const countAtExit = events.filter((event) => event.sessionId === sessionId).length
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      expect(events.filter((event) => event.sessionId === sessionId)).toHaveLength(countAtExit)
+      expect(bgPid).toBeTypeOf('number')
+      if (bgPid !== null) {
+        const pid = bgPid
+        expect(() => process.kill(pid, 0)).not.toThrow()
+      }
+    } finally {
+      bgPid ??= extractPid(stdout(sessionId))
+      if (!exited(sessionId)) host.handlers.kill({ sessionId, force: true })
+      if (bgPid !== null) {
+        try { process.kill(bgPid, 'SIGKILL') } catch { /* already gone */ }
+      }
+    }
+  })
+
+  it('confirms kill even when a detached child keeps inherited stdio open', async () => {
+    const { host, until, spawn, stdout, exited } = pipeHost()
+    const script = [
+      "const { spawn } = require('node:child_process')",
+      "const bg = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 30_000)'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] })",
+      'bg.unref()',
+      "process.stdout.write(JSON.stringify({ pid: bg.pid }) + '\\n')",
+      'setTimeout(() => {}, 15000)'
+    ].join('\n')
+    const sessionId = spawn(script)
+    let bgPid: number | null = null
+    try {
+      await until(() => {
+        bgPid = extractPid(stdout(sessionId))
+        return bgPid !== null
+      })
+      host.handlers.kill({ sessionId, force: true })
+      await until(() => exited(sessionId))
+      expect(host.handlers.attach({ sessionId }).exited).toBe(true)
+      if (process.platform !== 'win32' && bgPid !== null) {
+        const pid = bgPid
+        expect(() => process.kill(pid, 0)).not.toThrow()
+      }
+    } finally {
+      bgPid ??= extractPid(stdout(sessionId))
+      if (!exited(sessionId)) host.handlers.kill({ sessionId, force: true })
+      if (bgPid !== null) {
+        try { process.kill(bgPid, 'SIGKILL') } catch { /* already gone */ }
+      }
+    }
+  })
+
   it('refuses a command it cannot find', () => {
     const host = createSessionHost(() => {})
     expect(() => host.handlers.spawnPipe({ command: 'codex-not-installed', args: [], cwd: '/tmp', env: { PATH: '/nowhere' } }))

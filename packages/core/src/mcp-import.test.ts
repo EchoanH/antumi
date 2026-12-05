@@ -67,6 +67,21 @@ describe('the agents\' own MCP servers', () => {
     expect(await findAgentMcpServers({ env: {}, homedir: home, codex: async () => '[]' })).toEqual([])
   })
 
+  it('reads Kiro CLI’s settings/mcp.json from KIRO_HOME without importing disabled servers', async () => {
+    const kiroDir = path.join(home, 'custom-kiro')
+    mkdirSync(path.join(kiroDir, 'settings'), { recursive: true })
+    writeFileSync(path.join(kiroDir, 'settings', 'mcp.json'), JSON.stringify({ mcpServers: {
+      docs: { type: 'http', url: 'https://example.com/mcp', headers: { Authorization: 'Bearer kiro-test' } },
+      local: { command: 'node', args: ['server.js'], env: { KEY: 'test-only' } },
+      off: { command: 'off', disabled: true }
+    } }))
+    expect(await findAgentMcpServers({ env: { KIRO_HOME: kiroDir }, homedir: home, codex: async () => '[]' })).toEqual([
+      { source: 'kiro', name: 'docs', transport: { type: 'http', url: 'https://example.com/mcp', headers: { Authorization: 'Bearer kiro-test' } }, problem: null },
+      { source: 'kiro', name: 'local', transport: { type: 'stdio', command: 'node', args: ['server.js'], cwd: null, env: { KEY: 'test-only' } }, problem: null }
+    ])
+    expect(await findAgentMcpServers({ env: {}, homedir: home, codex: async () => '[]' })).toEqual([])
+  })
+
   it('reads Claude\'s, Codex\'s and Cursor\'s, values and all, leaving what the apps bundle', async () => {
     writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: {
       github: { type: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], env: { GITHUB_TOKEN: 'ghp' } },

@@ -63,6 +63,34 @@ describe('external transcript sources', () => {
     expect(piSessionsRoot({ PI_CODING_AGENT_DIR: path.join(root, 'custom'), PI_CODING_AGENT_SESSION_DIR: '~/history' }, root)).toBe(path.join(root, 'history'))
   })
 
+  it('marks a Pi transcript turn ending with stopReason length as interrupted, and completes recovered turns', async () => {
+    const truncatedDir = path.join(root, 'pi-truncated')
+    jsonl(path.join(truncatedDir, 'bucket', 'session.jsonl'), [
+      { type: 'session', id, cwd, version: 3, timestamp: '2026-10-01T00:00:00Z' },
+      { type: 'message', id: 'u1', parentId: null, message: { role: 'user', content: [{ type: 'text', text: 'Summarize' }] } },
+      { type: 'message', id: 'a1', parentId: 'u1', message: { role: 'assistant', content: [{ type: 'text', text: 'Halfway' }], stopReason: 'length' } },
+      { type: 'compaction', id: 'c1', parentId: 'a1', summary: 'Compacted' },
+      { type: 'message', id: 'u2', parentId: 'c1', message: { role: 'user', content: [{ type: 'text', text: 'Continue' }] } },
+      { type: 'message', id: 'a2', parentId: 'u2', message: { role: 'assistant', content: [{ type: 'text', text: 'Full answer' }], stopReason: 'stop' } }
+    ])
+    const truncated = await only(piTranscripts(() => truncatedDir))
+    expect(truncated.transcript.entries.map((entry) => entry.item.kind === 'turn' ? `${entry.item.id}:${entry.item.state}` : entry.item.kind)).toEqual([
+      'user', 'assistant', 'notice', 'turn:u1:interrupted', 'user', 'assistant', 'turn:u2:completed'
+    ])
+
+    const recoveredDir = path.join(root, 'pi-recovered')
+    jsonl(path.join(recoveredDir, 'bucket', 'session.jsonl'), [
+      { type: 'session', id, cwd, version: 3, timestamp: '2026-10-01T00:00:00Z' },
+      { type: 'message', id: 'u1', parentId: null, message: { role: 'user', content: [{ type: 'text', text: 'Summarize' }] } },
+      { type: 'message', id: 'a1', parentId: 'u1', message: { role: 'assistant', content: [{ type: 'text', text: 'Halfway' }], stopReason: 'length' } },
+      { type: 'compaction', id: 'c1', parentId: 'a1', summary: 'Compacted' },
+      { type: 'message', id: 'a2', parentId: 'c1', message: { role: 'assistant', content: [{ type: 'text', text: 'Recovered answer' }], stopReason: 'stop' } }
+    ])
+    const recovered = await only(piTranscripts(() => recoveredDir))
+    expect(recovered.transcript.entries.filter((entry) => entry.item.kind === 'turn').map((entry) => entry.item)).toEqual([expect.objectContaining({ id: 'turn:u1', state: 'completed' })])
+    expect(recovered.transcript.messages.findLast((message) => message.role === 'assistant')?.text).toContain('Recovered answer')
+  })
+
   it('reads Kimi Node history and excludes injected prompts', async () => {
     const home = path.join(root, 'kimi')
     jsonl(path.join(home, 'session_index.jsonl'), [{ sessionId: id, workDir: cwd }])

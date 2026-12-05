@@ -38,7 +38,8 @@ Antumi is a desktop workbench: it takes on new tasks and bugs as they come in, a
   <a href="#supported-agents" title="WorkBuddy"><img src="docs/assets/agents/workbuddy.svg" alt="WorkBuddy" width="32" height="32" /></a>&nbsp;&nbsp;
   <a href="#supported-agents" title="MiniMax Code"><img src="docs/assets/agents/mcode.svg" alt="MiniMax Code" width="32" height="32" /></a>&nbsp;&nbsp;
   <a href="#supported-agents" title="Qoder (Global)"><img src="docs/assets/agents/qoder.svg" alt="Qoder (Global)" width="32" height="32" /></a>&nbsp;&nbsp;
-  <a href="#supported-agents" title="Qoder CN"><img src="docs/assets/agents/qodercn.svg" alt="Qoder CN" width="32" height="32" /></a>
+  <a href="#supported-agents" title="Qoder CN"><img src="docs/assets/agents/qodercn.svg" alt="Qoder CN" width="32" height="32" /></a>&nbsp;&nbsp;
+  <a href="#supported-agents" title="Kiro CLI"><img src="docs/assets/agents/kiro.svg" alt="Kiro CLI" width="32" height="32" /></a>
 </p>
 
 <img src="docs/assets/showcase.png" alt="Antumi on the desktop, the same conversation carried on from a phone, and colleagues asking an agent in Slack, Feishu and DingTalk" />
@@ -182,7 +183,7 @@ Routines, scheduled sends, automation and chat-platform answers only run while t
 
 ## Supported agents
 
-Nineteen: Claude Code, Codex, Cursor, OpenCode, Pi, DeepSeek Harness, Antigravity, ZCode, Kimi Code, Gemini CLI, CodeBuddy, CodeArts, TRAE CLI, omp, Hermes Agent, WorkBuddy, MiniMax Code, Qoder (Global) and Qoder CN. Use whichever you have installed; any of them can hand off to another, and any can be delegated to with `@`.
+Twenty: Claude Code, Codex, Cursor, OpenCode, Pi, DeepSeek Harness, Antigravity, ZCode, Kimi Code, Gemini CLI, CodeBuddy, CodeArts, TRAE CLI, omp, Hermes Agent, WorkBuddy, MiniMax Code, Qoder (Global), Qoder CN and Kiro CLI. Use whichever you have installed; any of them can hand off to another, and any can be delegated to with `@`.
 
 <details>
 <summary><b>Each agent's permission modes and what it supports</b></summary>
@@ -208,6 +209,7 @@ Nineteen: Claude Code, Codex, Cursor, OpenCode, Pi, DeepSeek Harness, Antigravit
 | [**MiniMax Code**](docs/MINIMAX-CODE.md) | Ask · Auto · Full access | — | — | — | — |
 | [**Qoder (Global)**](docs/QODER.md) | Default · Accept Edits · Auto | — | — | ✓ | ✓ |
 | [**Qoder CN**](docs/QODER.md) | Default · Accept Edits · Auto | — | — | ✓ | ✓ |
+| [**Kiro CLI**](docs/KIRO.md) (3.0+) | Supervised · Autopilot | — | ✓ | ✓ | — |
 
 - An agent marked — for read-only delegation can only be delegated work that may change code.
 - In conversations you run yourself, Allow everything is never selected by default. Unattended runs such as routines and scheduled sends default to Allow everything on a fresh install; switch to the more cautious Careful under Settings → Permissions.

@@ -80,5 +80,6 @@ export const pi: AgentAdapter = {
     }
   },
   optionsFromState: true,
+  turns: { retryByRestart: true },
   discovery: { commands: ['pi'], applications: {} }
 }

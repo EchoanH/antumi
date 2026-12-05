@@ -10,6 +10,7 @@ import {
   type AgentKind, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatPermissionMode, type ChatQuestion, type Conversation
 } from '@antumi/protocol'
 import { readableNotice, turnText, usageLimitText, workedFor } from '../chat-text'
+import { parseDiffLines } from '../diff-lines'
 import { strings, t } from '../i18n'
 import { agentName, isCommandRequest, modeName, relativePath } from '../labels'
 import { canOperate, computerOf, discardImageUri, imageUri, respond, retryTurn, useSession, viewsOnly } from '../session'
@@ -166,7 +167,7 @@ const DIFF_LINES = 300
 function DiffView({ diff }: { diff: ChatDiff }) {
   const theme = useTheme()
   const relative = useRelative()
-  const lines = diff.patch.split('\n').filter((line) => !/^(diff --git|index |--- |\+\+\+ )/.test(line))
+  const lines = parseDiffLines(diff.patch)
   const shown = lines.slice(0, DIFF_LINES)
   const change = diff.change === 'add' ? `${t('newFile')} ` : diff.change === 'delete' ? `${t('deletedFile')} ` : ''
   return (
@@ -175,14 +176,14 @@ function DiffView({ diff }: { diff: ChatDiff }) {
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>
         <View>
           {shown.map((line, index) => {
-            const added = line.startsWith('+')
-            const removed = line.startsWith('-')
-            const hunk = line.startsWith('@@')
+            const added = line.kind === 'added'
+            const removed = line.kind === 'removed'
+            const hunk = line.kind === 'hunk'
             return (
               <Text key={index} style={[styles.outputText, {
                 color: added ? theme.success : removed ? theme.danger : hunk ? theme.text3 : theme.textMuted,
                 backgroundColor: added ? theme.successSoft : removed ? theme.dangerSoft : 'transparent'
-              }]}>{line || ' '}</Text>
+              }]}>{line.text || ' '}</Text>
             )
           })}
         </View>

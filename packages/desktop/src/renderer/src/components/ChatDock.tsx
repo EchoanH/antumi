@@ -1,6 +1,6 @@
 import { t, tr } from '../i18n'
 import { useContext, useState, type ReactNode } from 'react'
-import { focusPaneInput, selectConversation, setSchedulesOpen, useCore } from '../core-store'
+import { focusPaneInput, setSchedulesOpen, useCore } from '../core-store'
 import { composerDraft } from '../composer-drafts'
 import { useShortcutLabel } from '../keyboard-shortcuts'
 import { approvesPlan, cancelSchedule, openRunsForConversation, runAction, scheduleState } from '../schedules'
@@ -165,16 +165,18 @@ export function ChatDock({ conversation, state, pending, tools, finishedCalls, o
   // The column not in front keeps its composer, draft and all, behind a one-line way back to it.
   const pane = useConversationPane()
   const resting = pane !== null && !pane.active
+  const delegated = Boolean(conversation.parentConversationId)
   // A member at work for another conversation takes a message into its turn, or an interruption
   // to go on from, and nothing else.
   const managed = managedInput(conversation, Boolean(state?.steerable), useCore((s) => s.rpc?.features) ?? [])
+  const composerHidden = waiting || archived || resting || managed !== null
   return (
     <div className="chat-dock">
       {!compact && <div className="chat-dock-header">
         <ChatProjects conversation={conversation} />
         {running && state && <ChatTodosChip todos={state.todos} />}
         {inspectable && <ChangesChip conversation={conversation} finishedCalls={finishedCalls} />}
-        <ChatPinnedCommands conversation={conversation} shown={!waiting && !archived && !resting && !conversation.parentConversationId} />
+        <ChatPinnedCommands conversation={conversation} shown={!waiting && !archived && !resting && !delegated} />
         {surface.sourceUpdates && <SourceUpdatesButton target={surface.sourceUpdates} />}
         <ChatMessageList messages={sent} onJump={onJump} />
         <button type="button" className="tool-button" aria-label={t('ChatDock.previousMessage')} data-tooltip={t('ChatDock.previousMessage')} onClick={onPrevious}>
@@ -186,12 +188,13 @@ export function ChatDock({ conversation, state, pending, tools, finishedCalls, o
       {waiting && answerable.length > 0 && <PendingRequests conversation={conversation} pending={answerable} tools={tools} modes={(state?.permissionModes ?? []).filter((mode) => !isHelper(conversation) || helperAllowsMode(mode))} />}
       {archived && <ArchivedBar what={t('BrowserPanel.conversation')} onRestore={() => archiveConversation(conversation.id, false)} />}
       {/* The composer stays mounted while a request or the archive takes its place, so a draft is not lost. */}
-      <div className="chat-dock-composer" hidden={waiting || archived || resting || Boolean(conversation.parentConversationId) || managed !== null}>
-        <ChatComposer compact={compact} dockHidden={waiting || archived || resting || Boolean(conversation.parentConversationId) || managed !== null} conversation={conversation} state={state} onSendNow={onSendNow} repairPermission={repairPermission} />
-      </div>
+      {!delegated && (
+        <div className="chat-dock-composer" hidden={composerHidden}>
+          <ChatComposer compact={compact} dockHidden={composerHidden} conversation={conversation} state={state} onSendNow={onSendNow} repairPermission={repairPermission} />
+        </div>
+      )}
       {managed && !waiting && !archived && !resting && <ManagedComposer key={conversation.id} conversation={conversation} way={managed} />}
-      {conversation.parentConversationId && !waiting && <p className="muted"><button type="button" className="link-button" onClick={() => selectConversation(conversation.parentConversationId ?? null)}>{t('AgentProfiles.parent')}</button></p>}
-      {resting && !waiting && !archived && <PaneReply conversationId={conversation.id} pane={pane} />}
+      {resting && !waiting && !archived && !delegated && <PaneReply conversationId={conversation.id} pane={pane} />}
     </div>
   )
 }

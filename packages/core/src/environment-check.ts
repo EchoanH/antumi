@@ -24,7 +24,6 @@ type Discoverable = { id: string; name: string; commands: readonly string[]; app
 // its adapter's discovery instead.
 const OTHER_AGENTS: readonly Discoverable[] = [
   { id: 'windsurf', name: 'Windsurf', commands: [], applications: { darwin: ['Windsurf.app'] } },
-  { id: 'kiro', name: 'Kiro', commands: [], applications: { darwin: ['Kiro.app'] } },
   { id: 'aider', name: 'Aider', commands: ['aider'], applications: {} },
   { id: 'copilot', name: 'GitHub Copilot CLI', commands: ['copilot'], applications: {} },
   { id: 'goose', name: 'Goose', commands: ['goose'], applications: { darwin: ['Goose.app'] } },

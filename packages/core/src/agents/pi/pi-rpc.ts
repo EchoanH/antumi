@@ -51,6 +51,8 @@ const ToolEvent = z.looseObject({
   isError: z.boolean().optional()
 })
 const UiRequest = z.looseObject({ id: z.string(), method: z.string(), message: z.string().optional(), notifyType: z.string().optional() })
+const CompactionEnd = z.looseObject({ result: z.unknown().optional(), aborted: z.boolean().optional(), errorMessage: z.string().optional() })
+const Settled = z.looseObject({ aborted: z.boolean().optional() })
 const TextBlock = z.looseObject({ type: z.literal('text'), text: z.string() })
 
 // Dialogs an extension opens wait for an answer; Antumi shows none of them, so each is put aside.
@@ -71,6 +73,8 @@ type Turn = {
   messages: number
   // The last assistant message that said anything: the reply, and in plan mode the plan.
   reply: string
+  pendingMessage: boolean
+  stopReason: string | null
   error: string | null
   models: Map<string, Metered>
   calls: number
@@ -134,7 +138,7 @@ function toolDiffs(name: string, args: Record<string, unknown>): ChatDiff[] {
 function appliedDiff(name: string, path: string | null, details: unknown): ChatDiff | null {
   const patch = z.looseObject({ patch: z.string() }).safeParse(details).data?.patch
   if (name !== 'edit' || !patch || !path) return null
-  const body = patch.split('\n').filter((line) => !line.startsWith('--- ') && !line.startsWith('+++ ')).join('\n').replace(/\n$/, '')
+  const body = patch.replace(/^--- [^\n]*\n\+\+\+ [^\n]*\n/, '').replace(/\n$/, '')
   return { path, change: 'update', patch: clip(body, MAX_PATCH) }
 }
 
@@ -387,7 +391,7 @@ export class PiRpc implements ChatDriver {
 
   private open(ref: string, request: string | null, message: string, images: readonly ChatImage[], at: number): void {
     this.stopping = false
-    this.turn = { ref, began: at, request, mode: this.mode, messages: 0, reply: '', error: null, models: new Map(), calls: 0 }
+    this.turn = { ref, began: at, request, mode: this.mode, messages: 0, reply: '', pendingMessage: false, stopReason: null, error: null, models: new Map(), calls: 0 }
     this.state.set({ turnUsage: null })
     this.items.put({ id: `u:${ref}`, kind: 'user', text: message, images: [...images] }, at)
     this.messages.push({ role: 'user', text: messageText(message, images), eventKey: `chat:${ref}:user`, complete: false })
@@ -415,7 +419,10 @@ export class PiRpc implements ChatDriver {
     switch (event.type) {
       case 'message_start': {
         const message = MessageEvent.safeParse(raw).data?.message
-        if (message?.role === 'assistant' && this.turn) this.turn.messages++
+        if (message?.role === 'assistant' && this.turn) {
+          this.turn.messages++
+          this.turn.pendingMessage = true
+        }
         return
       }
       case 'message_update': return this.streamed(raw, at)
@@ -439,7 +446,13 @@ export class PiRpc implements ChatDriver {
         return
       case 'compaction_end': {
         this.state.set({ activity: null })
-        if (!z.looseObject({ aborted: z.literal(true) }).safeParse(raw).success) this.items.notice('info', CONTEXT_COMPACTED, at)
+        const compaction = CompactionEnd.safeParse(raw).data
+        if (!compaction || compaction.aborted) return
+        if (compaction.result !== undefined && compaction.result !== null) this.items.notice('info', CONTEXT_COMPACTED, at)
+        else {
+          const reason = compaction.errorMessage?.trim()
+          this.items.notice('warning', reason ? `上下文压缩失败：${reason}` : '上下文压缩失败', at)
+        }
         return
       }
       case 'thinking_level_changed': {
@@ -450,9 +463,26 @@ export class PiRpc implements ChatDriver {
       case 'agent_settled': {
         const turn = this.turn
         if (!turn) return
-        const state = this.stopping ? 'interrupted' : turn.error ? 'failed' : 'completed'
-        this.finish(state, state === 'failed' ? turn.error : null, at)
-        if (state === 'completed' && turn.mode === 'plan' && turn.reply.trim()) this.offerPlan(turn, at)
+        const settled = Settled.safeParse(raw).data
+        if (this.stopping) {
+          this.finish('interrupted', null, at)
+          return
+        }
+        if (turn.error) {
+          this.finish('failed', turn.error, at)
+          return
+        }
+        const truncated = turn.stopReason === 'length'
+        if (truncated || turn.stopReason === 'aborted' || settled?.aborted === true || turn.pendingMessage) {
+          this.finish('interrupted', truncated ? '输出达到长度上限' : '回复未完成', at)
+          this.items.notice('warning', truncated ? '回复达到输出长度上限已被截断，可重新连接并重试。' : '回复未完成即中断，可重新连接并重试。', at, {
+            id: `pi-incomplete:${turn.ref}`,
+            action: { kind: 'retryTurn', userItemId: `u:${turn.ref}` }
+          })
+          return
+        }
+        this.finish('completed', null, at)
+        if (turn.mode === 'plan' && turn.reply.trim()) this.offerPlan(turn, at)
         return
       }
       case 'extension_ui_request': {
@@ -671,7 +701,10 @@ export class PiRpc implements ChatDriver {
       if (kind === 'assistant') reply += body
     })
     if (reply.trim()) turn.reply = reply
-    if (message.stopReason === 'error' && !this.stopping) turn.error = message.errorMessage ?? message.diagnostics?.find((entry) => entry.error)?.error?.message ?? 'Pi 请求失败'
+    turn.pendingMessage = false
+    turn.stopReason = message.stopReason ?? null
+    if (message.stopReason === 'error' && !this.stopping) turn.error = message.errorMessage?.trim() || message.diagnostics?.find((entry) => entry.error)?.error?.message?.trim() || 'Pi 请求失败'
+    else if (message.stopReason) turn.error = null
     const usage = message.usage
     if (usage) {
       const model = message.provider && message.model ? `${message.provider}/${message.model}` : this.model ? piModelId(this.model) : 'unknown'

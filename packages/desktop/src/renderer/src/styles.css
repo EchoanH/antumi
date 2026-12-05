@@ -1595,6 +1595,7 @@ button.task-tag:hover {
 }
 
 .toolbar {
+  flex-shrink: 0;
   margin-left: auto;
   display: flex;
   align-items: center;

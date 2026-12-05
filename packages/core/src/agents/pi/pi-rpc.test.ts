@@ -49,6 +49,18 @@ function opened(options: ChatStageOptions = OPTIONS, model: object = MODEL): PiR
   return driver
 }
 
+function openedPair(options: ChatStageOptions = OPTIONS) {
+  const live = opened(options)
+  const replayed = opened(options)
+  const apply = (record: ChatRecord) => {
+    live.apply(record)
+    if (record.dir !== 'in') { replayed.apply(record); return }
+    const kept = live.logged(record.frame)
+    if (kept !== null) replayed.apply({ ...record, frame: kept })
+  }
+  return { live, replayed, apply }
+}
+
 const send = (driver: PiRpc, text: string, at = 3) => {
   const { wire, logged } = driver.send(text)
   driver.apply({ dir: 'out', at, frame: logged })
@@ -267,6 +279,19 @@ describe('Pi over RPC', () => {
     expect(() => driver.send('look', [image])).toThrow(/图片/)
   })
 
+  it('keeps header-like code lines in the applied edit', () => {
+    const driver = opened()
+    send(driver, 'go')
+    const edit = { toolCallId: 'edit', toolName: 'edit' }
+    receive(driver, { ...edit, type: 'tool_execution_start', args: { path: 'src/query.sql', oldText: '-- old', newText: '++ new' } })
+    const hunk = '@@ -1 +1 @@\n--- old\n+++ new'
+    receive(driver, {
+      ...edit, type: 'tool_execution_end', isError: false,
+      result: { content: [{ type: 'text', text: 'ok' }], details: { patch: `--- src/query.sql\n+++ src/query.sql\n${hunk}\n` } }
+    })
+    expect(items(driver, 'tool').at(-1)).toMatchObject({ status: 'done', diffs: [{ path: 'src/query.sql', patch: hunk }] })
+  })
+
   it('switches model, effort and mode between turns, as Pi confirms them', () => {
     const driver = opened(OPTIONS)
     const [model] = driver.setOption('model', 'zai/glm-5')
@@ -379,5 +404,105 @@ describe('Pi over RPC', () => {
     expect(driver.items.get('steer-refused:m2')).toMatchObject({ kind: 'notice', text: expect.stringContaining('also this') })
     reply(driver, 'done')
     expect(driver.queuedToSend()).toBeNull()
+  })
+
+  it('marks a truncated reply followed by compaction as interrupted and retryable, keeping the partial text', () => {
+    const { live, replayed, apply } = openedPair({ ...OPTIONS, preferred: { permissionMode: 'plan' } })
+    apply({ dir: 'out', at: 3, frame: live.send('summarize the repo').logged })
+    apply({ dir: 'in', at: 4, frame: { type: 'message_start', message: { role: 'assistant', content: [] } } })
+    apply({ dir: 'in', at: 4, frame: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: '半句话' } } })
+    apply({ dir: 'in', at: 4, frame: { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '半句话' }], provider: 'openai-codex', model: 'gpt-5.5', stopReason: 'length' } } })
+    apply({ dir: 'in', at: 5, frame: { type: 'compaction_start', reason: 'threshold' } })
+    apply({ dir: 'in', at: 19, frame: { type: 'compaction_end', reason: 'threshold', result: { summary: 's' }, aborted: false, willRetry: false } })
+    apply({ dir: 'in', at: 20, frame: { type: 'agent_settled', aborted: false } })
+
+    expect(items(live, 'assistant').map((item) => [item.text, item.streaming])).toEqual([['半句话', false]])
+    expect(items(live, 'turn')).toEqual([expect.objectContaining({ state: 'interrupted', error: '输出达到长度上限' })])
+    expect(items(live, 'notice')).toEqual([
+      expect.objectContaining({ level: 'info', text: '对话上下文已压缩' }),
+      expect.objectContaining({ id: 'pi-incomplete:pi:1', level: 'warning', action: { kind: 'retryTurn', userItemId: 'u:pi:1' } })
+    ])
+    expect(items(live, 'approval')).toEqual([])
+    expect(live.takeMessages().at(-1)).toMatchObject({ role: 'assistant', text: '半句话', complete: false })
+    expect(shown(replayed)).toEqual(shown(live))
+  })
+
+  it('completes when overflow compaction retries and produces a full reply', () => {
+    for (const first of [{ stopReason: 'length' }, { stopReason: 'error', errorMessage: 'prompt is too long' }] as const) {
+      const { live, replayed, apply } = openedPair()
+      apply({ dir: 'out', at: 3, frame: live.send('go').logged })
+      apply({ dir: 'in', at: 4, frame: { type: 'message_start', message: { role: 'assistant', content: [] } } })
+      apply({ dir: 'in', at: 4, frame: { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'partial' }], ...first } } })
+      apply({ dir: 'in', at: 5, frame: { type: 'compaction_end', reason: 'overflow', result: { summary: 's' }, aborted: false, willRetry: true } })
+      apply({ dir: 'in', at: 6, frame: { type: 'message_start', message: { role: 'assistant', content: [] } } })
+      apply({ dir: 'in', at: 6, frame: { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'complete' }], stopReason: 'stop' } } })
+      apply({ dir: 'in', at: 7, frame: { type: 'agent_settled', aborted: false } })
+
+      expect(items(live, 'turn')).toEqual([expect.objectContaining({ state: 'completed', error: null })])
+      expect(items(live, 'notice').map((notice) => notice.text)).toEqual(['对话上下文已压缩'])
+      expect(live.takeMessages().at(-1)).toMatchObject({ role: 'assistant', text: 'complete', complete: true })
+      expect(shown(replayed)).toEqual(shown(live))
+    }
+  })
+
+  it('replaces an earlier overflow error with truncation when the retried reply hits length', () => {
+    const { live, replayed, apply } = openedPair()
+    apply({ dir: 'out', at: 3, frame: live.send('go').logged })
+    apply({ dir: 'in', at: 4, frame: { type: 'message_start', message: { role: 'assistant', content: [] } } })
+    apply({ dir: 'in', at: 4, frame: { type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'prompt is too long' } } })
+    apply({ dir: 'in', at: 5, frame: { type: 'compaction_end', reason: 'overflow', result: { summary: 's' }, aborted: false, willRetry: true } })
+    apply({ dir: 'in', at: 6, frame: { type: 'message_start', message: { role: 'assistant', content: [] } } })
+    apply({ dir: 'in', at: 6, frame: { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'truncated' }], stopReason: 'length' } } })
+    apply({ dir: 'in', at: 7, frame: { type: 'agent_settled', aborted: false } })
+
+    expect(items(live, 'turn')).toEqual([expect.objectContaining({ state: 'interrupted', error: '输出达到长度上限' })])
+    expect(items(live, 'notice')).toEqual([
+      expect.objectContaining({ level: 'info', text: '对话上下文已压缩' }),
+      expect.objectContaining({ id: 'pi-incomplete:pi:1', action: { kind: 'retryTurn', userItemId: 'u:pi:1' } })
+    ])
+    expect(shown(replayed)).toEqual(shown(live))
+  })
+
+  it('warns instead of claiming compaction succeeded when compaction_end has no result', () => {
+    const { live, replayed, apply } = openedPair()
+    apply({ dir: 'out', at: 3, frame: live.send('go').logged })
+    apply({ dir: 'in', at: 4, frame: { type: 'message_start', message: { role: 'assistant', content: [] } } })
+    apply({ dir: 'in', at: 4, frame: { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'done' }], stopReason: 'stop' } } })
+    apply({ dir: 'in', at: 5, frame: { type: 'compaction_start', reason: 'threshold' } })
+    apply({ dir: 'in', at: 6, frame: { type: 'compaction_end', reason: 'threshold', aborted: true, willRetry: false } })
+    expect(state(live)?.activity).toBeNull()
+    apply({ dir: 'in', at: 7, frame: { type: 'compaction_end', reason: 'threshold', aborted: false, willRetry: false, errorMessage: 'quota exceeded' } })
+    apply({ dir: 'in', at: 8, frame: { type: 'compaction_end', reason: 'threshold', aborted: false, willRetry: false } })
+    apply({ dir: 'in', at: 9, frame: { type: 'agent_settled', aborted: false } })
+
+    expect(items(live, 'notice').map((notice) => [notice.level, notice.text])).toEqual([
+      ['warning', '上下文压缩失败：quota exceeded'],
+      ['warning', '上下文压缩失败']
+    ])
+    expect(items(live, 'turn')).toEqual([expect.objectContaining({ state: 'completed', error: null })])
+    expect(shown(replayed)).toEqual(shown(live))
+  })
+
+  it('marks an unexpected abort or unclosed assistant message as interrupted and retryable', () => {
+    const aborted = openedPair()
+    aborted.apply({ dir: 'out', at: 3, frame: aborted.live.send('first').logged })
+    aborted.apply({ dir: 'in', at: 4, frame: { type: 'message_start', message: { role: 'assistant', content: [] } } })
+    aborted.apply({ dir: 'in', at: 4, frame: { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'half' }], stopReason: 'stop' } } })
+    aborted.apply({ dir: 'in', at: 5, frame: { type: 'agent_settled', aborted: true } })
+    expect(items(aborted.live, 'turn')).toEqual([expect.objectContaining({ state: 'interrupted', error: '回复未完成' })])
+    expect(items(aborted.live, 'notice')).toEqual([expect.objectContaining({ id: 'pi-incomplete:pi:1', action: { kind: 'retryTurn', userItemId: 'u:pi:1' } })])
+    expect(shown(aborted.replayed)).toEqual(shown(aborted.live))
+
+    // Without message_end, streaming text is kept live while replay still preserves the interrupted turn and retry action.
+    const unclosed = openedPair()
+    unclosed.apply({ dir: 'out', at: 3, frame: unclosed.live.send('second').logged })
+    unclosed.apply({ dir: 'in', at: 4, frame: { type: 'message_start', message: { role: 'assistant', content: [] } } })
+    unclosed.apply({ dir: 'in', at: 4, frame: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: '流式半句' } } })
+    unclosed.apply({ dir: 'in', at: 5, frame: { type: 'agent_settled', aborted: false } })
+    expect(items(unclosed.live, 'assistant')).toEqual([expect.objectContaining({ text: '流式半句', streaming: false })])
+    expect(items(unclosed.live, 'turn')).toEqual([expect.objectContaining({ state: 'interrupted', error: '回复未完成' })])
+    expect(items(unclosed.live, 'notice')).toEqual([expect.objectContaining({ id: 'pi-incomplete:pi:1', action: { kind: 'retryTurn', userItemId: 'u:pi:1' } })])
+    expect(items(unclosed.replayed, 'turn')).toEqual([expect.objectContaining({ state: 'interrupted', error: '回复未完成' })])
+    expect(items(unclosed.replayed, 'notice')).toEqual([expect.objectContaining({ id: 'pi-incomplete:pi:1', action: { kind: 'retryTurn', userItemId: 'u:pi:1' } })])
   })
 })

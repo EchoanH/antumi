@@ -28,7 +28,7 @@ describe('squad contracts', () => {
       member.capability === 'develop' ? { ...member, agent } : member) })).toEqual([])
   })
 
-  it.each(['claude', 'codex', 'cursor', 'opencode', 'pi', 'dsh', 'zcode', 'codearts', 'antigravity'] as const)('%s supports read-only work', (agent) => {
+  it.each(['claude', 'codex', 'cursor', 'opencode', 'pi', 'dsh', 'zcode', 'codearts', 'antigravity', 'kiro'] as const)('%s supports read-only work', (agent) => {
     expect(agentSupportsReadOnly(agent)).toBe(true)
   })
 

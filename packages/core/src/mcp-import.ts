@@ -8,6 +8,7 @@ import { planLaunch, readJsonIfExists } from '@antumi/protocol/node'
 import type { ResolvedMcpServer } from './mcp-servers'
 import { Rejection } from './rejection'
 import { geminiHome } from './agents/gemini/gemini-cli'
+import { kiroHome } from './agents/kiro/kiro-cli'
 
 // A server as an agent's own configuration has it, values and all: read again at import, never
 // kept, never sent to a client.
@@ -122,7 +123,8 @@ export async function findAgentMcpServers({ env = process.env, homedir = os.home
     readZCodeServers(env.ZCODE_CLI_SETTINGS_FILE?.trim() || path.join(homedir, '.zcode', 'cli', 'config.json')),
     readJsonServers('kimi', path.join(env.KIMI_CODE_HOME || path.join(homedir, '.kimi-code'), 'mcp.json')),
     readJsonServers('gemini', path.join(geminiHome(env, homedir), 'settings.json')),
-    readCodebuddyServers(env.CODEBUDDY_CONFIG_DIR || path.join(homedir, '.codebuddy'), homedir)])
+    readCodebuddyServers(env.CODEBUDDY_CONFIG_DIR || path.join(homedir, '.codebuddy'), homedir),
+    readJsonServers('kiro', path.join(kiroHome(env, homedir), 'settings', 'mcp.json'))])
   return found.flat()
 }
 

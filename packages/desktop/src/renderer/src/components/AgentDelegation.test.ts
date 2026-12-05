@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StateCreator } from 'zustand'
-import { AgentCall, AgentMemory, createRpcClient, Task, type Conversation, type RpcConnection } from '@antumi/protocol'
+import { AgentCall, AgentMemory, ChatItem, createRpcClient, Task, type Conversation, type RpcConnection } from '@antumi/protocol'
 import { isAgentCallResult, showAgentCalls, useAgentCalls } from '../agent-calls'
 import { useCore } from '../core-store'
 import { useChat } from '../chat-state'
@@ -15,6 +15,7 @@ import { TaskToolbar } from './TaskActions'
 import { ChatDelegationCard } from './ChatDelegationCard'
 import { ChatDelegationGroup } from './ChatDelegationGroup'
 import { ConversationView } from './ConversationView'
+import { ConversationPaneContext } from './conversation-pane'
 
 vi.mock('../agent-calls', async (importOriginal) => ({
   ...await importOriginal<typeof import('../agent-calls')>(),
@@ -224,5 +225,91 @@ describe('a delegation and its agent\'s memory', () => {
     const html = renderToStaticMarkup(createElement(ConversationInspector, { conversation: parent, widthRatio: 0.35, onWidthRatioChange() {} }))
     expect(html).toContain('记住了 1 条')
     expect(html).toContain('给它留一条记忆')
+  })
+})
+
+describe('delegated conversation view', () => {
+  const child: Conversation = {
+    id: call.conversationId, title: '审查员', titleLocked: true, agent: 'codex',
+    workspacePath: '/w', projectPaths: [], managedWorkspace: true,
+    sessionId: 'session-1', parentConversationId: parent.id, agentCallId: call.id,
+    chat: { turn: 'running' }, createdAt: 10, updatedAt: 20
+  }
+  const stateItem = (steerable: boolean) => ChatItem.parse({
+    id: 'state', stageId: 'stage', revision: 1, at: 0, kind: 'state',
+    permissionMode: 'readOnly', permissionModes: ['readOnly'], model: null, models: [],
+    effort: null, context: null, todos: [], activity: null, queued: null, steerable
+  })
+  const renderView = (conversation: Conversation, steerable = true, pane?: { index: 0 | 1; active: boolean; focus: () => void; onClose: () => void }) => {
+    connect(['agent-profiles', 'managed-steer', 'agent-call-redirect'])
+    useCore.setState((state) => ({ conversations: { ...state.conversations, [conversation.id]: conversation } }))
+    useChat.setState({ [conversation.id]: { items: [stateItem(steerable)], before: null } }, true)
+    const view = createElement(ConversationView, { id: conversation.id, ...(pane ? { pane } : {}) })
+    return renderToStaticMarkup(pane ? createElement(ConversationPaneContext.Provider, { value: pane }, view) : view)
+  }
+
+  it('keeps a single Back to main conversation button in the header toolbar and mounts only ManagedComposer while running', () => {
+    const html = renderView(child, true)
+    expect(html.match(/返回主会话/g)).toHaveLength(1)
+    expect(html).toMatch(/<div class="toolbar"><button[^>]*>返回主会话<\/button>/)
+    expect(html).toContain('class="chat-input-card managed-composer" data-way="steer"')
+    expect(html).not.toContain('chat-dock-composer')
+
+    const redirect = renderView(child, false)
+    expect(redirect.match(/返回主会话/g)).toHaveLength(1)
+    expect(redirect).toMatch(/<div class="toolbar"><button[^>]*>返回主会话<\/button>/)
+    expect(redirect).toContain('class="chat-input-card managed-composer" data-way="redirect"')
+    expect(redirect).not.toContain('chat-dock-composer')
+  })
+
+  it('omits both composers once the delegated turn ends, while waiting, archived or resting in a split pane', () => {
+    const idle = renderView({ ...child, sessionId: null, chat: { turn: 'idle' } }, false)
+    expect(idle.match(/返回主会话/g)).toHaveLength(1)
+    expect(idle).not.toContain('managed-composer')
+    expect(idle).not.toContain('chat-dock-composer')
+
+    const waiting: Conversation = { ...child, chat: { turn: 'awaiting' } }
+    connect(['agent-profiles', 'managed-steer', 'agent-call-redirect'])
+    useCore.setState((state) => ({ conversations: { ...state.conversations, [waiting.id]: waiting } }))
+    useChat.setState({
+      [waiting.id]: {
+        items: [
+          stateItem(true),
+          ChatItem.parse({
+            id: 'req-1', stageId: 'stage', revision: 1, at: 0, kind: 'approval',
+            requestId: 'req-1', tool: 'Bash', title: 'npm test', detail: null,
+            toolItemId: null, decisions: ['allow', 'deny'], resolution: null
+          })
+        ],
+        before: null
+      }
+    }, true)
+    const awaitingHtml = renderToStaticMarkup(createElement(ConversationView, { id: waiting.id }))
+    expect(awaitingHtml.match(/返回主会话/g)).toHaveLength(1)
+    expect(awaitingHtml).toContain('chat-intervention')
+    expect(awaitingHtml).not.toContain('managed-composer')
+    expect(awaitingHtml).not.toContain('chat-dock-composer')
+
+    const archived = renderView({ ...child, sessionId: null, archivedAt: 30, chat: { turn: 'idle' } }, false)
+    expect(archived.match(/返回主会话/g)).toHaveLength(1)
+    expect(archived).not.toContain('managed-composer')
+    expect(archived).not.toContain('chat-dock-composer')
+
+    const resting = renderView(child, true, { index: 1, active: false, focus() {}, onClose() {} })
+    expect(resting.match(/返回主会话/g)).toHaveLength(1)
+    expect(resting).not.toContain('managed-composer')
+    expect(resting).not.toContain('chat-dock-composer')
+    expect(resting).not.toContain('chat-pane-reply')
+  })
+
+  it('keeps the ordinary composer mounted for squad member conversations', () => {
+    const member: Conversation = {
+      ...child, id: '77777777-7777-4777-8777-777777777777',
+      parentConversationId: null, agentCallId: null, squadRunId: '88888888-8888-4888-8888-888888888888'
+    }
+    const html = renderView(member, true)
+    expect(html).not.toContain('返回主会话')
+    expect(html).toContain('class="chat-dock-composer" hidden=""')
+    expect(html).toContain('class="chat-input-card managed-composer" data-way="steer"')
   })
 })

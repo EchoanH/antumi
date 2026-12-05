@@ -33,10 +33,12 @@ export const parsePiTranscript: FileTranscriptParser = async (lines, file, modif
   }
   const builder = new TranscriptBuilder()
   const cwd = string(header.cwd)
+  let turnState: 'completed' | 'interrupted' | 'failed' = 'completed'
   for (const record of chain.reverse()) {
     const id = string(record.id)
     const at = timestamp(record.timestamp, timestamp(header.timestamp, modifiedAt))
     if (record.type === 'bashExecution') {
+      builder.finish(turnState); turnState = 'completed'
       builder.user(`bash:${id}`, `! ${string(record.command)}`, at)
       builder.tool(id, 'bash', { command: record.command }, record.output, at, record.cancelled ? 'interrupted' : record.exitCode ? 'failed' : 'completed')
       builder.finish(record.cancelled ? 'interrupted' : 'completed')
@@ -47,21 +49,24 @@ export const parsePiTranscript: FileTranscriptParser = async (lines, file, modif
     }
     if (record.type !== 'message') continue
     const message = object(record.message)
-    if (message.role === 'user') builder.user(id, contentText(message.content), at, await transcriptImages(message.content, cwd, attachments, builder, at))
-    else if (message.role === 'assistant') {
+    if (message.role === 'user') {
+      const text = contentText(message.content)
+      const images = await transcriptImages(message.content, cwd, attachments, builder, at)
+      if (text.trim() || images.length) { builder.finish(turnState); turnState = 'completed' }
+      builder.user(id, text, at, images)
+    } else if (message.role === 'assistant') {
       for (const [index, raw] of array(message.content).entries()) {
         const part = object(raw)
         if (part.type === 'text') builder.assistant(`${id}:${index}`, string(part.text), at)
         else if (part.type === 'thinking') builder.assistant(`${id}:${index}`, string(part.thinking), at, true)
         else if (part.type === 'toolCall') builder.tool(string(part.id), string(part.name), part.arguments, null, at, 'pending')
       }
-      if (message.stopReason === 'error' || message.stopReason === 'aborted') {
-        if (string(message.errorMessage)) builder.notice(`error:${id}`, string(message.errorMessage), at)
-        builder.finish(message.stopReason === 'error' ? 'failed' : 'interrupted')
-      }
+      turnState = message.stopReason === 'error' ? 'failed' : message.stopReason === 'aborted' || message.stopReason === 'length' ? 'interrupted' : 'completed'
+      if ((message.stopReason === 'error' || message.stopReason === 'aborted') && string(message.errorMessage)) builder.notice(`error:${id}`, string(message.errorMessage), at)
     } else if (message.role === 'toolResult') builder.result(string(message.toolCallId), contentText(message.content), at, message.isError === true,
       await transcriptImages(message.content, cwd, attachments, builder, at))
   }
+  builder.finish(turnState)
   let name = records.findLast((record) => record.type === 'session_info' && string(record.name).trim())
   if (!name && !attachments) {
     const handle = await open(file, 'r').catch(() => null)
