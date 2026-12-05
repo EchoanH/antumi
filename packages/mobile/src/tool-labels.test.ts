@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { AGENT_CALL_TOOLS, MANAGEMENT_TOOLS, PULL_REQUEST_TOOLS, SQUAD_TOOL_NAMES, type ChatItem } from '@antumi/protocol'
-import { readableNotice, turnText, usageLimitText, workedFor } from './chat-text'
+import { readableNotice, turnPerformanceText, turnRequestLines, turnText, usageLimitText, workedFor } from './chat-text'
 import { fill, strings } from './i18n'
 import { runSummary, toolLabel } from './tool-labels'
 
@@ -60,5 +60,30 @@ describe('the chat’s own lines', () => {
   it('reads Claude’s epoch reset time as a clock time', () => {
     expect(readableNotice('Claude AI usage limit reached|1700000000')).not.toContain('1700000000')
     expect(readableNotice('plain words')).toBe('plain words')
+  })
+
+  it('formats TTFB and TPS with the same rules as desktop and shows no-data on legacy or incomplete turns', () => {
+    const legacy = turn({ durationMs: 3000 })
+    expect(turnPerformanceText(legacy)).toBe([
+      fill(strings.turnTtfb, { value: strings.noMetricData }),
+      fill(strings.turnTps, { value: strings.noMetricData })
+    ].join(' · '))
+    expect(turnRequestLines(legacy)).toEqual([])
+
+    const multi = turn({
+      durationMs: 6000,
+      requests: [
+        { startedAt: 1000, firstTextAt: null, streamEndedAt: null, outputTokens: null },
+        { startedAt: 3000, firstTextAt: 3650, streamEndedAt: 4650, outputTokens: 84 }
+      ]
+    })
+    expect(turnPerformanceText(multi)).toBe([
+      fill(strings.turnTtfb, { value: '650 ms' }),
+      fill(strings.turnTps, { value: '84.0 tokens/s' })
+    ].join(' · '))
+    expect(turnRequestLines(multi)).toEqual([
+      `${fill(strings.turnRequestItem, { index: 1 })} · ${fill(strings.turnTtfb, { value: strings.noMetricData })} · ${fill(strings.turnTps, { value: strings.noMetricData })}`,
+      `${fill(strings.turnRequestItem, { index: 2 })} · ${fill(strings.turnTtfb, { value: '650 ms' })} · ${fill(strings.turnTps, { value: '84.0 tokens/s' })}`
+    ])
   })
 })

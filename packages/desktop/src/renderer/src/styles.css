@@ -7234,7 +7234,7 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .copy-button.copy-button-text svg { width: 12px; height: 12px; }
 
 /* A message's own actions, showing when the pointer is over it. */
-.chat-message-actions { display: flex; gap: 2px; height: 22px; margin-top: 2px; opacity: 0; transition: opacity 0.12s; }
+.chat-message-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-height: 22px; margin-top: 2px; opacity: 0; transition: opacity 0.12s; }
 .chat-assistant:hover > .chat-message-actions,
 .chat-entry:hover > .chat-message-actions,
 .chat-message-actions:focus-within { opacity: 1; }
@@ -7975,6 +7975,66 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .chat-turn-inline { align-self: center; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .chat-turn-inline::before { content: '·'; margin: 0 6px 0 4px; }
 .chat-turn[data-state='failed'] { color: var(--danger); }
+.chat-turn:not(.chat-turn-inline) { display: flex; flex-wrap: wrap; align-items: center; }
+.chat-turn-performance {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  color: var(--text-3);
+  font-size: var(--chat-font-small, 12px);
+  font-variant-numeric: tabular-nums;
+}
+.chat-turn-metric,
+.chat-turn-metric-dot { white-space: nowrap; }
+.chat-turn-requests-anchor { display: inline-flex; align-items: center; }
+.chat-turn-requests-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 20px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--chat-font-small, 12px);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.chat-turn-requests-button:hover,
+.chat-turn-requests-button:focus-visible,
+.chat-turn-requests-button[aria-expanded='true'] {
+  background: var(--fill);
+  color: var(--text);
+}
+.chat-turn-requests-button svg { width: 12px; height: 12px; transition: transform 0.12s; }
+.chat-turn-requests-button[aria-expanded='true'] svg { transform: rotate(180deg); }
+.chat-turn-requests-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 260px;
+  padding: 6px 8px;
+  font-size: var(--chat-font-small, 12px);
+  font-variant-numeric: tabular-nums;
+}
+.chat-turn-requests-title {
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-3);
+  font-weight: 500;
+}
+.chat-turn-request-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 22px;
+}
+.chat-turn-request-name { color: var(--text); font-weight: 500; white-space: nowrap; }
+.chat-turn-request-values { color: var(--text-muted); font-family: var(--mono); font-size: 11px; white-space: nowrap; }
 
 .chat-notice {
   font-size: 12px;

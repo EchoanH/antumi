@@ -248,6 +248,18 @@ export type UsageLimitStatus = (typeof USAGE_LIMIT_STATUSES)[number]
 // Every item has a stable id; a newer revision of it replaces the one the client holds.
 const Base = z.object({ id: z.string(), stageId: z.string(), revision: z.number().int(), at: z.number() })
 
+export const ChatModelRequest = z.object({
+  // Epoch ms when the model request was sent; null when unknown.
+  startedAt: z.number().nullable(),
+  // Epoch ms when the first visible assistant body text arrived; null when none streamed.
+  firstTextAt: z.number().nullable(),
+  // Epoch ms when visible assistant body text finished streaming; null when not observed.
+  streamEndedAt: z.number().nullable(),
+  // Visible-text output tokens for this request; null when unavailable or inseparable from tool/thinking tokens.
+  outputTokens: z.number().int().nonnegative().nullable()
+})
+export type ChatModelRequest = z.infer<typeof ChatModelRequest>
+
 export const ChatItem = z.discriminatedUnion('kind', [
   // steer: sent into a running turn rather than starting one; the agent took it mid-way.
   Base.extend({ kind: z.literal('user'), text: z.string(), images: z.array(ChatImage).default([]), steer: z.boolean().optional(), references: z.array(ChatReference).optional(), delivery: z.enum(['submitted', 'undelivered']).optional() }),
@@ -348,7 +360,9 @@ export const ChatItem = z.discriminatedUnion('kind', [
     resumedBy: z.enum(['subagent', 'command']).optional().catch(undefined),
     // The agent's own name for where this turn ended, which a fork of the conversation can stop
     // at: Claude's id for the turn's last message, Codex's id for the turn. Older cores leave it out.
-    providerRef: z.string().nullable().optional()
+    providerRef: z.string().nullable().optional(),
+    // Model requests made during the turn, in order, for TTFB and streaming TPS; omitted by older cores and imported sessions.
+    requests: z.array(ChatModelRequest).optional().catch(undefined)
   }),
   Base.extend({
     kind: z.literal('notice'),

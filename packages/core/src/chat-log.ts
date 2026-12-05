@@ -2,7 +2,7 @@ import { appendFileSync, mkdirSync, openSync, readFileSync, closeSync, fstatSync
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { z } from 'zod'
-import { ChatReference, ChatImage, ChatItem, ChatOption } from '@antumi/protocol'
+import { ChatReference, ChatImage, ChatItem, ChatModelRequest, ChatOption } from '@antumi/protocol'
 import type { ChatRecord } from './chat-driver'
 
 const Level = z.enum(['info', 'warning', 'error']).catch('info')
@@ -25,7 +25,7 @@ const LogLine = z.discriminatedUnion('dir', [
   }),
   z.object({ dir: z.literal('option'), at: z.number(), option: ChatOption, value: z.string() }),
   z.object({ dir: z.literal('queue'), at: z.number(), text: z.string().nullable(), ref: z.string().optional(), images: Images, references: z.array(ChatReference).optional(), release: z.boolean().optional(), held: z.boolean().optional(), before: z.string().optional(), move: z.enum(['up', 'down']).optional(), edit: z.boolean().optional(), deliveryAttempt: z.string().optional(), literalSlashPrompt: z.boolean().optional() }),
-  z.object({ dir: z.literal('exit'), at: z.number(), code: z.number().nullable(), stderr: z.string() }),
+  z.object({ dir: z.literal('exit'), at: z.number(), code: z.number().nullable(), stderr: z.string(), requests: z.array(ChatModelRequest).optional().catch(undefined) }),
   z.object({ dir: z.literal('item'), at: z.number(), item: ChatItem }),
   z.object({
     dir: z.literal('ask'),

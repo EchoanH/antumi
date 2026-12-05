@@ -6,10 +6,10 @@ import {
 } from 'lucide-react-native'
 import {
   CONTEXT_COMPACTED, agentResultCallIds, browserToolKind, commandExitCode, deliveredResults, diffCounts, formatTokens, isCommandTool, isPlanApproval, isPreviewTool, isSubagent,
-  isTerminalRunTool, parseHandoffMessage, parseQuotes, subagentBrief, terminalToolKind, toolDisplayStatus, toolRunStatus, withoutBranchSwitchNote, withoutDelegationWritingNote,
+  isTerminalRunTool, parseHandoffMessage, parseQuotes, shouldShowTurnPerformance, subagentBrief, terminalToolKind, toolDisplayStatus, toolRunStatus, withoutBranchSwitchNote, withoutDelegationWritingNote,
   type AgentKind, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatPermissionMode, type ChatQuestion, type Conversation
 } from '@antumi/protocol'
-import { readableNotice, turnText, usageLimitText, workedFor } from '../chat-text'
+import { readableNotice, turnPerformanceText, turnRequestLines, turnText, usageLimitText, workedFor } from '../chat-text'
 import { parseDiffLines } from '../diff-lines'
 import { strings, t } from '../i18n'
 import { agentName, isCommandRequest, modeName, relativePath } from '../labels'
@@ -561,11 +561,42 @@ export function UsageLimitLine({ item }: { item: Extract<ChatItem, { kind: 'usag
   return <NoticeLine text={usageLimitText(item)} tone={item.status === 'continued' ? 'info' : 'warning'} />
 }
 
-// How a turn ended: a quiet line when it completed, a notice when it did not.
+// How a turn ended: a quiet line when it completed, a notice when it did not, with per-request TTFB and TPS.
 export function TurnEnd({ item }: { item: Extract<ChatItem, { kind: 'turn' }> }) {
   const theme = useTheme()
-  if (item.state !== 'completed') return <NoticeLine text={turnText(item)} tone={item.state === 'interrupted' ? 'warning' : 'error'} />
-  return <Text style={[type.micro, styles.turnEnd, { color: theme.text3 }]}>{turnText(item)}</Text>
+  const [open, setOpen] = useState(false)
+  const showMetrics = shouldShowTurnPerformance(item)
+  const requests = showMetrics ? turnRequestLines(item) : []
+  const expandable = requests.length > 1
+  return (
+    <View style={styles.turnWrap}>
+      {item.state !== 'completed'
+        ? <NoticeLine text={turnText(item)} tone={item.state === 'interrupted' ? 'warning' : 'error'} />
+        : <Text style={[type.micro, styles.turnEnd, { color: theme.text3 }]}>{turnText(item)}</Text>}
+      {showMetrics ? (
+        <Pressable
+          accessibilityRole={expandable ? 'button' : undefined}
+          accessibilityState={expandable ? { expanded: open } : undefined}
+          disabled={!expandable}
+          onPress={() => setOpen((value) => !value)}
+          style={styles.turnMetricsRow}
+        >
+          <Text style={[type.micro, { color: theme.text3 }]}>
+            {turnPerformanceText(item)}
+            {expandable ? ` · ${t('turnRequestsCount', { count: requests.length })}` : ''}
+          </Text>
+          {expandable ? (open ? <ChevronDown size={12} color={theme.text3} /> : <ChevronRight size={12} color={theme.text3} />) : null}
+        </Pressable>
+      ) : null}
+      {showMetrics && expandable && open ? (
+        <View style={[styles.turnRequestsList, { borderLeftColor: theme.border }]}>
+          {requests.map((line, index) => (
+            <Text key={index} style={[type.micro, { color: theme.textMuted }]}>{line}</Text>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  )
 }
 
 export function TodosCard({ item }: { item: Extract<ChatItem, { kind: 'todos' }> }) {
@@ -637,7 +668,10 @@ const styles = StyleSheet.create({
   divider: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   rule: { flex: 1, height: StyleSheet.hairlineWidth },
   retry: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: radius.pill, paddingHorizontal: space.md, paddingVertical: 7, marginLeft: space.lg },
+  turnWrap: { gap: 2 },
   turnEnd: { paddingHorizontal: space.xs },
+  turnMetricsRow: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: space.xs },
+  turnRequestsList: { marginLeft: space.sm, paddingLeft: space.sm, borderLeftWidth: StyleSheet.hairlineWidth, gap: 2 },
   stepDetail: { flex: 1 },
   output: { borderRadius: radius.sm, padding: space.sm, marginBottom: space.sm },
   outputText: { fontFamily: mono, fontSize: 12, lineHeight: 18 },

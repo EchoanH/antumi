@@ -204,3 +204,81 @@ describe('investigation prompt reference', () => {
     expect(html.indexOf('清空重做后采集失败')).toBeLessThan(html.indexOf('看下是什么意思？'))
   })
 })
+
+describe('turn performance metrics (TTFB & TPS)', () => {
+  it('renders TTFB and TPS inline for a single-request reply without multi-request trigger', () => {
+    const items: ChatItem[] = [
+      message('u:1', '你好'),
+      { kind: 'assistant', id: 'a:1', stageId: 'first', revision: 0, at: 2, text: '你好！', streaming: false },
+      {
+        kind: 'turn', id: 'turn:1', stageId: 'first', revision: 0, at: 3, state: 'completed', error: null, durationMs: 2000,
+        usage: { input: 100, output: 84 },
+        requests: [{ startedAt: 1000, firstTextAt: 1650, streamEndedAt: 2650, outputTokens: 84 }]
+      }
+    ]
+    useChat.setState({ [conversation.id]: { items, before: null } }, true)
+    const html = render()
+    expect(html).toContain('首字耗时 650 ms')
+    expect(html).toContain('输出速度 84.0 tokens/s')
+    expect(html).not.toContain('次请求')
+  })
+
+  it('renders multi-request trigger in turn changes rollup and omits metrics in compact helper variant', () => {
+    const items: ChatItem[] = [
+      message('u:2', '修改文件'),
+      {
+        kind: 'tool', id: 't:1', stageId: 'first', revision: 0, at: 2, name: 'Edit', title: 'src/a.ts',
+        input: null, status: 'done', output: 'ok', diffs: [{ path: '/repo/src/a.ts', change: 'update', patch: '@@ -1 +1 @@\n-old\n+new' }]
+      },
+      { kind: 'assistant', id: 'a:2', stageId: 'first', revision: 0, at: 3, text: '已修改。', streaming: false },
+      {
+        kind: 'turn', id: 'turn:2', stageId: 'first', revision: 0, at: 4, state: 'completed', error: null, durationMs: 5000,
+        usage: { input: 500, output: 120 },
+        requests: [
+          { startedAt: 1000, firstTextAt: null, streamEndedAt: null, outputTokens: null },
+          { startedAt: 3500, firstTextAt: 3920, streamEndedAt: 4920, outputTokens: 50 }
+        ]
+      }
+    ]
+    useChat.setState({ [conversation.id]: { items, before: null } }, true)
+    const html = render()
+    expect(html).toContain('首字耗时 420 ms')
+    expect(html).toContain('输出速度 50.0 tokens/s')
+    expect(html).toContain('2 次请求')
+
+    const compactHtml = renderToStaticMarkup(createElement(ConversationChat, { conversation, variant: 'compact' }))
+    expect(compactHtml).not.toContain('首字耗时')
+    expect(compactHtml).not.toContain('输出速度')
+  })
+
+  it('shows 暂无数据 without throwing on legacy turns or turns missing tokens or streaming duration', () => {
+    const items: ChatItem[] = [
+      message('u:legacy', '旧会话'),
+      { kind: 'assistant', id: 'a:legacy', stageId: 'first', revision: 0, at: 2, text: '旧回复', streaming: false },
+      { kind: 'turn', id: 'turn:legacy', stageId: 'first', revision: 0, at: 3, state: 'completed', error: null, durationMs: 1200 },
+      message('u:notok', '无 token 统计'),
+      { kind: 'assistant', id: 'a:notok', stageId: 'first', revision: 0, at: 5, text: '新回复', streaming: false },
+      {
+        kind: 'turn', id: 'turn:notok', stageId: 'first', revision: 0, at: 6, state: 'completed', error: null, durationMs: 1800,
+        requests: [{ startedAt: 4000, firstTextAt: 5250, streamEndedAt: 5250, outputTokens: null }]
+      }
+    ]
+    useChat.setState({ [conversation.id]: { items, before: null } }, true)
+    const html = render()
+    expect(html).toContain('首字耗时 暂无数据')
+    expect(html).toContain('首字耗时 1.3 秒')
+    expect(html.match(/输出速度 暂无数据/g)).toHaveLength(2)
+    expect(html).not.toContain('0.0 tokens/s')
+  })
+
+  it('omits redundant empty 暂无数据 metrics on failed or interrupted turns without recorded metrics', () => {
+    const items: ChatItem[] = [
+      message('u:fail', '报错回合'),
+      { kind: 'turn', id: 'turn:fail', stageId: 'first', revision: 0, at: 2, state: 'failed', error: 'API Error', durationMs: 300 }
+    ]
+    useChat.setState({ [conversation.id]: { items, before: null } }, true)
+    const html = render()
+    expect(html).not.toContain('首字耗时 暂无数据')
+    expect(html).not.toContain('输出速度 暂无数据')
+  })
+})

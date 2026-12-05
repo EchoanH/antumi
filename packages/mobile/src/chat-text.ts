@@ -1,4 +1,4 @@
-import { cursorProviderError, formatTokens, type ChatItem } from '@antumi/protocol'
+import { cursorProviderError, formatTokens, formatTps, formatTtfb, turnPerformance, type ChatItem } from '@antumi/protocol'
 import { locale, t } from './i18n'
 
 // How the chat's own lines read (desktop ConversationChat, chat-notices and ChatUsageLimit), in this
@@ -32,6 +32,31 @@ export function turnText(item: Turn): string {
   const error = item.error ? `：${readableNotice(item.error)}` : ''
   if (item.state === 'completed') return t('turnCompleted', { why, took })
   return t(item.state === 'interrupted' ? 'turnInterrupted' : 'turnFailed', { why, took, error })
+}
+
+export function formatTurnTtfb(ttfbMs: number | null): string {
+  return formatTtfb(
+    ttfbMs,
+    workedFor,
+    (seconds) => t('durationTenthsSeconds', { seconds }),
+    t('noMetricData')
+  )
+}
+
+export function formatTurnTps(tps: number | null): string {
+  return formatTps(tps, t('noMetricData'))
+}
+
+export function turnPerformanceText(item: Pick<Turn, 'requests'>): string {
+  const perf = turnPerformance(item)
+  return `${t('turnTtfb', { value: formatTurnTtfb(perf.ttfbMs) })} · ${t('turnTps', { value: formatTurnTps(perf.tps) })}`
+}
+
+export function turnRequestLines(item: Pick<Turn, 'requests'>): string[] {
+  const { requests } = turnPerformance(item)
+  return requests.map((request) =>
+    `${t('turnRequestItem', { index: request.index })} · ${t('turnTtfb', { value: formatTurnTtfb(request.ttfbMs) })} · ${t('turnTps', { value: formatTurnTps(request.tps) })}`
+  )
 }
 
 // Claude Code once said when a usage limit lifts only as epoch seconds after a bar; a Cursor

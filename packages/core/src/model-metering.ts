@@ -6,7 +6,8 @@ const cost = z.number().nonnegative()
 export const ClaudeTokenUsage = z.looseObject({
   input_tokens: count.optional(), output_tokens: count.optional(),
   cache_creation_input_tokens: count.optional(), cache_read_input_tokens: count.optional(),
-  cache_creation: z.looseObject({ ephemeral_5m_input_tokens: count.optional(), ephemeral_1h_input_tokens: count.optional() }).optional()
+  cache_creation: z.looseObject({ ephemeral_5m_input_tokens: count.optional(), ephemeral_1h_input_tokens: count.optional() }).optional(),
+  output_tokens_details: z.looseObject({ thinking_tokens: count.optional() }).optional()
 })
 const ClaudeModelUsage = z.looseObject({
   inputTokens: count, outputTokens: count, cacheReadInputTokens: count, cacheCreationInputTokens: count,

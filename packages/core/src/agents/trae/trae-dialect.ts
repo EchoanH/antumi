@@ -12,6 +12,16 @@ const PlanExit = z.looseObject({ toolCall: z.looseObject({ kind: z.string().opti
 // own, with nothing as content when the command printed nothing.
 const CommandInput = z.looseObject({ command: z.string(), reason: z.string().nullish(), cwd: z.string().optional(), threadId: z.string() })
 const CommandOutput = z.looseObject({ exit_code: z.number().int().nullish(), aggregated_output: z.string().nullish(), formatted_output: z.string().nullish(), stderr: z.string().nullish() })
+const LastTokens = z.looseObject({
+  _meta: z.looseObject({
+    '_trae/tokenUsage': z.looseObject({
+      last: z.looseObject({
+        outputTokens: z.number().int().nonnegative(),
+        thoughtTokens: z.number().int().nonnegative().nullish()
+      })
+    })
+  })
+})
 
 // How TRAE CLI 0.218.0 words a turn stopped by the account's allowance (its binary's own messages):
 // the quota ones, not a rate limit ("too many requests", which lifts in seconds) nor a billing one
@@ -54,6 +64,10 @@ export const traeDialect: AcpDialect = {
     return PlanExit.safeParse(request).success ? { kind: 'plan', text: '（没有写出计划，批准后切回工作区编辑继续）', runMode: 'acceptEdits' } : null
   },
   usageLimit: traeUsageLimit,
+  lastRequestTokens: (result) => {
+    const last = LastTokens.safeParse(result).data?._meta['_trae/tokenUsage'].last
+    return last ? { outputTokens: last.outputTokens, thoughtTokens: last.thoughtTokens ?? null } : null
+  },
   planApprovalSetsMode: true,
   formQuestions: true,
   startNote: (options) => options.extraDirs.length ? `此会话还包含以下项目，请按绝对路径访问；命令分别指定各项目的工作目录：\n${options.extraDirs.map((dir) => `- ${dir}`).join('\n')}` : null

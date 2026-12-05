@@ -1061,10 +1061,12 @@ export class ChatHost {
     const last = live.framer.flush()
     if (last) this.read(live, [last], false)
     this.watchEnded(live, this.now())
-    const record: LoggedRecord = { dir: 'exit', at: this.now(), code, stderr: live.stderr.slice(-2000) }
+    const baseRecord: LoggedRecord = { dir: 'exit', at: this.now(), code, stderr: live.stderr.slice(-2000) }
     this.tap(live, [{ dir: 'exit', text: JSON.stringify({ code }) }])
+    live.driver.apply(baseRecord)
+    const requests = live.driver.takeExitRequests?.()
+    const record: LoggedRecord = requests?.length ? { ...baseRecord, requests } : baseRecord
     live.log.append([record])
-    live.driver.apply(record)
     this.flush(live)
     live.started?.reject(this.startFailure(live, live.driver.failure() ?? 'exited'))
     live.started = null

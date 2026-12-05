@@ -155,6 +155,8 @@ export interface AcpDialect {
   readonly rewind?: { method: string; params(sessionId: string, userMessageId: string, files: boolean): Record<string, unknown>; outcome(result: unknown): string | null }
   // A transport error the agent wrote as the end of its reply: the reply without it, and what to say.
   providerError?(text: string): { rest: string; summary: string; detail: string } | null
+  // Token usage of the final model request alone when a turn ran multiple model requests.
+  lastRequestTokens?(result: unknown): { outputTokens: number; thoughtTokens: number | null } | null
 }
 
 // The mode a process of a dialect with modeCommand starts in: a fenced stage's own whatever was

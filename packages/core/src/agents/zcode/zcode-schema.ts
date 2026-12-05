@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ChatModelRequest } from '@antumi/protocol'
 
 // The part of ZCode Protocol (its app-server over stdio) Antumi reads. ZCode's own schemas are not
 // published, and the protocol is its desktop app's: every shape is loose, and a field it drops or
@@ -53,7 +54,8 @@ export type SessionConfig = z.infer<typeof SessionConfig>
 
 export const Control = z.looseObject({
   phase: z.string(),
-  lastError: z.looseObject({ message: z.string().optional(), code: z.string().optional() }).nullish()
+  lastError: z.looseObject({ message: z.string().optional(), code: z.string().optional() }).nullish(),
+  antumiRequests: z.array(ChatModelRequest).optional().catch(undefined)
 })
 
 export const InputRouting = z.looseObject({ mode: z.string() })
@@ -80,7 +82,8 @@ export const TurnHeaderRow = z.looseObject({
   startedAt: z.number().optional(),
   endedAt: z.number().optional(),
   activeMs: z.number().optional(),
-  outputTokens: z.number().optional()
+  outputTokens: z.number().optional(),
+  antumiRequests: z.array(ChatModelRequest).optional().catch(undefined)
 })
 export const UserInputRow = z.looseObject({
   ...base,

@@ -4363,6 +4363,30 @@ export const MESSAGES = {
     "zh": "{why}失败{took}{value3}",
     "en": "{why}failed{took}{value3}"
   },
+  "ConversationChat.ttfb": {
+    "zh": "首字耗时 {value}",
+    "en": "TTFB {value}"
+  },
+  "ConversationChat.tps": {
+    "zh": "输出速度 {value}",
+    "en": "TPS {value}"
+  },
+  "ConversationChat.noMetricData": {
+    "zh": "暂无数据",
+    "en": "No data"
+  },
+  "ConversationChat.modelRequests": {
+    "zh": "{count} 次请求",
+    "en": "{count} {count, plural, one {request} other {requests}}"
+  },
+  "ConversationChat.modelRequestIndex": {
+    "zh": "请求 {index}",
+    "en": "Request {index}"
+  },
+  "ConversationChat.modelRequestsLabel": {
+    "zh": "模型请求明细",
+    "en": "Model request metrics"
+  },
   "ConversationChat.readOnlyPlanning": {
     "zh": " · 只读规划",
     "en": " · Read-only planning"
