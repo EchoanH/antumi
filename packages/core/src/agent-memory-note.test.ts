@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AgentProfile, MAX_MEMORY_CHARS, MEMORY_NOTE_TOOL, type Conversation } from '@antumi/protocol'
 import { AgentMemoryNotes, MEMORY_NOTE_FRESH_MS, memoryLine, memoryNote } from './agent-memory-note'
 import { AgentMemoryService, type MemoryDeps } from './agent-memory-service'
+import { STEP_PROGRESS_NOTE } from './agent-prompt'
 import { AgentMemoryStore } from './agent-memory-store'
 import { AgentProfileService } from './agent-profile-service'
 import { AgentProfileStore } from './agent-profile-store'
@@ -88,12 +89,14 @@ describe('the notes an agent starts with', () => {
   let now: number
 
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
-  // What the agent of the latest start was told, as its command carries it.
+  // What the agent of the latest start was told, as its command carries it, less Claude's note on
+  // its step checklist, which comes with every start that has Antumi's tools.
   const told = (index = daemon.spawns.length - 1) => {
     const { args } = daemon.spawns[index]!
     const codex = args.find((arg) => arg.startsWith('developer_instructions='))
     if (codex) return String(JSON.parse(codex.slice('developer_instructions='.length)))
-    return args.includes('--append-system-prompt') ? args[args.indexOf('--append-system-prompt') + 1] ?? '' : args.includes('--system-prompt') ? args[args.indexOf('--system-prompt') + 1] ?? '' : ''
+    const text = args.includes('--append-system-prompt') ? args[args.indexOf('--append-system-prompt') + 1] ?? '' : args.includes('--system-prompt') ? args[args.indexOf('--system-prompt') + 1] ?? '' : ''
+    return text.replace(`\n\n${STEP_PROGRESS_NOTE}`, '').replace(STEP_PROGRESS_NOTE, '')
   }
   // Answers the next Codex start like app-server: the handshake, then the thread it asks for.
   async function codexOpens<T>(starting: Promise<T>, thread = 'thread-1'): Promise<T> {
