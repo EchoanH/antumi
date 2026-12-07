@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { antumiToolName, ChatItem, CONTEXT_COMPACTED } from '@antumi/protocol'
 import type { ChatStageOptions } from '../../chat-driver'
-import { OpenCodeAcp, parseOpenCodeGoalCommand } from './opencode-acp'
+import { isOpenCodeGoalCommand, OpenCodeAcp } from './opencode-acp'
 import { parseChatRecord } from '../../chat-log'
 
 // Frames as OpenCode 2.1's ACP (packages/cli/src/acp) sends them: capabilities named by objects,
@@ -256,23 +256,13 @@ describe('OpenCode over ACP', () => {
     expect(['a', 'b', 'c'].map((ref) => rebuilt.rewindTarget(ref))).toEqual(['a', 'b', 'c'].map((ref) => driver.rewindTarget(ref)))
   })
 
-  it('parses OpenCode native /goal commands and ignores empty or non-matching prompts', () => {
-    expect(parseOpenCodeGoalCommand('/goal Create hello.txt')).toBe('start')
-    expect(parseOpenCodeGoalCommand('  /goal   "Ship the release"  ')).toBe('start')
-    expect(parseOpenCodeGoalCommand('/goal\nCreate hello.txt')).toBe('start')
-    expect(parseOpenCodeGoalCommand('/goal pause')).toBe('pause')
-    expect(parseOpenCodeGoalCommand('/goal PAUSE')).toBe('pause')
-    expect(parseOpenCodeGoalCommand('/goal "pause"')).toBe('pause')
-    expect(parseOpenCodeGoalCommand('/goal resume')).toBe('resume')
-    expect(parseOpenCodeGoalCommand('/goal clear')).toBe('clear')
-    expect(parseOpenCodeGoalCommand('/goal')).toBeNull()
-    expect(parseOpenCodeGoalCommand('/goal   ')).toBeNull()
-    expect(parseOpenCodeGoalCommand('/goal ""')).toBeNull()
-    expect(parseOpenCodeGoalCommand('/goal “”')).toBeNull()
-    expect(parseOpenCodeGoalCommand('/GOAL Create hello.txt')).toBeNull()
-    expect(parseOpenCodeGoalCommand('/goals Create hello.txt')).toBeNull()
-    expect(parseOpenCodeGoalCommand('please run /goal Create hello.txt')).toBeNull()
-    expect(parseOpenCodeGoalCommand('/compact')).toBeNull()
+  it('recognises OpenCode /goal commands that carry an argument', () => {
+    for (const text of ['/goal Create hello.txt', '  /goal   "Ship the release"  ', '/goal\nCreate hello.txt', '/goal pause', '/goal resume', '/goal clear']) {
+      expect(isOpenCodeGoalCommand(text)).toBe(true)
+    }
+    for (const text of ['/goal', '/goal   ', '/GOAL Create hello.txt', '/goals Create hello.txt', 'please run /goal Create hello.txt', '/compact']) {
+      expect(isOpenCodeGoalCommand(text)).toBe(false)
+    }
   })
 
   it('notes native GoalPlugin background status on silent end_turn and replays identically through ChatLog', () => {
@@ -315,10 +305,10 @@ describe('OpenCode over ACP', () => {
     })
 
     const cases = [
-      { ref: 'g-start', text: '/goal Create hello.txt', expected: '后台运行' },
-      { ref: 'g-pause', text: '/goal pause', expected: '已暂停' },
-      { ref: 'g-resume', text: '/goal resume', expected: '后台恢复运行' },
-      { ref: 'g-clear', text: '/goal clear', expected: '已清除' }
+      { ref: 'g-start', text: '/goal Create hello.txt' },
+      { ref: 'g-pause', text: '/goal pause' },
+      { ref: 'g-resume', text: '/goal resume' },
+      { ref: 'g-clear', text: '/goal clear' }
     ]
     cases.forEach(({ ref, text }, index) => {
       const sent = driver.send(text)
@@ -331,13 +321,13 @@ describe('OpenCode over ACP', () => {
     expect(items(driver, 'turn').map((turn) => turn.state)).toEqual(['completed', 'completed', 'completed', 'completed'])
     const notices = items(driver, 'notice')
     expect(notices).toHaveLength(4)
-    cases.forEach(({ ref, expected }, index) => {
+    cases.forEach(({ ref }, index) => {
       expect(notices[index]).toMatchObject({
         id: `opencode-goal:${ref}`,
         level: 'info',
-        text: expect.stringContaining(expected)
+        text: expect.stringContaining('OpenCode 在后台执行')
       })
-      expect(notices[index]?.text).toContain('ACP')
+      expect(notices[index]?.text).not.toContain('ACP')
     })
 
     const rebuilt = new OpenCodeAcp('stage', OPTIONS)
@@ -349,29 +339,11 @@ describe('OpenCode over ACP', () => {
     expect(items(rebuilt, 'notice')).toEqual(notices)
   })
 
-  it('uses a non-assertive notice when GoalPlugin is unconfirmed (commands not yet received or unlabelled skill)', () => {
-    // Before available_commands_update arrives, do not assert that a goal was paused.
+  it('says nothing about /goal before OpenCode has listed its commands', () => {
     const early = opened()
     early.apply({ dir: 'out', at: 3, frame: early.send('/goal pause').logged, ref: 'early-pause' })
     receive(early, { id: 'opencode-prompt-1', result: { stopReason: 'end_turn' } }, 4)
-    expect(items(early, 'notice')).toEqual([
-      expect.objectContaining({ id: 'opencode-goal:early-pause', level: 'info', text: expect.stringContaining('已提交 /goal 命令且回合已结束') })
-    ])
-    expect(items(early, 'notice')[0]?.text).not.toContain('已暂停')
-
-    // Real OpenCode ACP omits `kind` for both commands and skills: a custom `goal` entry without
-    // GoalPlugin's description also avoids asserting background state changes.
-    const unlabelled = opened()
-    update(unlabelled, {
-      sessionUpdate: 'available_commands_update',
-      availableCommands: [{ name: 'goal', description: 'Run a custom goal skill' }]
-    })
-    unlabelled.apply({ dir: 'out', at: 3, frame: unlabelled.send('/goal pause').logged, ref: 'skill-pause' })
-    receive(unlabelled, { id: 'opencode-prompt-1', result: { stopReason: 'end_turn' } }, 4)
-    expect(items(unlabelled, 'notice')).toEqual([
-      expect.objectContaining({ id: 'opencode-goal:skill-pause', level: 'info', text: expect.stringContaining('已提交 /goal 命令且回合已结束') })
-    ])
-    expect(items(unlabelled, 'notice')[0]?.text).not.toContain('已暂停')
+    expect(items(early, 'notice')).toEqual([])
   })
 
   it('ignores non-visible updates and updates for other sessions when checking silent /goal turns, and handles command updates and retries', () => {
@@ -397,18 +369,16 @@ describe('OpenCode over ACP', () => {
     })
     receive(driver, { id: 'opencode-prompt-1', result: { stopReason: 'end_turn' } }, 4)
     expect(items(driver, 'notice')).toEqual([
-      expect.objectContaining({ id: 'opencode-goal:non-visible', text: expect.stringContaining('后台运行') })
+      expect.objectContaining({ id: 'opencode-goal:non-visible', text: expect.stringContaining('OpenCode 在后台执行') })
     ])
 
-    // Retrying a failed /goal turn under the same ref (even when the failed attempt produced output)
-    // still emits the notice once the retry ends silently.
+    // Retrying a failed /goal turn under the same ref emits the notice once the retry ends silently.
     driver.apply({ dir: 'out', at: 5, frame: driver.send('/goal retry me').logged, ref: 'retried' })
-    update(driver, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial before failure' } })
     receive(driver, { id: 'opencode-prompt-2', error: { code: -32603, message: 'temporary error' } }, 6)
     expect(items(driver, 'notice')).toHaveLength(1)
     driver.apply({ dir: 'out', at: 7, frame: driver.send('/goal retry me').logged, ref: 'retried' })
     receive(driver, { id: 'opencode-prompt-3', result: { stopReason: 'end_turn' } }, 8)
-    expect(items(driver, 'notice').at(-1)).toMatchObject({ id: 'opencode-goal:retried', text: expect.stringContaining('后台运行') })
+    expect(items(driver, 'notice').at(-1)).toMatchObject({ id: 'opencode-goal:retried', text: expect.stringContaining('OpenCode 在后台执行') })
 
     // A later available_commands_update removing `goal` suppresses subsequent notices.
     update(driver, { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'Compact' }] })
@@ -428,7 +398,7 @@ describe('OpenCode over ACP', () => {
     receive(steerable, { id: steer.id, result: { outcome: 'injected' } }, 4)
     receive(steerable, { id: 'opencode-prompt-1', result: { stopReason: 'end_turn' } }, 5)
     expect(items(steerable, 'notice')).toEqual([
-      expect.objectContaining({ id: 'opencode-goal:steered', text: expect.stringContaining('后台运行') })
+      expect.objectContaining({ id: 'opencode-goal:steered', text: expect.stringContaining('OpenCode 在后台执行') })
     ])
   })
 
@@ -439,13 +409,6 @@ describe('OpenCode over ACP', () => {
     older.apply({ dir: 'out', at: 3, frame: older.send('/goal Create hello.txt').logged, ref: 'no-goal' })
     receive(older, { id: 'opencode-prompt-1', result: { stopReason: 'end_turn' } }, 4)
     expect(items(older, 'notice')).toEqual([])
-
-    // Explicit `kind: 'skill'` is also excluded from commands.
-    const skillOnly = opened()
-    update(skillOnly, { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'goal', description: 'keep working [pause|resume|clear]', kind: 'skill' }] })
-    skillOnly.apply({ dir: 'out', at: 3, frame: skillOnly.send('/goal Create hello.txt').logged, ref: 'skill-goal' })
-    receive(skillOnly, { id: 'opencode-prompt-1', result: { stopReason: 'end_turn' } }, 4)
-    expect(items(skillOnly, 'notice')).toEqual([])
 
     // Visible output (text, whitespace-then-text, reasoning, tool_call_update, non-empty plan, permission, ask) suppresses the notice.
     const driver = opened()

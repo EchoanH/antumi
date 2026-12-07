@@ -252,6 +252,6 @@ it('shows a background-status notice when OpenCode /goal returns end_turn withou
   await settle()
   expect(kept.get('ses_1')?.[0]?.text).toBe('/goal Create hello.txt')
   expect(turns(created.id)).toMatchObject([{ state: 'completed', error: null }])
-  expect(notices(created.id)).toEqual([expect.stringContaining('目标已在 OpenCode 后台运行')])
+  expect(notices(created.id)).toEqual([expect.stringContaining('OpenCode 在后台执行')])
   expect(service.get(created.id).chat?.turn).toBe('idle')
 })
