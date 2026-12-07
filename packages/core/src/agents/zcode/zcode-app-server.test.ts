@@ -219,8 +219,8 @@ describe('ZCode over its app-server', () => {
     const made = (effort?: string) => {
       const driver = new ZCodeAppServer('stage', { ...OPTIONS, providerModels, preferred: { permissionMode: 'ask', ...(effort ? { effort } : {}) } })
       const [create] = driver.due()
-      expect(create).toMatchObject({ params: { payload: { config: { mode: 'build', planEnabled: false, provider: PROVIDER, model: 'glm-5.4' } } } })
-      expect(Sent.parse(create).params?.payload).not.toHaveProperty('config.thought')
+      expect(Sent.parse(create).params?.payload).toMatchObject({ config: { mode: 'build', planEnabled: false } })
+      expect(Sent.parse(create).params?.payload).not.toHaveProperty('config.model')
       out(driver, create)
       receive(driver, { id: 'zcode-create', result: { status: 'accepted', revisionAtDecision: 0, result: { type: 'createSession', sessionId: 'sess_1' } } })
       for (const frame of driver.due()) out(driver, frame)
@@ -307,23 +307,29 @@ describe('ZCode over its app-server', () => {
     })
   })
 
-  it('starts a stage on a model provider on its models alone, and refuses one ZCode left elsewhere', () => {
+  it('switches a stage on a model provider to its model, and refuses one ZCode left elsewhere', () => {
     const providerModels = [{ id: 'antumi-glm/glm-5.3', label: 'glm-5.3', description: null, efforts: [], isDefault: true, autoMode: true }]
     const onProvider = { ...OPTIONS, providerModels }
-    const driver = new ZCodeAppServer('stage', onProvider)
-    expect(driver.due()[0]).toMatchObject({ params: { payload: { config: { provider: 'antumi-glm', model: 'glm-5.3' } } } })
-    const started = (config: object, options: ChatStageOptions = onProvider) => {
+    // A session starts where ZCode puts it (its runtime default, before) and is switched once read.
+    const started = (before: object, after: object = before, options: ChatStageOptions = onProvider) => {
       const stage = new ZCodeAppServer('stage', options)
       out(stage, stage.due()[0])
       receive(stage, { id: 'zcode-create', result: { status: 'accepted', result: { sessionId: 'sess_p' } } })
       for (const frame of stage.due()) out(stage, frame)
-      receive(stage, snapshot('sess_p', [], config))
+      receive(stage, snapshot('sess_p', [], before))
       receive(stage, { id: 'zcode-resume', result: { settings: { model: { available: [], current: null } } } })
+      const [model] = stage.due()
+      if (!model) return stage
+      expect(model).toMatchObject({ id: 'zcode-initial-model', params: { type: 'switchModelConfig' } })
+      out(stage, model)
+      receive(stage, { id: 'zcode-initial-model', result: { status: 'accepted' } })
+      receive(stage, topic('sess_p', { kind: 'deltas', deltas: [{ op: 'state.updated', patch: { revision: 4, config: after } }] }, 0, 1))
       return stage
     }
     const good = started({ provider: 'antumi-glm', model: 'glm-5.3', mode: 'build', planEnabled: false })
     expect(good.ready()).toBe(true)
     expect(state(good)?.models.map((model) => model.id)).toEqual(['antumi-glm/glm-5.3'])
+    expect(started({ mode: 'build', planEnabled: false }, { provider: 'antumi-glm', model: 'glm-5.3', mode: 'build', planEnabled: false }).ready()).toBe(true)
     const elsewhere = started({ provider: 'zai', model: 'glm-5.3', mode: 'build', planEnabled: false })
     expect(elsewhere.ready()).toBe(false)
     expect(elsewhere.failure()).toMatch(/没有用上服务商的模型 antumi-glm\/glm-5.3（现在是 zai\/glm-5.3）/)
@@ -331,8 +337,9 @@ describe('ZCode over its app-server', () => {
     expect(none.failure()).toMatch(/现在是 无/)
     // Another of the provider's models than the one chosen will not do either.
     const two = { ...onProvider, providerModels: [...providerModels, { ...providerModels[0]!, id: 'antumi-glm/glm-5.3-flash', isDefault: false }], preferred: { model: 'antumi-glm/glm-5.3-flash' } }
-    expect(started({ provider: 'antumi-glm', model: 'glm-5.3', mode: 'build', planEnabled: false }, two).failure()).toMatch(/没有用上服务商的模型 antumi-glm\/glm-5.3-flash（现在是 antumi-glm\/glm-5.3）/)
-    expect(started({ provider: 'antumi-glm', model: 'glm-5.3-flash', mode: 'build', planEnabled: false }, two).ready()).toBe(true)
+    const onDefault = { provider: 'antumi-glm', model: 'glm-5.3', mode: 'build', planEnabled: false }
+    expect(started(onDefault, onDefault, two).failure()).toMatch(/没有用上服务商的模型 antumi-glm\/glm-5.3-flash（现在是 antumi-glm\/glm-5.3）/)
+    expect(started(onDefault, { ...onDefault, model: 'glm-5.3-flash' }, two).ready()).toBe(true)
   })
 
   it('makes a session in the chosen mode, with its folders and MCP servers named', () => {
@@ -347,8 +354,9 @@ describe('ZCode over its app-server', () => {
         payload: {
           workspaceId: '/work/repo',
           additionalDirectories: ['/work/other', '/work/ref'],
-          // The effort is switched to once the session is read: ZCode 4.1 drops a config with one it does not offer.
-          config: { mode: 'edit', planEnabled: false, provider: 'zai', model: 'glm-5.3' },
+          // The model and effort are switched to once the session is read: ZCode 4.1 drops the whole
+          // config, mode and all, for a model it would need a reasoning level for.
+          config: { mode: 'edit', planEnabled: false },
           mcpServers: [{ name: 'antumi', command: 'node', args: ['/antumi/mcp.mjs'], env: [] }, { name: 'docs', type: 'http', url: 'https://docs.example/mcp', headers: [] }]
         }
       }

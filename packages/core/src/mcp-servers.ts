@@ -178,12 +178,10 @@ export class McpServerStore {
   }
 }
 
-// Plain http only to this machine: a token sent to anywhere else must go encrypted.
+// Plain http to any host, as a machine on the user's own network may serve no TLS; the settings
+// warn that its headers go in the clear.
 function checkUrl(url: string): string {
   const parsed = new URL(url)
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)
-  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && local)) {
-    throw new Rejection('mcp-insecure-url', '远程服务器只接受 https://，http:// 只能连本机')
-  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Rejection('mcp-bad-url', '地址要以 http:// 或 https:// 开头')
   return parsed.href
 }

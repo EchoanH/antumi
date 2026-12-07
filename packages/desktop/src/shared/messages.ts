@@ -7305,9 +7305,9 @@ export const MESSAGES = {
     "zh": "可选，绝对路径；不填就在会话的项目里启动",
     "en": "Optional absolute path; defaults to the conversation's project"
   },
-  "McpSettingsSection.streamableHttpHttpIsAllowedOnlyForLocalhost": {
-    "zh": "Streamable HTTP。http:// 只能连本机。",
-    "en": "Streamable HTTP. http:// is allowed only for localhost."
+  "McpSettingsSection.streamableHttpPlainHttpSendsHeadersInTheClear": {
+    "zh": "Streamable HTTP。http:// 会明文发送请求头里的 Token，只在可信的网络里用。",
+    "en": "Streamable HTTP. http:// sends the tokens in its headers unencrypted; use it only on a network you trust."
   },
   "McpSettingsSection.name": {
     "zh": "{what}名",
@@ -12506,9 +12506,9 @@ export const MESSAGES = {
     "zh": "工作目录要写绝对路径",
     "en": "Working directory must be an absolute path"
   },
-  "labels.remoteServersRequireHttpsHttpIsAllowedOnly": {
-    "zh": "远程服务器只接受 https://，http:// 只能连本机",
-    "en": "Remote servers require https://; http:// is allowed only for localhost"
+  "labels.addressMustStartWithHttpOrHttps": {
+    "zh": "地址要以 http:// 或 https:// 开头",
+    "en": "The address must start with http:// or https://"
   },
   "labels.thisServerIsNoLongerInTheOriginal": {
     "zh": "这个服务器已经不在原来的配置里了",

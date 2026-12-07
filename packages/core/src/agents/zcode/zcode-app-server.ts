@@ -414,14 +414,14 @@ export class ZCodeAppServer implements ChatDriver {
 
   private createSession() {
     const mode = ZCODE_MODES[this.startMode()]
-    const preferred = this.preferredModel()
     const frame = this.command('createSession', {
       workspaceId: this.options.cwd,
       ...(this.directories().length ? { additionalDirectories: this.directories() } : {}),
       // Mode always named: left out, ZCode starts a session in its workspace default, which is yolo.
-      // No effort: ZCode 4.1 drops the whole config for one it does not offer, so it is switched to
-      // once the session's levels are known.
-      config: { mode: mode.mode, planEnabled: mode.planEnabled, ...(preferred ? { provider: preferred.provider, model: preferred.model } : {}) },
+      // No model: ZCode 4.1 refuses one that needs a reasoning level before it can be given one, and
+      // drops the whole config with it (the mode too), so the model is switched to once the
+      // session's levels are known.
+      config: { mode: mode.mode, planEnabled: mode.planEnabled },
       ...(this.catalogOnly ? {} : { mcpServers: this.mcpServers() })
     }, {}, ID.create)
     return frame
@@ -440,8 +440,8 @@ export class ZCodeAppServer implements ChatDriver {
     return provider && rest.length ? { provider, model: rest.join('/') } : null
   }
 
-  // A resumed session runs as it last did, and a new one may lack a reasoning level: what the
-  // conversation chose is switched to once.
+  // A resumed session runs as it last did, and a new one on ZCode's default model, maybe without a
+  // reasoning level: what the conversation chose is switched to once.
   private checkInitial(): void {
     if (this.initialSettled || this.initial.size) return
     if (this.catalogOnly) { this.initialSettled = true; return }
@@ -454,18 +454,18 @@ export class ZCodeAppServer implements ChatDriver {
     this.initial.set(`zcode-initial-${next.step}`, next.frame)
   }
 
-  // What a session still needs to run as the conversation chose: a resumed one its mode, then its
-  // model; either one a reasoning level its model offers, as ZCode 4.1 fails every turn of a
-  // selection without one (4.0 filled in its default).
+  // What a session still needs to run as the conversation chose: a resumed one its mode; either one
+  // its model, at a reasoning level the model offers, as ZCode 4.1 fails every turn of a selection
+  // without one (4.0 filled in its default).
   private nextInitial(): { step: 'mode' | 'model'; frame: unknown } | null {
     const config = this.session.config ?? {}
     const mode = this.startMode()
     const resumed = Boolean(this.options.resume)
     if (resumed && !this.initialTried.has('mode') && antumiMode(config, this.readOnlyChosen) !== mode) return { step: 'mode', frame: this.change('permissionMode', mode, 'zcode-initial-mode') }
     if (this.initialTried.has('model')) return null
-    // A new session runs the model it was made with; one ZCode did not take is for settle() to refuse.
+    // One ZCode did not take is for settle() to refuse.
     const current = this.currentModelId()
-    const target = resumed ? this.intendedModel()?.id ?? null : current
+    const target = this.intendedModel()?.id ?? (resumed ? null : current)
     if (!target) return null
     const thought = this.thoughtFor(target, this.options.preferred?.effort ?? null)
     if (target === current && (thought === null || thought === config.thought)) return null

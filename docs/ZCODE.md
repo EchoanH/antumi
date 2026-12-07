@@ -22,7 +22,7 @@ ZCode Protocol 是它桌面端私有的协议，`@zcode/shared` 没有发布，A
 
 | 用途 | 方法 |
 |---|---|
-| 新建会话 | `v4/command` `createSession`（带模式、模型、附加目录和 MCP 服务器） |
+| 新建会话 | `v4/command` `createSession`（带模式、附加目录和 MCP 服务器） |
 | 恢复会话 | `session/resume`（带 MCP 服务器），再订阅 |
 | 会话内容 | `v4/conversation/subscribe` 订阅 `conversation/<sessionId>`：先收快照，再收行和状态的增量；超大的帧拆成 base64 分片，按 crc32 校验后拼回 |
 | 模型、思考强度、斜杠命令 | `session/resume` 的应答；刚新建的会话建立后再 resume 一次，只为读这份列表 |
@@ -36,7 +36,7 @@ ZCode Protocol 是它桌面端私有的协议，`@zcode/shared` 没有发布，A
 
 恢复会话时，Antumi 依次切到会话选定的权限模式、模型和思考强度，每次等 ZCode 报回新状态再切下一项；最后权限模式不对（比如会话原来是全部放行，切不回「修改前询问」），阶段拒绝启动，不会比用户选的更宽松地跑。
 
-思考强度不放进 `createSession`：ZCode 4.1 遇到它不提供的强度会把整份配置（连同模式和模型）都丢掉。会话建立、读到模型列表后，若当前模型有思考强度而会话没有（快照里 `config.thought` 为空）或不在 ZCode 自己的列表里，Antumi 先发一次 `switchModelConfig` 再接受消息：用会话选的强度，ZCode 不提供就用它给这个模型的 `defaultLevel`。ZCode 4.1 对没有强度的模型选择每一轮都在建模型时失败（`Reasoning level is required`），4.0 会自己补默认值。强度列表以 ZCode 目录里的为准，可能和服务商设置里填的不同。
+模型和思考强度都不放进 `createSession`：ZCode 4.1 在那里先切模型，模型要思考强度而还没有时就报错，遇到它不提供的强度也一样，整份配置（连同模式）都丢掉，会话停在默认的 build 模式。会话建立、读到模型列表后，若会话不在所选的模型上，或当前模型有思考强度而会话没有（快照里 `config.thought` 为空）或不在 ZCode 自己的列表里，Antumi 先发一次 `switchModelConfig` 再接受消息：用会话选的强度，ZCode 不提供就用它给这个模型的 `defaultLevel`。ZCode 4.1 对没有强度的模型选择每一轮都在建模型时失败（`Reasoning level is required`），4.0 会自己补默认值。强度列表以 ZCode 目录里的为准，可能和服务商设置里填的不同。
 
 回合失败的原因在同一批增量里、失败的回合行之后的 `control.lastError` 里，Antumi 往后看一眼取它，显示 `message`，服务商自己的话（`underlyingErrorMessage`）不同时加在括号里。
 

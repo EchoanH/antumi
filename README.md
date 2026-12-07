@@ -350,3 +350,12 @@ Antumi 免费开源。如果它帮到了你，欢迎赞助支持。赞助会用�
 <a href="https://github.com/flyhero/antumi/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=flyhero/antumi" alt="Antumi 的贡献者" />
 </a>
+
+## Star 趋势
+
+<a href="https://www.star-history.com/?repos=flyhero%2Fantumi&amp;type=date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=flyhero/antumi&amp;type=date&amp;theme=dark" />
+    <img src="https://api.star-history.com/chart?repos=flyhero/antumi&amp;type=date" alt="Antumi 在 GitHub 上的 Star 数量随时间的变化" />
+  </picture>
+</a>

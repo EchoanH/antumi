@@ -39,21 +39,30 @@ const glm = (): ModelProviderInput => ({
 
 // Answers as `zcode app-server` does, far enough for a stage to open and take a turn.
 const configs = new Map<string, Record<string, unknown>>()
+const seqs = new Map<string, number>()
 function zcode(sessionId: string, text: string): void {
   const config = configs.get(sessionId) ?? { mode: 'build', planEnabled: false }
   configs.set(sessionId, config)
   for (const line of text.split('\n').filter(Boolean)) {
     const frame = Frame.parse(JSON.parse(line))
     const emit = (body: unknown) => queueMicrotask(() => daemon.emit(sessionId, body))
-    const topic = (payload: unknown, toSeq: number) => emit({ method: 'v4/conversation/frame', params: { kind: 'complete', topic: 'conversation/sess_z', logicalFrameId: `lf-${toSeq}`, frame: { topic: 'conversation/sess_z', fromSeq: toSeq - 1, toSeq, payload } } })
+    const topic = (payload: unknown) => {
+      const toSeq = (seqs.get(sessionId) ?? 0) + 1
+      seqs.set(sessionId, toSeq)
+      emit({ method: 'v4/conversation/frame', params: { kind: 'complete', topic: 'conversation/sess_z', logicalFrameId: `lf-${toSeq}`, frame: { topic: 'conversation/sess_z', fromSeq: toSeq - 1, toSeq, payload } } })
+    }
     if (frame.params?.type === 'createSession') {
       Object.assign(config, frame.params.payload?.config)
       emit({ id: frame.id, result: { status: 'accepted', result: { type: 'createSession', sessionId: 'sess_z' } } })
     } else if (frame.method === 'v4/conversation/subscribe') {
       emit({ id: frame.id, result: { ack: { subscriptionId: 's', mode: 'snapshot', logEpoch: 'e' } } })
-      topic({ kind: 'snapshot', snapshot: { sessionId: 'sess_z', revision: 1, control: { phase: 'draft' }, config, rows: { window: [] } } }, 1)
+      topic({ kind: 'snapshot', snapshot: { sessionId: 'sess_z', revision: 1, control: { phase: 'draft' }, config, rows: { window: [] } } })
     } else if (frame.method === 'session/resume') {
       emit({ id: frame.id, result: { settings: { model: { available: [], current: null } }, slashCommands: [] } })
+    } else if (frame.params?.type === 'switchModelConfig') {
+      Object.assign(config, frame.params.payload)
+      emit({ id: frame.id, result: { status: 'accepted' } })
+      topic({ kind: 'deltas', deltas: [{ op: 'state.updated', patch: { revision: 2, config } }] })
     } else if (frame.params?.type === 'sendText') {
       const source = frame.params.commandId
       emit({ id: frame.id, result: { status: 'accepted', result: { type: 'inputAccepted' } } })
@@ -62,7 +71,7 @@ function zcode(sessionId: string, text: string): void {
         { op: 'row.appended', row: { rowId: 2, kind: 'userInput', text: 'hi', origin: 'realUser', sourceCommandId: source } },
         { op: 'row.appended', row: { rowId: 3, kind: 'assistantText', text: 'hello from GLM', state: 'complete' } },
         { op: 'row.upserted', row: { rowId: 1, kind: 'turnHeader', state: 'completedSuccess', origin: 'userInput', sourceCommandId: source, startedAt: 1, endedAt: 5 } }
-      ] }, 2)
+      ] })
     }
   }
 }
@@ -119,7 +128,7 @@ describe('ZCode on a model provider', () => {
     expect(statSync(dir).mode & 0o777).toBe(0o700)
     expect(statSync(file).mode & 0o777).toBe(0o600)
     expect(JSON.parse(readFileSync(file, 'utf8')).config.providerConfigRules.providerRules[0].config).toMatchObject({ access: { apiKey: KEY }, api: { type: 'anthropic-messages', baseUrl: 'http://127.0.0.1:4000/api/anthropic' } })
-    expect(daemon.written(created.sessionId!)[0]).toMatchObject({ params: { payload: { config: { provider: `antumi-${providerId}`, model: 'glm-5.3' } } } })
+    expect(daemon.written(created.sessionId!)).toContainEqual(expect.objectContaining({ params: expect.objectContaining({ type: 'switchModelConfig', payload: expect.objectContaining({ provider: `antumi-${providerId}`, model: 'glm-5.3' }) }) }))
     await service.send(created.id, 'hi')
     await settle()
     expect(service.chatPage(created.id).items.filter((item) => item.kind === 'assistant').map((item) => item.kind === 'assistant' && item.text)).toEqual(['hello from GLM'])

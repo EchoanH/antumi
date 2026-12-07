@@ -247,7 +247,7 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'mcp-name-taken': t('labels.anMcpServerWithThisNameAlreadyExists'),
   'mcp-duplicate-key': t('labels.theSameKeyWasEnteredTwice'),
   'mcp-relative-cwd': t('labels.workingDirectoryMustBeAnAbsolutePath'),
-  'mcp-insecure-url': t('labels.remoteServersRequireHttpsHttpIsAllowedOnly'),
+  'mcp-bad-url': t('labels.addressMustStartWithHttpOrHttps'),
   'mcp-import-gone': t('labels.thisServerIsNoLongerInTheOriginal'),
   'mcp-import-unsupported': t('labels.thisServerCannotBeImported'),
   'chat-starting': t('labels.agentIsStillStartingWaitBeforeSending'),

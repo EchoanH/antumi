@@ -169,7 +169,7 @@ function ServerForm({ initial, onDone }: { initial: Draft; onDone: (saved: strin
         <label className="chat-command-field">
           <span>{t('BrowserPanel.address')}</span>
           <input className="input mono" value={draft.url} onChange={(event) => set({ url: event.target.value })} placeholder="https://mcp.example.com/mcp" spellCheck={false} />
-          <span className="chat-command-hint">{t('McpSettingsSection.streamableHttpHttpIsAllowedOnlyForLocalhost')}</span>
+          <span className={`chat-command-hint${/^http:/i.test(draft.url.trim()) ? ' warning' : ''}`}>{t('McpSettingsSection.streamableHttpPlainHttpSendsHeadersInTheClear')}</span>
         </label>
       )}
       <div className="chat-command-field">

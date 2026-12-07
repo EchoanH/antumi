@@ -61,12 +61,14 @@ describe('MCP server store', () => {
     expect(credentials.get('mcp', 'github')).toBeNull()
   })
 
-  it('refuses a taken name, a missing value and a token sent in the clear', async () => {
+  it('refuses a taken name, a missing value and an address that is not http(s)', async () => {
     await store.save(github)
     await expect(store.save(github)).rejects.toMatchObject({ reason: 'mcp-name-taken' })
     await expect(store.save({ ...github, name: 'other', transport: { ...command, env: [{ key: 'TOKEN', value: null }] } })).rejects.toMatchObject({ reason: 'mcp-secret-missing' })
-    await expect(store.save({ ...github, name: 'remote', transport: { type: 'http', url: 'http://mcp.example.com/mcp', headers: [] } })).rejects.toMatchObject({ reason: 'mcp-insecure-url' })
+    await expect(store.save({ ...github, name: 'ftp', transport: { type: 'http', url: 'ftp://mcp.example.com/mcp', headers: [] } })).rejects.toMatchObject({ reason: 'mcp-bad-url' })
     await expect(store.save({ ...github, name: 'local', transport: { type: 'http', url: 'http://127.0.0.1:3000/mcp', headers: [] } })).resolves.toMatchObject({ name: 'local' })
+    // A machine on the user's own network may serve plain http.
+    await expect(store.save({ ...github, name: 'lan', transport: { type: 'http', url: 'http://192.168.1.20:8080/mcp', headers: [] } })).resolves.toMatchObject({ name: 'lan' })
   })
 
   it('removes a server with its secrets', async () => {

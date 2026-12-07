@@ -345,3 +345,12 @@ Antumi keeps getting better as more people join in. You are welcome to help impr
 <a href="https://github.com/flyhero/antumi/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=flyhero/antumi" alt="Antumi contributors" />
 </a>
+
+## Star history
+
+<a href="https://www.star-history.com/?repos=flyhero%2Fantumi&amp;type=date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=flyhero/antumi&amp;type=date&amp;theme=dark" />
+    <img src="https://api.star-history.com/chart?repos=flyhero/antumi&amp;type=date" alt="GitHub stars for Antumi over time" />
+  </picture>
+</a>
