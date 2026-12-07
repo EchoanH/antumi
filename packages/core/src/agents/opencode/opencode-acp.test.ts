@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { antumiToolName, ChatItem, CONTEXT_COMPACTED } from '@antumi/protocol'
 import type { ChatStageOptions } from '../../chat-driver'
-import { OpenCodeAcp } from './opencode-acp'
+import { OpenCodeAcp, parseOpenCodeGoalCommand } from './opencode-acp'
 import { parseChatRecord } from '../../chat-log'
 
 // Frames as OpenCode 2.1's ACP (packages/cli/src/acp) sends them: capabilities named by objects,
@@ -254,6 +254,257 @@ describe('OpenCode over ACP', () => {
     const rebuilt = new OpenCodeAcp('stage', OPTIONS)
     for (const record of records) rebuilt.apply(record)
     expect(['a', 'b', 'c'].map((ref) => rebuilt.rewindTarget(ref))).toEqual(['a', 'b', 'c'].map((ref) => driver.rewindTarget(ref)))
+  })
+
+  it('parses OpenCode native /goal commands and ignores empty or non-matching prompts', () => {
+    expect(parseOpenCodeGoalCommand('/goal Create hello.txt')).toBe('start')
+    expect(parseOpenCodeGoalCommand('  /goal   "Ship the release"  ')).toBe('start')
+    expect(parseOpenCodeGoalCommand('/goal\nCreate hello.txt')).toBe('start')
+    expect(parseOpenCodeGoalCommand('/goal pause')).toBe('pause')
+    expect(parseOpenCodeGoalCommand('/goal PAUSE')).toBe('pause')
+    expect(parseOpenCodeGoalCommand('/goal "pause"')).toBe('pause')
+    expect(parseOpenCodeGoalCommand('/goal resume')).toBe('resume')
+    expect(parseOpenCodeGoalCommand('/goal clear')).toBe('clear')
+    expect(parseOpenCodeGoalCommand('/goal')).toBeNull()
+    expect(parseOpenCodeGoalCommand('/goal   ')).toBeNull()
+    expect(parseOpenCodeGoalCommand('/goal ""')).toBeNull()
+    expect(parseOpenCodeGoalCommand('/goal “”')).toBeNull()
+    expect(parseOpenCodeGoalCommand('/GOAL Create hello.txt')).toBeNull()
+    expect(parseOpenCodeGoalCommand('/goals Create hello.txt')).toBeNull()
+    expect(parseOpenCodeGoalCommand('please run /goal Create hello.txt')).toBeNull()
+    expect(parseOpenCodeGoalCommand('/compact')).toBeNull()
+  })
+
+  it('notes native GoalPlugin background status on silent end_turn and replays identically through ChatLog', () => {
+    const serialized: string[] = []
+    const driver = new OpenCodeAcp('stage', OPTIONS)
+    const recordAndApply = (record: Parameters<OpenCodeAcp['apply']>[0]) => {
+      if (record.dir === 'in') {
+        const kept = driver.logged(record.frame)
+        if (kept !== null) serialized.push(JSON.stringify({ ...record, frame: kept }))
+      } else {
+        serialized.push(JSON.stringify(record))
+      }
+      driver.apply(record)
+    }
+    const flushDue = () => {
+      for (const frame of driver.due()) recordAndApply({ dir: 'out', at: 1, frame })
+    }
+    flushDue()
+    recordAndApply({ dir: 'in', at: 2, frame: { id: 'opencode-init', result: INITIALIZED } })
+    flushDue()
+    recordAndApply({ dir: 'in', at: 2, frame: { id: 'opencode-auth', result: {} } })
+    flushDue()
+    recordAndApply({ dir: 'in', at: 2, frame: { id: 'opencode-session', result: { sessionId: 'ses_1', configOptions: config() } } })
+    recordAndApply({
+      dir: 'in',
+      at: 2,
+      frame: {
+        method: 'session/update',
+        params: {
+          sessionId: 'ses_1',
+          update: {
+            sessionUpdate: 'available_commands_update',
+            availableCommands: [
+              { name: 'goal', description: 'keep working until an objective is met [pause|resume|clear]' },
+              { name: 'compact', description: 'Compact the session' }
+            ]
+          }
+        }
+      }
+    })
+
+    const cases = [
+      { ref: 'g-start', text: '/goal Create hello.txt', expected: '后台运行' },
+      { ref: 'g-pause', text: '/goal pause', expected: '已暂停' },
+      { ref: 'g-resume', text: '/goal resume', expected: '后台恢复运行' },
+      { ref: 'g-clear', text: '/goal clear', expected: '已清除' }
+    ]
+    cases.forEach(({ ref, text }, index) => {
+      const sent = driver.send(text)
+      expect(sent.wire).toMatchObject({ method: 'session/prompt', params: { sessionId: 'ses_1', prompt: [{ type: 'text', text }] } })
+      recordAndApply({ dir: 'out', at: 10 + index * 10, frame: sent.logged, ref })
+      recordAndApply({ dir: 'in', at: 15 + index * 10, frame: { id: `opencode-prompt-${index + 1}`, result: { stopReason: 'end_turn' } } })
+    })
+
+    expect(driver.activity()).toBe('idle')
+    expect(items(driver, 'turn').map((turn) => turn.state)).toEqual(['completed', 'completed', 'completed', 'completed'])
+    const notices = items(driver, 'notice')
+    expect(notices).toHaveLength(4)
+    cases.forEach(({ ref, expected }, index) => {
+      expect(notices[index]).toMatchObject({
+        id: `opencode-goal:${ref}`,
+        level: 'info',
+        text: expect.stringContaining(expected)
+      })
+      expect(notices[index]?.text).toContain('ACP')
+    })
+
+    const rebuilt = new OpenCodeAcp('stage', OPTIONS)
+    for (const line of serialized) {
+      const parsed = parseChatRecord(line)
+      expect(parsed).not.toBeNull()
+      if (parsed) rebuilt.apply(parsed)
+    }
+    expect(items(rebuilt, 'notice')).toEqual(notices)
+  })
+
+  it('uses a non-assertive notice when GoalPlugin is unconfirmed (commands not yet received or unlabelled skill)', () => {
+    // Before available_commands_update arrives, do not assert that a goal was paused.
+    const early = opened()
+    early.apply({ dir: 'out', at: 3, frame: early.send('/goal pause').logged, ref: 'early-pause' })
+    receive(early, { id: 'opencode-prompt-1', result: { stopReason: 'end_turn' } }, 4)
+    expect(items(early, 'notice')).toEqual([
+      expect.objectContaining({ id: 'opencode-goal:early-pause', level: 'info', text: expect.stringContaining('已提交 /goal 命令且回合已结束') })
+    ])
+    expect(items(early, 'notice')[0]?.text).not.toContain('已暂停')
+
+    // Real OpenCode ACP omits `kind` for both commands and skills: a custom `goal` entry without
+    // GoalPlugin's description also avoids asserting background state changes.
+    const unlabelled = opened()
+    update(unlabelled, {
+      sessionUpdate: 'available_commands_update',
+      availableCommands: [{ name: 'goal', description: 'Run a custom goal skill' }]
+    })
+    unlabelled.apply({ dir: 'out', at: 3, frame: unlabelled.send('/goal pause').logged, ref: 'skill-pause' })
+    receive(unlabelled, { id: 'opencode-prompt-1', result: { stopReason: 'end_turn' } }, 4)
+    expect(items(unlabelled, 'notice')).toEqual([
+      expect.objectContaining({ id: 'opencode-goal:skill-pause', level: 'info', text: expect.stringContaining('已提交 /goal 命令且回合已结束') })
+    ])
+    expect(items(unlabelled, 'notice')[0]?.text).not.toContain('已暂停')
+  })
+
+  it('ignores non-visible updates and updates for other sessions when checking silent /goal turns, and handles command updates and retries', () => {
+    const driver = opened()
+    update(driver, {
+      sessionUpdate: 'available_commands_update',
+      availableCommands: [{ name: 'goal', description: 'keep working until an objective is met [pause|resume|clear]' }]
+    })
+    // A commands update for a different session does not overwrite this session's command catalog.
+    receive(driver, {
+      method: 'session/update',
+      params: { sessionId: 'ses_other', update: { sessionUpdate: 'available_commands_update', availableCommands: [] } }
+    })
+
+    // Empty plan, unattached subagent_spawned, whitespace-only chunks, and other-session chunks produce no visible item.
+    driver.apply({ dir: 'out', at: 3, frame: driver.send('/goal Create hello.txt').logged, ref: 'non-visible' })
+    update(driver, { sessionUpdate: 'plan', entries: [] })
+    update(driver, { sessionUpdate: 'subagent_spawned', subagentSessionId: 'ses_sub' })
+    update(driver, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '   ' } })
+    receive(driver, {
+      method: 'session/update',
+      params: { sessionId: 'ses_other', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'other session' } } }
+    })
+    receive(driver, { id: 'opencode-prompt-1', result: { stopReason: 'end_turn' } }, 4)
+    expect(items(driver, 'notice')).toEqual([
+      expect.objectContaining({ id: 'opencode-goal:non-visible', text: expect.stringContaining('后台运行') })
+    ])
+
+    // Retrying a failed /goal turn under the same ref (even when the failed attempt produced output)
+    // still emits the notice once the retry ends silently.
+    driver.apply({ dir: 'out', at: 5, frame: driver.send('/goal retry me').logged, ref: 'retried' })
+    update(driver, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial before failure' } })
+    receive(driver, { id: 'opencode-prompt-2', error: { code: -32603, message: 'temporary error' } }, 6)
+    expect(items(driver, 'notice')).toHaveLength(1)
+    driver.apply({ dir: 'out', at: 7, frame: driver.send('/goal retry me').logged, ref: 'retried' })
+    receive(driver, { id: 'opencode-prompt-3', result: { stopReason: 'end_turn' } }, 8)
+    expect(items(driver, 'notice').at(-1)).toMatchObject({ id: 'opencode-goal:retried', text: expect.stringContaining('后台运行') })
+
+    // A later available_commands_update removing `goal` suppresses subsequent notices.
+    update(driver, { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'Compact' }] })
+    driver.apply({ dir: 'out', at: 9, frame: driver.send('/goal after removal').logged, ref: 'removed' })
+    receive(driver, { id: 'opencode-prompt-4', result: { stopReason: 'end_turn' } }, 10)
+    expect(items(driver, 'notice')).toHaveLength(2)
+
+    // Steering into a silent /goal turn does not count as agent output.
+    const steerable = opened(OPTIONS, { ...INITIALIZED, agentInfo: { name: 'OpenCode', version: '2.3.0' }, _meta: { steering: { supported: true } } })
+    update(steerable, {
+      sessionUpdate: 'available_commands_update',
+      availableCommands: [{ name: 'goal', description: 'keep working until an objective is met [pause|resume|clear]' }]
+    })
+    steerable.apply({ dir: 'out', at: 3, frame: steerable.send('/goal steer me').logged, ref: 'steered' })
+    const steer = Request.parse(steerable.steer('extra note').logged)
+    steerable.apply({ dir: 'out', at: 4, frame: steer, ref: 'steer-1' })
+    receive(steerable, { id: steer.id, result: { outcome: 'injected' } }, 4)
+    receive(steerable, { id: 'opencode-prompt-1', result: { stopReason: 'end_turn' } }, 5)
+    expect(items(steerable, 'notice')).toEqual([
+      expect.objectContaining({ id: 'opencode-goal:steered', text: expect.stringContaining('后台运行') })
+    ])
+  })
+
+  it('skips the /goal notice when OpenCode does not advertise goal, produces visible output, fails, exits, or ends without end_turn', () => {
+    // OpenCode 2.1.x without GoalPlugin: available_commands_update has no `goal` command.
+    const older = opened()
+    update(older, { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'Compact' }] })
+    older.apply({ dir: 'out', at: 3, frame: older.send('/goal Create hello.txt').logged, ref: 'no-goal' })
+    receive(older, { id: 'opencode-prompt-1', result: { stopReason: 'end_turn' } }, 4)
+    expect(items(older, 'notice')).toEqual([])
+
+    // Explicit `kind: 'skill'` is also excluded from commands.
+    const skillOnly = opened()
+    update(skillOnly, { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'goal', description: 'keep working [pause|resume|clear]', kind: 'skill' }] })
+    skillOnly.apply({ dir: 'out', at: 3, frame: skillOnly.send('/goal Create hello.txt').logged, ref: 'skill-goal' })
+    receive(skillOnly, { id: 'opencode-prompt-1', result: { stopReason: 'end_turn' } }, 4)
+    expect(items(skillOnly, 'notice')).toEqual([])
+
+    // Visible output (text, whitespace-then-text, reasoning, tool_call_update, non-empty plan, permission, ask) suppresses the notice.
+    const driver = opened()
+    update(driver, {
+      sessionUpdate: 'available_commands_update',
+      availableCommands: [{ name: 'goal', description: 'keep working until an objective is met [pause|resume|clear]' }]
+    })
+
+    driver.apply({ dir: 'out', at: 3, frame: driver.send('/goal write hi').logged, ref: 'streamed-text' })
+    update(driver, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '   ' } })
+    update(driver, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working on it.' } })
+    receive(driver, { id: 'opencode-prompt-1', result: { stopReason: 'end_turn' } }, 4)
+
+    driver.apply({ dir: 'out', at: 4, frame: driver.send('/goal think only').logged, ref: 'streamed-reasoning' })
+    update(driver, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Planning steps...' } })
+    receive(driver, { id: 'opencode-prompt-2', result: { stopReason: 'end_turn' } }, 5)
+
+    driver.apply({ dir: 'out', at: 5, frame: driver.send('/goal run tool').logged, ref: 'streamed-tool' })
+    update(driver, { sessionUpdate: 'tool_call_update', toolCallId: 'call_1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'ok' } }] })
+    receive(driver, { id: 'opencode-prompt-3', result: { stopReason: 'end_turn' } }, 6)
+
+    driver.apply({ dir: 'out', at: 7, frame: driver.send('/goal plan work').logged, ref: 'streamed-plan' })
+    update(driver, { sessionUpdate: 'plan', entries: [{ content: 'Step 1', status: 'in_progress' }] })
+    receive(driver, { id: 'opencode-prompt-4', result: { stopReason: 'end_turn' } }, 8)
+
+    driver.apply({ dir: 'out', at: 9, frame: driver.send('/goal ask permission').logged, ref: 'permission' })
+    receive(driver, {
+      id: 9,
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'ses_1',
+        toolCall: { toolCallId: 'call_2', name: 'shell', title: 'ls', kind: 'execute', status: 'pending' },
+        options: [{ optionId: 'once', kind: 'allow_once', name: 'Allow once' }]
+      }
+    }, 9)
+    receive(driver, { id: 'opencode-prompt-5', result: { stopReason: 'end_turn' } }, 10)
+
+    driver.apply({ dir: 'out', at: 11, frame: driver.send('/goal antumi ask').logged, ref: 'antumi-ask' })
+    driver.apply({ dir: 'ask', at: 11, requestId: 'antumi:terminal-run:1', ask: { kind: 'terminal-run', command: 'echo hi', cwd: '/work/repo' } })
+    receive(driver, { id: 'opencode-prompt-6', result: { stopReason: 'end_turn' } }, 12)
+
+    // Errors, cancellations, non-end_turn stopReason, and non-/goal commands emit no goal notice.
+    driver.apply({ dir: 'out', at: 13, frame: driver.send('/goal pause').logged, ref: 'failed' })
+    receive(driver, { id: 'opencode-prompt-7', error: { code: -32603, message: 'Internal error: No active goal to pause.' } }, 14)
+
+    driver.apply({ dir: 'out', at: 15, frame: driver.send('/goal cancel me').logged, ref: 'cancelled' })
+    receive(driver, { id: 'opencode-prompt-8', result: { stopReason: 'cancelled' } }, 16)
+
+    driver.apply({ dir: 'out', at: 17, frame: driver.send('/goal max tokens').logged, ref: 'max-tokens' })
+    receive(driver, { id: 'opencode-prompt-9', result: { stopReason: 'max_tokens' } }, 18)
+
+    driver.apply({ dir: 'out', at: 19, frame: driver.send('/review').logged, ref: 'other-command' })
+    receive(driver, { id: 'opencode-prompt-10', result: { stopReason: 'end_turn' } }, 20)
+
+    // Process exit during a /goal turn emits no goal notice.
+    driver.apply({ dir: 'out', at: 21, frame: driver.send('/goal exit mid-turn').logged, ref: 'exited' })
+    driver.apply({ dir: 'exit', at: 22, code: 1, stderr: 'crashed' })
+
+    expect(items(driver, 'notice')).toEqual([])
   })
 })
 

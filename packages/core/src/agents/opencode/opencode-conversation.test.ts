@@ -80,13 +80,33 @@ beforeEach(() => {
       const reply = (body: unknown) => queueMicrotask(() => daemon.emit(write.sessionId, { id: frame.id, result: body }))
       if (frame.method === 'initialize') reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { additionalDirectories: {}, fork: {} } }, authMethods: [{ id: 'opencode-login' }] })
       else if (frame.method === 'authenticate') reply({})
-      else if (frame.method === 'session/new' || frame.method === 'session/fork') reply({ sessionId: `ses_${++sessions}`, configOptions })
+      else if (frame.method === 'session/new' || frame.method === 'session/fork') {
+        const sessionId = `ses_${++sessions}`
+        reply({ sessionId, configOptions })
+        queueMicrotask(() => daemon.emit(write.sessionId, {
+          method: 'session/update',
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: 'available_commands_update',
+              availableCommands: [
+                { name: 'goal', description: 'keep working until an objective is met [pause|resume|clear]' },
+                { name: 'compact', description: 'Compact the session' }
+              ]
+            }
+          }
+        }))
+      }
       else if (frame.method === 'session/load') reply({ configOptions })
       else if (frame.method === 'session/set_config_option') reply({ configOptions })
       else if (frame.method === 'session/prompt') {
         const prompt = z.object({ sessionId: z.string(), prompt: z.array(z.object({ text: z.string() })) }).parse(frame.params)
         const text = prompt.prompt.map((part) => part.text).join('')
         kept.set(prompt.sessionId, [...kept.get(prompt.sessionId) ?? [], { id: id(++messages), text }])
+        if (text.trim().startsWith('/goal ')) {
+          queueMicrotask(() => daemon.emit(write.sessionId, { id: frame.id, result: { stopReason: 'end_turn' } }))
+          continue
+        }
         const reply = id(++messages)
         queueMicrotask(() => {
           daemon.emit(write.sessionId, { method: 'session/update', params: { sessionId: prompt.sessionId, update: { sessionUpdate: 'agent_message_chunk', messageId: reply, content: { type: 'text', text: `echo: ${prompt.prompt.at(-1)?.text}` } } } })
@@ -224,4 +244,14 @@ it('leaves the chat as it was where OpenCode fails to take its session back', as
   await expect(service.rewind(source, second.stageId, second.id, 'again')).rejects.toMatchObject({ reason: 'rewind-failed', message: 'OpenCode 没能回退会话：database is locked' })
   expect(userTexts(source)).toEqual(['first', 'second'])
   expect(service.get(source).sessionId).toBeNull()
+})
+
+it('shows a background-status notice when OpenCode /goal returns end_turn without streaming updates', async () => {
+  const created = await service.create('opencode', [])
+  await service.send(created.id, '/goal Create hello.txt')
+  await settle()
+  expect(kept.get('ses_1')?.[0]?.text).toBe('/goal Create hello.txt')
+  expect(turns(created.id)).toMatchObject([{ state: 'completed', error: null }])
+  expect(notices(created.id)).toEqual([expect.stringContaining('目标已在 OpenCode 后台运行')])
+  expect(service.get(created.id).chat?.turn).toBe('idle')
 })
