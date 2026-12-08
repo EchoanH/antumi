@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { availableFormats, chosenFormat, defaultRounds, discussionTurns, recommendFormat } from './discussion-formats'
+import { availableFormats, chosenFormat, defaultRounds, recommendFormat } from './discussion-formats'
 
 const all = ['roundtable', 'review', 'research'] as const
 
@@ -36,11 +36,8 @@ describe('discussion formats', () => {
     expect(recommendFormat('随便聊聊周末去哪儿', free).format).toBe('roundtable')
   })
 
-  it('counts rounds for a round table, revisions for a review, and turns at their fewest and most', () => {
+  it('counts rounds for a round table and revisions for a review', () => {
     expect(defaultRounds('roundtable')).toBe(3)
     expect(defaultRounds('review')).toBe(2)
-    expect(discussionTurns('roundtable', 3, 3)).toEqual({ least: 7, most: 10 })
-    expect(discussionTurns('review', 3, 2)).toEqual({ least: 3, most: 9 })
-    expect(discussionTurns('research', 3, 3)).toEqual({ least: 4, most: 4 })
   })
 })

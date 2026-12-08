@@ -46,21 +46,12 @@ export function defaultRounds(format: DiscussionFormat): number {
   return format === 'review' ? DEFAULT_DISCUSSION_REVISIONS : DEFAULT_DISCUSSION_ROUNDS
 }
 
-// How many turns a discussion takes, at least and at most: a round table may end before its last
-// round; a review that passes its first draft takes one turn from each member, and each revision
-// one more from each; research takes the chair's split and report and one turn from each other
-// member. A turn is no measure of quota.
-export function discussionTurns(format: DiscussionFormat, count: number, rounds: number): { least: number; most: number } {
-  if (format === 'research') return { least: count + 1, most: count + 1 }
-  if (format === 'review') return { least: count, most: count * (rounds + 1) }
-  return { least: Math.min(count * rounds + 1, count * 2 + 1), most: count * rounds + 1 }
-}
-
-export const DISCUSSION_FORMATS: Readonly<Record<DiscussionFormat, { label: string; description: string; flow: string }>> = localized(() => ({
-  roundtable: { label: t('discussionFormats.roundtable'), description: t('discussionFormats.roundtableDescription'), flow: t('discussionFormats.roundtableFlow') },
-  review: { label: t('discussionFormats.review'), description: t('discussionFormats.reviewDescription'), flow: t('discussionFormats.reviewFlow') },
-  research: { label: t('discussionFormats.research'), description: t('discussionFormats.researchDescription'), flow: t('discussionFormats.researchFlow') },
-  free: { label: t('discussionFormats.free'), description: t('discussionFormats.freeDescription'), flow: t('discussionFormats.freeFlow') }
+// `about`: the line under the new page's format cards, saying how the picked one goes.
+export const DISCUSSION_FORMATS: Readonly<Record<DiscussionFormat, { label: string; description: string; about: string }>> = localized(() => ({
+  roundtable: { label: t('discussionFormats.roundtable'), description: t('discussionFormats.roundtableDescription'), about: t('discussionFormats.roundtableAbout') },
+  review: { label: t('discussionFormats.review'), description: t('discussionFormats.reviewDescription'), about: t('discussionFormats.reviewAbout') },
+  research: { label: t('discussionFormats.research'), description: t('discussionFormats.researchDescription'), about: t('discussionFormats.researchAbout') },
+  free: { label: t('discussionFormats.free'), description: t('discussionFormats.freeDescription'), about: t('discussionFormats.freeAbout') }
 }))
 
 export const FORMAT_REASON: Readonly<Record<Exclude<FormatReason, null>, string>> = localized(() => ({
