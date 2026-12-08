@@ -66,3 +66,14 @@ export function finalizeRequestDraft(draft: RequestDraft): ChatModelRequest {
     outputTokens: draft.hadToolCall ? null : draft.outputTokens
   }
 }
+
+// Whether a finished request has an observable visible-text stream window but lacks output tokens.
+export function canEnrichRequestOutput(
+  request: ChatModelRequest | undefined
+): request is ChatModelRequest & { firstTextAt: number; streamEndedAt: number; outputTokens: null } {
+  return request !== undefined
+    && request.outputTokens === null
+    && request.firstTextAt !== null
+    && request.streamEndedAt !== null
+    && request.streamEndedAt > request.firstTextAt
+}

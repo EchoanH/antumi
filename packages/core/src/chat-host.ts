@@ -11,6 +11,7 @@ import { clip, turnReply } from './chat-items'
 import type { AntumiAsk, AntumiResolution } from './antumi-requests'
 import { adapterOf } from './agents'
 import type { AgentAdapter, TurnRequestContext } from './agents/agent-adapter'
+import { canEnrichRequestOutput } from './turn-requests'
 import type { SessionHost } from './daemon-client'
 import { LineFramer } from './line-framer'
 import { Rejection } from './rejection'
@@ -121,8 +122,7 @@ type Live = ChatStage & {
   steerSettleUntil: number
   // Whether such a message was still unsettled, as last told to the sink.
   steering: boolean
-  // Opaque per-stage cursor and serial chain for async Adapter.turnRequests enrichment.
-  turnMetricsCursor: unknown
+  // Serializes async Adapter.turnRequests enrichment calls on this stage.
   turnMetricsQueue: Promise<void>
 }
 
@@ -163,15 +163,6 @@ function doingOf(driver: ChatDriver): ConversationDoing | null {
 
 function asksOf(driver: ChatDriver): OpenRequest[] {
   return driver.asking?.() ?? []
-}
-
-function needsTokenEnrichment(requests: readonly ChatModelRequest[]): boolean {
-  return requests.some((request) =>
-    request.outputTokens === null
-    && request.firstTextAt !== null
-    && request.streamEndedAt !== null
-    && request.streamEndedAt > request.firstTextAt
-  )
 }
 
 function requestsChanged(before: readonly ChatModelRequest[], after: readonly ChatModelRequest[]): boolean {
@@ -268,7 +259,6 @@ export class ChatHost {
       steered: false,
       steerSettleUntil: 0,
       steering: false,
-      turnMetricsCursor: undefined,
       turnMetricsQueue: Promise.resolve()
     }
     this.lives.set(sessionId, live)
@@ -730,7 +720,7 @@ export class ChatHost {
       const record: LoggedRecord = { dir: 'requests', at, turn: entry.turn, requests: entry.requests }
       records.push(record)
       live.driver.apply(record)
-      if (enrich && providerSessionId && needsTokenEnrichment(entry.requests)) {
+      if (enrich && providerSessionId && canEnrichRequestOutput(entry.requests.at(-1))) {
         const turnItem = live.driver.items.get(entry.turn)
         const turn = turnItem?.kind === 'turn' ? turnItem : null
         this.enqueueTurnEnrichment(live, enrich, {
@@ -742,9 +732,8 @@ export class ChatHost {
           providerSessionId,
           turnStartedAt: turn && turn.durationMs !== null ? turn.at - turn.durationMs : null,
           turnEndedAt: turn?.at ?? at,
-          turnState: turn?.state ?? 'completed',
           requests: entry.requests
-        }, entry.turn, at)
+        }, entry.turn)
       }
     }
   }
@@ -752,23 +741,24 @@ export class ChatHost {
   private enqueueTurnEnrichment(
     live: Live,
     enrich: NonNullable<AgentAdapter['turnRequests']>,
-    base: Omit<TurnRequestContext, 'cursor'>,
-    turnId: string,
-    at: number
+    context: TurnRequestContext,
+    turnId: string
   ): void {
     live.turnMetricsQueue = live.turnMetricsQueue
       .then(async () => {
-        const result = await enrich({ ...base, cursor: live.turnMetricsCursor })
-        if (!result) return
-        if (result.cursor !== undefined) live.turnMetricsCursor = result.cursor
-        if (!requestsChanged(base.requests, result.requests) || !existsSync(live.log.file)) return
-        const record: LoggedRecord = { dir: 'requests', at, turn: turnId, requests: result.requests }
-        live.log.append([record])
-        if (this.lives.get(live.sessionId) === live || this.history.get(live.stageId) === live.driver) {
+        const requests = await enrich(context)
+        if (!requests || !requestsChanged(context.requests, requests) || !existsSync(live.log.file)) return
+        const record: LoggedRecord = { dir: 'requests', at: this.now(), turn: turnId, requests }
+        if (this.lives.get(live.sessionId) === live) {
+          this.record(live, record)
+          this.flush(live)
+        } else if (this.history.get(live.stageId) === live.driver) {
+          live.log.append([record])
           live.driver.apply(record)
           const changed = live.driver.items.drain().items.filter((item) => item.id === turnId)
           if (changed.length) this.sink.items(live.conversationId, changed)
         } else {
+          live.log.append([record])
           this.history.delete(live.stageId)
         }
       })

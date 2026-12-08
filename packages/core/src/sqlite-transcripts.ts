@@ -2,9 +2,15 @@ import { DatabaseSync } from 'node:sqlite'
 import { stat } from 'node:fs/promises'
 import { object, string } from './transcript-values'
 
-export function openTranscriptDb(file: string): DatabaseSync {
+export function openTranscriptDb(file: string, busyTimeoutMs = 1000): DatabaseSync {
+  const timeout = Math.max(0, Math.trunc(busyTimeoutMs))
   const db = new DatabaseSync(file, { readOnly: true })
-  db.exec('PRAGMA busy_timeout=1000; PRAGMA query_only=ON; BEGIN')
+  try {
+    db.exec(`PRAGMA busy_timeout=${timeout}; PRAGMA query_only=ON; BEGIN`)
+  } catch (error) {
+    db.close()
+    throw error
+  }
   return db
 }
 
