@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { z } from 'zod'
 import { ChatItem } from '@antumi/protocol'
+import { cursor as cursorAdapter } from './cursor-adapter'
 import { CursorAcp } from './cursor-acp'
 import type { ChatRecord, ChatStageOptions } from '../../chat-driver'
 import { parseChatRecord } from '../../chat-log'
@@ -237,9 +238,53 @@ describe('Cursor ACP', () => {
     expect(frame).toMatchObject({ method: 'session/set_config_option', params: { configId: 'native-mode', value: 'plan' } })
     send(driver, frame)
     receive(driver, { id: Request.parse(frame).id, result: { configOptions: [{ ...modeConfig, currentValue: 'plan' }] } })
-    expect(items(driver, 'state')[0]).toMatchObject({ permissionMode: 'plan', permissionModes: ['ask', 'plan', 'readOnly'] })
-    expect(() => driver.setOption('permissionMode', 'bypass')).toThrow()
+    expect(items(driver, 'state')[0]).toMatchObject({ permissionMode: 'plan', permissionModes: ['ask', 'plan', 'readOnly', 'auto'] })
+    expect(() => driver.setOption('permissionMode', 'bypass')).toThrow(/重启/)
+    expect(() => driver.setOption('permissionMode', 'auto')).toThrow(/重启/)
     expect(() => driver.setOption('effort', 'high')).toThrow()
+  })
+
+  it('offers process-flag auto-review and bypass, reports them without native modes, and refuses in-place switches', () => {
+    expect(items(opened(OPTIONS), 'state')[0]?.permissionModes).toEqual(['ask', 'plan', 'readOnly', 'auto'])
+    expect(items(opened({ ...OPTIONS, allowBypass: true }), 'state')[0]?.permissionModes).toEqual(['ask', 'plan', 'readOnly', 'auto', 'bypass'])
+
+    const auto = opened({ ...OPTIONS, preferred: { permissionMode: 'auto' } }, true)
+    expect(items(auto, 'state')[0]).toMatchObject({ permissionMode: 'auto', permissionModes: ['ask', 'plan', 'readOnly', 'auto'] })
+    expect(() => auto.setOption('permissionMode', 'ask')).toThrow(/重启/)
+    expect(() => auto.setOption('permissionMode', 'bypass')).toThrow(/重启/)
+
+    const bypass = opened({ ...OPTIONS, allowBypass: true, preferred: { permissionMode: 'bypass' } }, true)
+    expect(items(bypass, 'state')[0]).toMatchObject({ permissionMode: 'bypass', permissionModes: ['ask', 'plan', 'readOnly', 'auto', 'bypass'] })
+    expect(() => bypass.setOption('permissionMode', 'ask')).toThrow(/重启/)
+    expect(() => bypass.setOption('permissionMode', 'auto')).toThrow(/重启/)
+  })
+
+  it('takes a session resumed while planning or read-only back to Agent under a process-flag mode', () => {
+    for (const [permissionMode, left] of [['auto', 'plan'], ['bypass', 'ask'], ['auto', 'agent']] as const) {
+      const driver = new CursorAcp('stage', { ...OPTIONS, resume: 'session', allowBypass: true, preferred: { permissionMode } })
+      due(driver)
+      receive(driver, { id: 'cursor-init', result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } } })
+      due(driver)
+      receive(driver, { id: 'cursor-session', result: { modes, models, configOptions: [{ ...modeConfig, currentValue: left }] } })
+      modelsRead(driver)
+      const sent = due(driver).map((frame) => Request.parse(frame))
+      const set = sent.filter((request) => request.method === 'session/set_config_option')
+      if (left === 'agent') expect(set).toEqual([])
+      else expect(set).toMatchObject([{ params: { configId: 'native-mode', value: 'agent' } }])
+      for (const request of set) receive(driver, { id: request.id, result: { configOptions: [{ ...modeConfig, currentValue: 'agent' }] } })
+      expect(items(driver, 'state').at(-1)).toMatchObject({ permissionMode })
+    }
+  })
+
+  it('passes Cursor CLI --auto-review or --force for process-flag starts', () => {
+    const base = { providerSessionId: null, resume: false, handoffPath: null, extraProjects: [] as const }
+    expect(cursorAdapter.command({ ...base }).args).toEqual(['acp'])
+    expect(cursorAdapter.command({ ...base, preferred: { permissionMode: 'auto' } }).args).toEqual(['--auto-review', 'acp'])
+    expect(cursorAdapter.command({ ...base, allowBypass: true, preferred: { permissionMode: 'bypass' } }).args).toEqual(['--force', 'acp'])
+    expect(cursorAdapter.command({ ...base, allowBypass: false, preferred: { permissionMode: 'bypass' } }).args).not.toContain('--force')
+    expect(cursorAdapter.command({ ...base, preferred: { permissionMode: 'auto' }, planOnly: { dirs: ['/x'] } }).args).not.toContain('--auto-review')
+    expect(cursorAdapter.command({ ...base, allowBypass: true, preferred: { permissionMode: 'bypass' }, readOnly: { dirs: ['/x'] } }).args).not.toContain('--force')
+    expect(cursorAdapter.restartForModes?.()).toEqual(['auto', 'bypass'])
   })
 
   it('sets a reasoning level from the model catalog when the session has not listed one', () => {

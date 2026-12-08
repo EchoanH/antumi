@@ -37,6 +37,20 @@ beforeEach(() => {
 })
 
 describe('InstalledAgentsSettings', () => {
+  it('shows the custom-folder instructions only for ZCode missing on a Windows backend', () => {
+    const environment: Environment = { ...check('zcode'), checks: [{ tool: 'zcode', status: 'missing', signedIn: null, version: null, path: null }] }
+    const rpc = connection([])
+    useCore.setState({ environment, rpc: { ...rpc, home: { path: 'C:\\Users\\me', windows: true } } })
+    expect(render()).toContain('ZCode 已装在其他目录？')
+    expect(render()).toContain('mklink /J')
+
+    useCore.setState({ rpc: { ...rpc, home: { path: '/home/me', windows: false } } })
+    expect(render()).not.toContain('mklink /J')
+
+    useCore.setState({ environment: check('zcode'), rpc: { ...rpc, home: { path: 'C:\\Users\\me', windows: true } } })
+    expect(render()).not.toContain('mklink /J')
+  })
+
   it('offers an explicit model check without labelling unverified DSH as signed out', () => {
     const html = render()
     expect(html).toContain('已安装 · 本机模型未验证')

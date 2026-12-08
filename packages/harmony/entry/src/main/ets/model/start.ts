@@ -25,7 +25,7 @@ interface AgentStart {
 const AGENTS: Record<string, AgentStart> = {
   claude: { startModes: ['ask', 'acceptEdits', 'plan'], defaultStartMode: 'auto', bypass: true, autoMode: true, setup: 'account' },
   codex: { startModes: ['acceptEdits', 'ask', 'plan', 'readOnly'], defaultStartMode: 'acceptEdits', bypass: true, autoMode: false, setup: 'account' },
-  cursor: { startModes: ['ask', 'plan', 'readOnly'], defaultStartMode: 'ask', bypass: false, autoMode: false, setup: 'account' },
+  cursor: { startModes: ['ask', 'plan', 'readOnly', 'auto'], defaultStartMode: 'ask', bypass: true, autoMode: true, setup: 'account' },
   opencode: { startModes: ['ask', 'acceptEdits', 'plan', 'readOnly'], defaultStartMode: 'ask', bypass: true, autoMode: false, setup: 'provider' },
   pi: { startModes: ['ask', 'acceptEdits', 'plan', 'readOnly'], defaultStartMode: 'ask', bypass: true, autoMode: false, setup: 'provider' },
   dsh: { startModes: ['ask', 'acceptEdits', 'plan', 'readOnly'], defaultStartMode: 'ask', bypass: true, autoMode: false, setup: 'provider' },

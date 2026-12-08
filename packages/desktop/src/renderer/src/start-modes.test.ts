@@ -5,10 +5,10 @@ import { handoffMode } from './components/ChatHandoff'
 const model = (autoMode?: boolean) => ({ id: 'opus', label: 'Opus', description: null, efforts: [], isDefault: true, ...(autoMode === undefined ? {} : { autoMode }) })
 
 describe('startModes', () => {
-  it('shows Cursor native modes, without auto or bypass', () => {
+  it('shows Cursor native modes plus process-flag auto-review and bypass', () => {
     const modes = startModes('cursor', model(true))
-    expect(modes).toEqual(['ask', 'plan', 'readOnly'])
-    expect(modes.map((mode) => modeLabel('cursor', mode))).toEqual(['Agent', 'Plan', 'Ask'])
+    expect(modes).toEqual(['ask', 'plan', 'readOnly', 'auto', 'bypass'])
+    expect(modes.map((mode) => modeLabel('cursor', mode))).toEqual(['Agent', 'Plan', 'Ask', '自动审核', '全部放行'])
     expect(defaultStartMode('cursor', modes)).toBe('ask')
   })
   it('offers auto where the model takes it, and bypass where the agent has it', () => {

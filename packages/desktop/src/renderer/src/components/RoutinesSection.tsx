@@ -1,12 +1,12 @@
 import { localized, t, tr } from '../i18n'
 import { useEffect, useId, useRef, useState } from 'react'
-import { isScheduleOpen, type Routine, type ScheduledRun } from '@antumi/protocol'
+import { isScheduleOpen, type Routine, type RoutineFields, type ScheduledRun } from '@antumi/protocol'
 import { selectConversation, setAwakeMode, useCore } from '../core-store'
 import { reasonText } from '../labels'
 import { deleteRoutine, fetchRoutineRuns, isUnread, markRoutineAllSeen, nextRunText, pausedText, routineRunnerLabel, runOutcomeText, runRoutineNow, scheduleText, updateRoutine } from '../routines'
 import { scheduleTime, UNATTENDED_LABEL } from '../schedules'
 import { useNow } from '../usage-format'
-import { ChevronRightIcon, ClockIcon, MoreIcon, PencilIcon, PlayIcon, PlusIcon, TrashIcon } from './icons'
+import { BookIcon, BranchIcon, ChartIcon, ChevronRightIcon, ClockIcon, CopyIcon, DocumentIcon, FileChangesIcon, FolderIcon, MoreIcon, PencilIcon, PlayIcon, PlusIcon, PulseIcon, RefreshIcon, TrashIcon } from './icons'
 import { Spinner } from './Spinner'
 import type { ReactNode } from 'react'
 import { AgentsPageHeader } from './AgentsPageHeader'
@@ -15,7 +15,7 @@ import { RoutineEditor } from './RoutineEditor'
 import { SettingsLink } from './SchedulePicker'
 import { Segmented } from './SettingsControls'
 import { ROUTINE_TEMPLATES, type RoutineTemplate } from '../routine-templates'
-import { BookIcon, BranchIcon, ChartIcon, DocumentIcon, FileChangesIcon, FolderIcon, PulseIcon, RefreshIcon } from './icons'
+import { routineCopySeed } from '../configuration-copy'
 
 const PAGE = 50
 
@@ -74,9 +74,19 @@ function History({ routine, now }: { routine: Routine; now: number }) {
   )
 }
 
+// The less-used actions of a rule, kept out of the row.
+export function RoutineMenu({ onCopy, onDelete }: { onCopy: () => void; onDelete: () => void }) {
+  return (
+    <>
+      <MenuItem label={t('RoutinesSection.copy')} icon={<CopyIcon />} onSelect={onCopy} />
+      <MenuItem label={t('ChatCommandSettings.delete')} icon={<TrashIcon />} danger onSelect={onDelete} />
+    </>
+  )
+}
+
 // A rule per row: what a run needs most (its results, running it, editing it) stays at hand, the
 // rest waits in its menu, so a page of rules is not a column of red links.
-function Row({ routine, now, onEdit }: { routine: Routine; now: number; onEdit: () => void }) {
+function Row({ routine, now, onEdit, onCopy }: { routine: Routine; now: number; onEdit: () => void; onCopy: () => void }) {
   const profiles = useCore((s) => s.agentProfiles)
   const conversation = useCore((s) => routine.conversationId ? s.conversations[routine.conversationId] : undefined)
   const [open, setOpen] = useState(false)
@@ -153,7 +163,7 @@ function Row({ routine, now, onEdit }: { routine: Routine; now: number; onEdit: 
       </div>
       {menu && (
         <ContextMenu at={menu.at} align="end" trigger={menu.trigger} label={t('FileEditor.moreActions')} onClose={() => setMenu(null)}>
-          <MenuItem label={t('ChatCommandSettings.delete')} icon={<TrashIcon />} danger onSelect={() => { setMenu(null); setDeleting(true) }} />
+          <RoutineMenu onCopy={() => { setMenu(null); onCopy() }} onDelete={() => { setMenu(null); setDeleting(true) }} />
         </ContextMenu>
       )}
       {open && <History routine={routine} now={now} />}
@@ -189,7 +199,7 @@ function Templates({ onPick, onBlank }: { onPick: (template: RoutineTemplate) =>
   )
 }
 
-type Editing = { routine: Routine | null; template: RoutineTemplate | null }
+type Editing = { routine: Routine | null; seed: RoutineFields | null; template: RoutineTemplate | null }
 type Tab = 'rules' | 'templates'
 const TABS: readonly { value: Tab; label: string }[] = localized(() => ([{ value: 'rules', label: t('RoutinesSection.mine') }, { value: 'templates', label: t('RoutinesSection.templates') }]))
 
@@ -204,7 +214,8 @@ export function RoutinesSection() {
   const tabsId = useId()
   const [tab, setTab] = useState<Tab>(() => (routines.length === 0 ? 'templates' : 'rules'))
   const [editing, setEditing] = useState<Editing | null>(null)
-  const create = () => setEditing({ routine: null, template: null })
+  const create = () => setEditing({ routine: null, seed: null, template: null })
+  const copy = (routine: Routine) => setEditing({ routine: null, seed: routineCopySeed(routine, routines), template: null })
   const scheduled = routines.some((routine) => routine.enabled && routine.schedule.kind !== 'manual')
   return (
     <>
@@ -224,9 +235,9 @@ export function RoutinesSection() {
         {tab === 'rules'
           ? routines.length === 0
             ? <p className="worktrees-empty muted">{t('RoutinesSection.noRoutinesYetClickNewToSetRecurring')}</p>
-            : <ul className="worktree-list routine-list">{routines.map((routine) => <Row key={routine.id} routine={routine} now={now} onEdit={() => setEditing({ routine, template: null })} />)}</ul>
-          : <Templates onPick={(template) => setEditing({ routine: null, template })} onBlank={create} />}
-        {editing && <RoutineEditor routine={editing.routine} template={editing.template} onClose={() => setEditing(null)} />}
+            : <ul className="worktree-list routine-list">{routines.map((routine) => <Row key={routine.id} routine={routine} now={now} onEdit={() => setEditing({ routine, seed: null, template: null })} onCopy={() => copy(routine)} />)}</ul>
+          : <Templates onPick={(template) => setEditing({ routine: null, seed: null, template })} onBlank={create} />}
+        {editing && <RoutineEditor routine={editing.routine} seed={editing.seed} template={editing.template} onClose={() => setEditing(null)} />}
       </section>
     </>
   )

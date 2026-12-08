@@ -71,7 +71,8 @@ describe('squad contracts', () => {
     expect(squadModes(squad)).toEqual(['ask', 'acceptEdits'])
     expect(squadModes(squad, true)).toContain('bypass')
     const mixed = { ...squad, members: [...squad.members, { ...squad.members[1]!, id: id(4), agent: 'cursor' as const }] }
-    expect(squadModes(mixed, true)).toEqual(['ask'])
+    expect(squadModes(mixed, true)).toEqual(['ask', 'bypass'])
+    expect(squadModes(mixed)).toEqual(['ask'])
   })
   it('blocks unfinished dependencies, running reassignment and scheduled squad execution', () => {
     const task = Task.parse({ id: 't', title: 'Task', details: '', status: 'pending', repos: [{ path: '/p', branch: null, worktreePath: null }], dependsOn: [], agent: 'claude', squadId: id(5), createdAt: 0, updatedAt: 0 })
@@ -88,12 +89,13 @@ describe('squad contracts', () => {
     // Nothing picked (a team saved before): bypass, else the careful unattended mode, else asking.
     expect(squadMemberMode(member('claude'), startModes('claude', undefined))).toBe('bypass')
     expect(squadMemberMode(member('kiro'), startModes('kiro', undefined))).toBe('acceptEdits')
-    expect(squadMemberMode(member('cursor'), startModes('cursor', undefined))).toBe('ask')
+    expect(squadMemberMode(member('cursor'), startModes('cursor', undefined))).toBe('bypass')
+    expect(squadMemberMode(member('cursor'), startModes('cursor', undefined).filter((mode) => mode !== 'bypass'))).toBe('ask')
     expect(squadMemberMode(member('claude'), startModes('claude', undefined).filter((mode) => mode !== 'bypass'))).toBe('acceptEdits')
     // Its own pick, and the team's from an older client for one without, as far as its agent goes.
     expect(squadMemberMode(member('claude', 'ask'), startModes('claude', undefined), 'bypass')).toBe('ask')
     expect(squadMemberMode(member('claude'), startModes('claude', undefined), 'ask')).toBe('ask')
-    expect(squadMemberMode(member('cursor'), startModes('cursor', undefined), 'bypass')).toBe('ask')
+    expect(squadMemberMode(member('cursor'), startModes('cursor', undefined).filter((mode) => mode !== 'bypass'), 'bypass')).toBe('auto')
     expect(squadMemberMode(member('claude', 'bypass'), ['ask', 'acceptEdits', 'plan'])).toBe('acceptEdits')
     // The saved agent's mode is the user's word, over the pick in the team.
     const profile = AgentProfile.parse({ id: id(9), name: 'Careful', agent: 'claude', capability: 'develop', permissions: { mode: 'ask' }, createdAt: 0, updatedAt: 0, archivedAt: null })

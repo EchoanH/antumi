@@ -6,12 +6,13 @@ export type RequestPerformance = {
   streamMs: number | null
   outputTokens: number | null
   tps: number | null
-}
+} & Pick<ChatModelRequest, 'reportedOutputTokens' | 'tpsUnavailable'>
 
 export type TurnPerformance = {
   ttfbMs: number | null
   tps: number | null
   requests: RequestPerformance[]
+  tpsCoverage?: { measured: number; total: number }
 }
 
 export function evaluateModelRequest(request: ChatModelRequest, index = 1): RequestPerformance {
@@ -38,7 +39,12 @@ export function evaluateModelRequest(request: ChatModelRequest, index = 1): Requ
     ? outputTokens / (streamMs / 1000)
     : null
   const tps = rawTps !== null && Number.isFinite(rawTps) && rawTps > 0 ? rawTps : null
-  return { index, ttfbMs, streamMs, outputTokens, tps }
+  const { reportedOutputTokens, tpsUnavailable } = request
+  return {
+    index, ttfbMs, streamMs, outputTokens, tps,
+    ...(reportedOutputTokens !== undefined ? { reportedOutputTokens } : {}),
+    ...(tps === null && tpsUnavailable ? { tpsUnavailable } : {})
+  }
 }
 
 export function turnPerformance(turn: Pick<Extract<ChatItem, { kind: 'turn' }>, 'requests'>): TurnPerformance {
@@ -53,7 +59,10 @@ export function turnPerformance(turn: Pick<Extract<ChatItem, { kind: 'turn' }>, 
     ? totalTokens / (totalStreamMs / 1000)
     : null
   const tps = rawTps !== null && Number.isFinite(rawTps) && rawTps > 0 ? rawTps : null
-  return { ttfbMs, tps, requests }
+  return {
+    ttfbMs, tps, requests,
+    ...(requests.length > 1 && valid.length < requests.length ? { tpsCoverage: { measured: valid.length, total: requests.length } } : {})
+  }
 }
 
 export type TurnMetricsCapability = {
@@ -65,6 +74,11 @@ export type TurnPerformanceVisibility = {
   visible: boolean
   showTtfb: boolean
   showTps: boolean
+}
+
+export function hasRequestPerformanceDetails(requests: readonly RequestPerformance[], showTps: boolean): boolean {
+  return requests.length > 1 || requests.some((request) =>
+    request.reportedOutputTokens !== undefined || (showTps && request.tpsUnavailable !== undefined))
 }
 
 export function turnPerformanceVisibility(
@@ -81,7 +95,9 @@ export function turnPerformanceVisibility(
     return { visible: false, showTtfb: false, showTps: false }
   }
   const perf = evaluated ?? turnPerformance(turn)
-  if (turn.state !== 'completed' && (!showTtfb || perf.ttfbMs === null) && (!showTps || perf.tps === null) && perf.requests.length <= 1) {
+  if (turn.state !== 'completed' && (!showTtfb || perf.ttfbMs === null)
+    && (!showTps || perf.tps === null)
+    && !hasRequestPerformanceDetails(perf.requests, showTps)) {
     return { visible: false, showTtfb: false, showTps: false }
   }
   return { visible: true, showTtfb, showTps }

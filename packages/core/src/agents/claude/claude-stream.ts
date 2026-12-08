@@ -997,6 +997,7 @@ export class ClaudeStream implements ChatDriver {
     if (event.type === 'message_delta' && message) {
       const draft = this.requestDrafts.get(message)
       if (draft && event.usage) {
+        draft.reportedOutputTokens = event.usage.output_tokens
         draft.outputTokens = visibleOutputTokens({
           totalOutput: event.usage.output_tokens,
           thinkingTokens: event.usage.output_tokens_details?.thinking_tokens,

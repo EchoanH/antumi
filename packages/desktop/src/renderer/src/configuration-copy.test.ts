@@ -1,9 +1,9 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { AgentProfile, AgentProfileFields, DiscussionPreset, DiscussionPresetFields, Squad, SquadFields } from '@antumi/protocol'
+import { AgentProfile, AgentProfileFields, DiscussionPreset, DiscussionPresetFields, Routine, RoutineFields, Squad, SquadFields } from '@antumi/protocol'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { profileCopyDraftKey, readProfileDraft, saveProfileDraft, useAgentProfileDraft } from './agent-profile-drafts'
-import { agentProfileCopySeed, discussionPresetCopySeed, squadCopySeed } from './configuration-copy'
+import { agentProfileCopySeed, discussionPresetCopySeed, routineCopySeed, squadCopySeed } from './configuration-copy'
 import { setLocale } from './i18n'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -153,4 +153,63 @@ it('copies saved group chat configs with unique localized names, preserves membe
   expect(first.name).toBe('a'.repeat(191) + '😀 (copy)')
   expect(second.name).toBe('a'.repeat(191) + ' (copy) 2')
   expect(DiscussionPresetFields.safeParse(second).success).toBe(true)
+})
+
+it('copies a routine with its Cron schedule and settings, leaving the source untouched', () => {
+  const image = `${'a'.repeat(64)}.png`
+  const sourceRoutine = Routine.parse({
+    id: id(30),
+    title: '夜间巡检',
+    enabled: false,
+    schedule: { kind: 'cron', expression: '0 2 * * *' },
+    target: { kind: 'new', agent: 'codex', projectPaths: ['/work/a'], text: '检查构建', images: [image], model: 'gpt-5', effort: 'high' },
+    conversationMode: 'reuse',
+    conversationId: id(31),
+    nextRunAt: null,
+    lastFiredAt: null,
+    unread: 2,
+    lastRun: null,
+    createdAt: 1,
+    updatedAt: 2
+  })
+
+  const seed = routineCopySeed(sourceRoutine, [sourceRoutine])
+  expect(RoutineFields.safeParse(seed).success).toBe(true)
+  expect(seed).toEqual({
+    title: '夜间巡检（副本）',
+    schedule: { kind: 'cron', expression: '0 2 * * *' },
+    target: { kind: 'new', agent: 'codex', projectPaths: ['/work/a'], text: '检查构建', images: [image], model: 'gpt-5', effort: 'high' },
+    conversationMode: 'reuse'
+  })
+  expect(seed).not.toHaveProperty('id')
+  expect(seed).not.toHaveProperty('enabled')
+  expect(seed).not.toHaveProperty('conversationId')
+  seed.target.projectPaths.push('/work/b')
+  expect(sourceRoutine.target.projectPaths).toEqual(['/work/a'])
+
+  const second = routineCopySeed(sourceRoutine, [sourceRoutine, { ...sourceRoutine, title: seed.title }])
+  expect(second.title).toBe('夜间巡检（副本）2')
+})
+
+it('copies a routine that runs a saved agent, keeping where its runs go', () => {
+  const sourceRoutine = Routine.parse({
+    id: id(32),
+    title: '代码审查',
+    enabled: true,
+    schedule: { kind: 'weekly', days: [1, 3], time: '10:00' },
+    target: { kind: 'profile', profileId: id(33), into: 'home', readOnly: true, projectPaths: [], text: '审查改动' },
+    nextRunAt: 10,
+    lastFiredAt: null,
+    unread: 0,
+    lastRun: null,
+    createdAt: 1,
+    updatedAt: 2
+  })
+
+  const seed = routineCopySeed(sourceRoutine, [])
+  expect(seed.target).toEqual({ kind: 'profile', profileId: id(33), into: 'home', readOnly: true, projectPaths: [], text: '审查改动' })
+  expect(seed.schedule).toEqual({ kind: 'weekly', days: [1, 3], time: '10:00' })
+  const days = seed.schedule.kind === 'weekly' ? seed.schedule.days : []
+  days.push(5)
+  expect(sourceRoutine.schedule.kind === 'weekly' && sourceRoutine.schedule.days).toEqual([1, 3])
 })

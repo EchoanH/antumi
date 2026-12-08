@@ -8,7 +8,8 @@ describe('group chat member modes', () => {
     expect(initialMemberMode('codex', startModes('codex', undefined))).toBe('bypass')
     expect(initialMemberMode('kiro', startModes('kiro', undefined))).toBe('acceptEdits')
     expect(initialMemberMode('hermes', startModes('hermes', undefined))).toBe('auto')
-    expect(initialMemberMode('cursor', startModes('cursor', undefined))).toBe('readOnly')
+    expect(initialMemberMode('cursor', startModes('cursor', undefined))).toBe('bypass')
+    expect(initialMemberMode('cursor', startModes('cursor', undefined).filter((mode) => mode !== 'bypass'))).toBe('readOnly')
   })
 
   it('keeps a pick while it is offered, and goes back to the initial mode once it is not', () => {

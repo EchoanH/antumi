@@ -60,8 +60,8 @@ function scheduleFrom(kind: Kind, time: string, days: readonly number[], every: 
 
 // Makes a routine, or changes one: what to do, which agent in which projects, and when. Runs go
 // unattended in the mode the settings give every scheduled run. A new one may start from a
-// template, which fills in the title, the instruction and the schedule to change at will.
-export function RoutineEditor({ routine, template = null, onClose }: { routine: Routine | null; template?: RoutineTemplate | null; onClose: () => void }) {
+// template, or from another routine's fields when it is copied, all to change at will.
+export function RoutineEditor({ routine, seed = null, template = null, onClose }: { routine: Routine | null; seed?: RoutineFields | null; template?: RoutineTemplate | null; onClose: () => void }) {
   const submitKey = useShortcutLabel('submit-form')
   useOccludesBrowser()
   const dialog = useRef<HTMLDialogElement>(null)
@@ -76,30 +76,36 @@ export function RoutineEditor({ routine, template = null, onClose }: { routine: 
   const cronSupported = rpc?.features.includes('routine-cron') ?? false
   const conversationModeSupported = rpc?.features.includes('routine-conversation-mode') ?? false
   const installed = useInstalledAgents().filter((agent) => agentDescriptor(agent).capabilities.unattended)
-  const [conversationMode, setConversationMode] = useState<RoutineConversationMode>(routine?.conversationMode ?? 'new')
-  const [title, setTitle] = useState(routine?.title ?? template?.title ?? '')
-  const [text, setText] = useState(routine?.target.text ?? template?.text ?? '')
+  // A copy starts from the fields of the routine it came from, without that routine's id or history.
+  const baseline = routine ?? seed
+  const [conversationMode, setConversationMode] = useState<RoutineConversationMode>(baseline?.conversationMode ?? 'new')
+  const [title, setTitle] = useState(baseline?.title ?? template?.title ?? '')
+  const [text, setText] = useState(baseline?.target.text ?? template?.text ?? '')
   // A routine runs a bare agent, or one of the user's saved agents, which brings its own model.
-  const bare = routine?.target.kind === 'new' ? routine.target : null
+  const bare = baseline?.target.kind === 'new' ? baseline.target : null
   const profiles = useCore((s) => s.agentProfiles)
   const profilesSupported = rpc?.features.includes('routine-profiles') ?? false
   const runnable = profilesSupported ? Object.values(profiles).filter((each) => checkRoutineProfile(each, { into: 'new' }) === null).sort((a, b) => a.name.localeCompare(b.name)) : []
-  const [profileId, setProfileId] = useState<string | null>(routine?.target.kind === 'profile' ? routine.target.profileId : null)
-  const [readOnly, setReadOnly] = useState(routine?.target.kind === 'profile' && routine.target.readOnly === true)
+  const [profileId, setProfileId] = useState<string | null>(baseline?.target.kind === 'profile' ? baseline.target.profileId : null)
+  const [readOnly, setReadOnly] = useState(baseline?.target.kind === 'profile' && baseline.target.readOnly === true)
   const profile = runnable.find((each) => each.id === profileId) ?? null
   // Where a saved agent's runs go: a conversation of each run's own, or the agent's home, which
   // works in the agent's projects. Either may only look, which the run's message says.
   const homes = useAgentHomeSupported()
-  const [into, setInto] = useState<'new' | 'home'>(routine?.target.kind === 'profile' ? routine.target.into : 'new')
+  const [into, setInto] = useState<'new' | 'home'>(baseline?.target.kind === 'profile' ? baseline.target.into : 'new')
   const home = profile !== null && homes && into === 'home'
   const reads = readOnly
   const [agent, setAgent] = useState<RoutineAgent>(bare?.agent ?? installed[0] ?? 'auto')
-  const [projectPaths, setProjectPaths] = useState<string[]>(routine?.target.projectPaths ?? [])
+  const [projectPaths, setProjectPaths] = useState<string[]>(baseline?.target.projectPaths ?? [])
   const [model, setModel] = useState<string | null>(bare?.model ?? null)
   const [effort, setEffort] = useState<string | null>(bare?.effort ?? null)
-  const [modelProvider, setModelProvider] = useState<string | null>(bare?.modelProvider ?? (agent !== 'auto' ? usePreferences.getState().defaultProviders[agent] : null) ?? null)
+  // A new routine starts on this device's default provider. A saved one, or a copy of it, keeps
+  // what it was saved with, where none means the agent's own configuration.
+  const [modelProvider, setModelProvider] = useState<string | null>(
+    baseline === null && agent !== 'auto' ? usePreferences.getState().defaultProviders[agent] ?? null : bare?.modelProvider ?? null
+  )
   const catalog = useProviderCatalog(profileId || agent === 'auto' ? null : agent, modelProvider)
-  const given = routine?.schedule ?? template?.schedule
+  const given = baseline?.schedule ?? template?.schedule
   const [kind, setKind] = useState<Kind>(given?.kind ?? 'daily')
   const [time, setTime] = useState(given && 'time' in given ? given.time : '09:00')
   const [days, setDays] = useState<number[]>(given?.kind === 'weekly' ? given.days : [1])
@@ -113,7 +119,7 @@ export function RoutineEditor({ routine, template = null, onClose }: { routine: 
 
   useEffect(() => {
     // Sizes are not kept with the routine; the strip shows them by their ids alone.
-    if (routine?.target.images?.length) attached.setImages(routine.target.images.map((id) => ({ id, width: 0, height: 0 })))
+    if (baseline?.target.images?.length) attached.setImages(baseline.target.images.map((id) => ({ id, width: 0, height: 0 })))
     const element = dialog.current
     if (element && !element.open) element.showModal()
     titleInput.current?.focus()
@@ -162,7 +168,10 @@ export function RoutineEditor({ routine, template = null, onClose }: { routine: 
     : null
   const modelId = model ?? catalog?.models.find((each) => each.isDefault)?.id ?? null
   const efforts = catalog?.models.find((each) => each.id === modelId)?.efforts ?? []
-  const chosenEffort = effort && efforts.includes(effort) ? effort : null
+  // A saved effort outlives a catalog still on its way, or one that could not be read: the picker
+  // offers nothing then, and dropping it would silently change the rule. Once the catalog answers,
+  // an effort the model no longer takes is left out.
+  const chosenEffort = effort !== null && (!catalog || efforts.includes(effort)) ? effort : null
   const hasPrompt = text.trim() !== '' || attached.images.length > 0
   const validSchedule = kind === 'cron' ? cronSupported && Boolean(cronPreview?.times.length) : kind === 'manual' || next !== null
   // The agent a routine named may have gone since, or become one no routine can run.

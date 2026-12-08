@@ -28,6 +28,7 @@ describe('turnPerformance', () => {
     })
     expect(perf.ttfbMs).toBe(300)
     expect(perf.tps).toBeCloseTo(80, 5)
+    expect(perf.tpsCoverage).toEqual({ measured: 1, total: 3 })
     expect(perf.requests).toEqual([
       { index: 1, ttfbMs: null, streamMs: null, outputTokens: null, tps: null },
       { index: 2, ttfbMs: 300, streamMs: 200, outputTokens: null, tps: null },
@@ -44,6 +45,7 @@ describe('turnPerformance', () => {
     })
     expect(perf.ttfbMs).toBe(200)
     expect(perf.tps).toBeCloseTo(80, 5)
+    expect(perf.tpsCoverage).toBeUndefined()
     expect(perf.requests.map((r) => r.tps)).toEqual([60, 100])
   })
 
@@ -145,11 +147,13 @@ describe('turnPerformance', () => {
       showTps: true
     })
 
-    // Failed/interrupted turn with a single unmeasured request -> hidden
+    // A single unmeasured request can still explain why speed was unavailable.
     expect(turnPerformanceVisibility({ state: 'interrupted', requests: noMetricRequests }, claudeMetrics)).toEqual({
       visible: false,
       showTtfb: false,
       showTps: false
     })
+    const requests = [{ ...noMetricRequests[0]!, tpsUnavailable: 'no-text-tokens' as const }]
+    expect(shouldShowTurnPerformance({ state: 'interrupted', requests }, claudeMetrics)).toBe(true)
   })
 })

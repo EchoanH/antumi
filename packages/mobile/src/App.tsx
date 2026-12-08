@@ -26,9 +26,12 @@ function LockScreen() {
     else setFailed(true)
   }
   useEffect(() => { void ask() }, [])
-  // The navigator stays mounted under the lock screen; keep Android's back button from popping it.
+  // The navigator stays mounted under the lock screen, so Android's back button leaves the app.
   useEffect(() => {
-    const back = BackHandler.addEventListener('hardwareBackPress', () => true)
+    const back = BackHandler.addEventListener('hardwareBackPress', () => {
+      BackHandler.exitApp()
+      return true
+    })
     return () => back.remove()
   }, [])
   return (

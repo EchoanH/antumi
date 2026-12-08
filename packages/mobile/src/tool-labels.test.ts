@@ -84,15 +84,16 @@ describe('the chat’s own lines', () => {
     const codexMulti = turn({
       durationMs: 6000,
       requests: [
-        { startedAt: null, firstTextAt: null, streamEndedAt: null, outputTokens: null },
-        { startedAt: null, firstTextAt: 3650, streamEndedAt: 4650, outputTokens: 84 }
+        { startedAt: null, firstTextAt: null, streamEndedAt: null, outputTokens: null, reportedOutputTokens: 20, tpsUnavailable: 'tool-only' },
+        { startedAt: null, firstTextAt: 3650, streamEndedAt: 4650, outputTokens: 84, reportedOutputTokens: 104 }
       ]
     })
-    expect(turnPerformanceText(codexMulti, codexCap)).toBe(fill(strings.turnTps, { value: '84.0 tokens/s' }))
-    expect(turnMetricValues(codexMulti, codexCap)).toEqual([{ metric: 'tps', value: '84.0 tokens/s' }])
+    const speedWithCoverage = `84.0 tokens/s · ${fill(strings.turnTpsCoverage, { measured: 1, total: 2 })}`
+    expect(turnPerformanceText(codexMulti, codexCap)).toBe(fill(strings.turnTps, { value: speedWithCoverage }))
+    expect(turnMetricValues(codexMulti, codexCap)).toEqual([{ metric: 'tps', value: speedWithCoverage }])
     expect(turnRequestLines(codexMulti, codexCap)).toEqual([
-      `${fill(strings.turnRequestItem, { index: 1 })} · ${fill(strings.turnTps, { value: strings.noMetricData })}`,
-      `${fill(strings.turnRequestItem, { index: 2 })} · ${fill(strings.turnTps, { value: '84.0 tokens/s' })}`
+      `${fill(strings.turnRequestItem, { index: 1 })} · ${strings.tpsToolOnly} · ${fill(strings.requestOutputTokens, { count: 20 })}`,
+      `${fill(strings.turnRequestItem, { index: 2 })} · ${fill(strings.turnTps, { value: '84.0 tokens/s' })} · ${fill(strings.requestOutputTokens, { count: 104 })}`
     ])
 
     const claudeMulti = turn({
@@ -104,11 +105,11 @@ describe('the chat’s own lines', () => {
     })
     expect(turnPerformanceText(claudeMulti, claudeCap)).toBe([
       fill(strings.turnTtfb, { value: '650 ms' }),
-      fill(strings.turnTps, { value: '84.0 tokens/s' })
+      fill(strings.turnTps, { value: speedWithCoverage })
     ].join(' · '))
-    expect(turnMetricValues(claudeMulti, claudeCap)).toEqual([{ metric: 'ttfb', value: '650 ms' }, { metric: 'tps', value: '84.0 tokens/s' }])
+    expect(turnMetricValues(claudeMulti, claudeCap)).toEqual([{ metric: 'ttfb', value: '650 ms' }, { metric: 'tps', value: speedWithCoverage }])
     expect(turnRequestLines(claudeMulti, claudeCap)).toEqual([
-      `${fill(strings.turnRequestItem, { index: 1 })} · ${fill(strings.turnTtfb, { value: strings.noMetricData })} · ${fill(strings.turnTps, { value: strings.noMetricData })}`,
+      `${fill(strings.turnRequestItem, { index: 1 })} · ${fill(strings.turnTtfb, { value: strings.noMetricData })} · ${fill(strings.turnTps, { value: strings.noTpsData })}`,
       `${fill(strings.turnRequestItem, { index: 2 })} · ${fill(strings.turnTtfb, { value: '650 ms' })} · ${fill(strings.turnTps, { value: '84.0 tokens/s' })}`
     ])
   })

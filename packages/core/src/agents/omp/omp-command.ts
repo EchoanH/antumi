@@ -12,8 +12,10 @@ import { OMP_MODES, type OmpMode } from './omp-modes'
 export const OMP_ENV = { PI_NO_PTY: '1' }
 
 // What a start's settings add to the user's own (--config): MCP tools as tools the model calls,
-// rather than commands inside its bash, where Antumi could neither see nor fence them.
-export const OMP_CONFIG_OVERLAY = 'tools:\n  commands: false\n'
+// rather than commands inside its bash, where Antumi could neither see nor fence them; and a
+// startup window long enough that a server starting normally has its tools in the first turn
+// (omp's 250 ms leaves them to later turns), yet bounded, since session/new waits it out.
+export const OMP_CONFIG_OVERLAY = 'tools:\n  commands: false\nmcp:\n  startupTimeoutMs: 10000\n'
 
 export function ompStartMode(launch: AgentLaunch): OmpMode {
   const mode = commandStartMode(ompDialect, launch)

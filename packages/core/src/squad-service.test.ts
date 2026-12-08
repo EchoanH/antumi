@@ -576,8 +576,8 @@ describe('squad execution', () => {
     })
 
     it('starts a team whose developers share no mode, each in its own, none picked going by its agent', async () => {
-      // A team saved before members had modes, with a Cursor developer, which has no bypass.
-      store.update(squad.id, developers({}, { agent: 'cursor' }))
+      // One developer with no mode of its own (a team saved before members had them), one asking.
+      store.update(squad.id, developers({}, { agent: 'cursor', permissionMode: 'ask' }))
       const validated: Array<{ agent: string; permissionMode?: string }> = []
       const original = chats.validateStartOptions.bind(chats)
       chats.validateStartOptions = async (agent, options, providerId) => {

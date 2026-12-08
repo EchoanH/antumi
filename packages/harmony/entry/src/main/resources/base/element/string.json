@@ -661,6 +661,14 @@
       "value": "Ask"
     },
     {
+      "name": "mode_cursor_auto",
+      "value": "自动审核"
+    },
+    {
+      "name": "mode_cursor_bypass",
+      "value": "全部放行"
+    },
+    {
       "name": "mode_opencode_ask",
       "value": "Build"
     },

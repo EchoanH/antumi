@@ -7,6 +7,7 @@ export type RequestDraft = {
   hadThinking: boolean
   hadToolCall: boolean
   outputTokens: number | null
+  reportedOutputTokens?: number
 }
 
 export function createRequestDraft(startedAt: number | null): RequestDraft {
@@ -59,11 +60,20 @@ export function separateOutputTokens(options: {
 }
 
 export function finalizeRequestDraft(draft: RequestDraft): ChatModelRequest {
+  const { firstTextAt, streamEndedAt, hadToolCall, reportedOutputTokens } = draft
+  const outputTokens = hadToolCall ? null : draft.outputTokens
+  let tpsUnavailable: ChatModelRequest['tpsUnavailable']
+  if (firstTextAt === null) tpsUnavailable = hadToolCall ? 'tool-only' : 'no-text-stream'
+  else if (hadToolCall) tpsUnavailable = 'mixed-with-tools'
+  else if (streamEndedAt === null || streamEndedAt <= firstTextAt) tpsUnavailable = 'no-stream-duration'
+  else if (outputTokens === null) tpsUnavailable = 'no-text-tokens'
   return {
     startedAt: draft.startedAt,
-    firstTextAt: draft.firstTextAt,
-    streamEndedAt: draft.streamEndedAt,
-    outputTokens: draft.hadToolCall ? null : draft.outputTokens
+    firstTextAt,
+    streamEndedAt,
+    outputTokens,
+    ...(reportedOutputTokens !== undefined && Number.isSafeInteger(reportedOutputTokens) && reportedOutputTokens >= 0 ? { reportedOutputTokens } : {}),
+    ...(tpsUnavailable ? { tpsUnavailable } : {})
   }
 }
 
@@ -73,6 +83,7 @@ export function canEnrichRequestOutput(
 ): request is ChatModelRequest & { firstTextAt: number; streamEndedAt: number; outputTokens: null } {
   return request !== undefined
     && request.outputTokens === null
+    && (request.tpsUnavailable === undefined || request.tpsUnavailable === 'no-text-tokens')
     && request.firstTextAt !== null
     && request.streamEndedAt !== null
     && request.streamEndedAt > request.firstTextAt

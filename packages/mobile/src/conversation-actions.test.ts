@@ -10,9 +10,11 @@ const conversation: Conversation = {
 describe('mobile conversation actions', () => {
   it('leaves task and managed member conversations with their owner', () => {
     for (const field of ['taskId', 'parentConversationId', 'squadRunId', 'discussionId', 'helperOf'] as const) {
-      const member = { ...conversation, [field]: 'owner' }
-      expect(canManageConversation(member), field).toBe(false)
-      expect(canArchiveConversation(member), field).toBe(false)
+      for (const turn of ['idle', 'awaiting'] as const) {
+        const member = { ...conversation, [field]: 'owner', chat: { turn } }
+        expect(canManageConversation(member), `${field}:${turn}`).toBe(false)
+        expect(canArchiveConversation(member), `${field}:${turn}`).toBe(false)
+      }
     }
   })
 

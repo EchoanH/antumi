@@ -802,8 +802,7 @@ body.stacked-panel-resizing * {
 /* The rows keep their place, titles in line with the folder's name: the guide runs down their icon
    column, each row's mark sits on it, and it breaks around the mark. `--row-pad` is the row's top
    padding, where the mark starts. */
-.conversation-group[data-tree] .conversation-row { position: relative; padding-left: 11px; --row-pad: 8px; }
-.conversation-list[data-density='compact'] .conversation-group[data-tree] .conversation-row { --row-pad: 5px; }
+.conversation-group[data-tree] .conversation-row { position: relative; padding-left: 11px; }
 .conversation-group[data-tree] .conversation-row::before {
   content: '';
   position: absolute;
@@ -820,10 +819,7 @@ body.stacked-panel-resizing * {
 /* A family: a row with what was delegated, forked or drafted from it. Its fold sits in the gutter
    left of the row's mark, so the root lines up with every other row; children step in one mark's
    width, the project's guide running past them unbroken and a short tick from it to each mark. */
-.conversation-family, .conversation-family-child, .pinned-agent-items > li { position: relative; --row-pad: 8px; }
-/* A child row is compact in either density: one line, its 16px mark at the top. */
-.conversation-family-child, .pinned-agent-items > li { --row-pad: 5px; }
-.conversation-list[data-density='compact'] :is(.conversation-family, .conversation-family-child, .pinned-agent-items > li) { --row-pad: 5px; }
+.conversation-family, .conversation-family-child, .pinned-agent-items > li { position: relative; }
 /* The keyboard's way to the fold; the mouse clicks the arrow after the age, which shows its focus. */
 .conversation-family-toggle { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); border: 0; white-space: nowrap; }
 .conversation-family:has(> .conversation-family-toggle:focus-visible) .conversation-family-fold { outline: 2px solid var(--focus); outline-offset: 0; }
@@ -1222,7 +1218,11 @@ span.chat-translate .spinner { width: 12px; height: 12px; }
 .conversation-live[data-state='awaiting'] { color: var(--warning); }
 
 /* A conversation's row says, right of its name, how long ago it last changed. */
-.conversation-row { grid-template-columns: 16px minmax(0, 1fr) auto; }
+.conversation-row {
+  --row-pad: 7px;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  padding-block: var(--row-pad);
+}
 .conversation-row .task-row-meta,
 .conversation-row .conversation-snippet { grid-column: 2 / span 2; }
 .conversation-age { grid-column: 3; padding-top: 1px; color: var(--text-3); font-size: 12px; white-space: nowrap; }
@@ -1260,6 +1260,7 @@ span.chat-translate .spinner { width: 12px; height: 12px; }
 }
 .conversation-row:has(> .conversation-trailing) > .task-row-meta { grid-column: 2; grid-row: 2; }
 .conversation-trailing .chat-context { white-space: nowrap; }
+.conversation-trailing .chat-context[data-level='normal']:has(> .context-meter) { display: none; }
 .conversation-trailing .chat-context[data-level='warning'] { color: var(--warning); }
 /* How full the context is, as a small battery in the text's colour: amber, then red, as it fills. */
 .context-meter { position: relative; flex-shrink: 0; width: 16px; height: 7px; border-radius: 2px; box-shadow: inset 0 0 0 1px currentColor; }
@@ -1291,10 +1292,8 @@ span.chat-translate .spinner { width: 12px; height: 12px; }
 .task-row-meta[data-source] .conversation-agent { flex-shrink: 0; margin: 0; }
 .task-row-meta[data-source] .conversation-projects { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-row-meta[data-source] .conversation-live { flex-shrink: 0; min-width: 0; max-width: 36%; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Compact: a row is its status, title and age on one line, with the context only once it nears full
-   (the composer's warning level), where it is worth a glance; the rest waits in the details on
-   hover. */
-:is(.conversation-list[data-density='compact'] .conversation-row, :is(.conversation-family-child, .pinned-agent-items > li) > .conversation-row) { padding-block: 5px; }
+/* Compact rows keep the age and any context warning on the same line. */
+:is(.conversation-list[data-density='compact'] .conversation-row, :is(.conversation-family-child, .pinned-agent-items > li) > .conversation-row) { --row-pad: 5px; }
 :is(.conversation-list[data-density='compact'] .conversation-row, :is(.conversation-family-child, .pinned-agent-items > li) > .conversation-row) .task-row-meta { display: none; }
 :is(.conversation-list[data-density='compact'], :is(.conversation-family-child, .pinned-agent-items > li) > .conversation-row) .conversation-trailing { grid-row: 1; flex-direction: row-reverse; align-items: center; justify-content: flex-start; gap: 8px; }
 :is(.conversation-list[data-density='compact'], :is(.conversation-family-child, .pinned-agent-items > li) > .conversation-row) .conversation-trailing .chat-context[data-level='normal'] { display: none; }
@@ -8211,8 +8210,8 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .chat-turn-requests-toggle::before { content: '·'; margin: 0 0.3em; }
 .chat-turn-requests-anchor { display: inline-flex; align-items: center; flex-shrink: 0; }
 .chat-turn-requests-toggle { display: inline-flex; align-items: center; flex-shrink: 0; }
-/* One request lists only where a narrow chat folds the metrics into it. */
-.chat-turn-performance:not([data-multiple]) > .chat-turn-requests-toggle { display: none; }
+/* Metrics without extra details only fold into a list in narrow chats. */
+.chat-turn-performance:not([data-details]) > .chat-turn-requests-toggle { display: none; }
 .chat-turn-requests-button {
   display: inline-flex;
   align-items: center;
@@ -8241,7 +8240,8 @@ div.inspector-empty > p { margin: 0 0 8px; }
   display: flex;
   flex-direction: column;
   gap: 4px;
-  min-width: 260px;
+  width: max-content;
+  max-width: min(440px, calc(100vw - 24px));
   padding: 6px 8px;
   font-size: var(--chat-font-small, 12px);
   font-variant-numeric: tabular-nums;
@@ -8267,15 +8267,12 @@ div.inspector-empty > p { margin: 0 0 8px; }
   .chat-turn-performance[data-collapsible] > .chat-turn-requests-toggle { display: inline-flex; }
   .chat-turn-performance[data-collapsible] .chat-turn-requests-summary { display: block; }
 }
-.chat-turn-request-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 16px;
-  min-height: 22px;
-}
-.chat-turn-request-name { color: var(--text); font-weight: 500; white-space: nowrap; }
-.chat-turn-request-values { color: var(--text-muted); font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+.chat-turn-requests-table { border-collapse: collapse; }
+.chat-turn-requests-table :is(th, td) { padding: 3px 0; vertical-align: baseline; }
+.chat-turn-request-name { color: var(--text); font-weight: 500; text-align: start; white-space: nowrap; }
+.chat-turn-requests-table td { color: var(--text-muted); text-align: end; }
+.chat-turn-request-values > span { display: inline-block; margin-inline-start: 8px; }
+.chat-turn-requests-table .chat-turn-request-tokens:not(:empty) { padding-inline-start: 12px; white-space: nowrap; }
 
 .chat-notice {
   font-size: 12px;

@@ -10,6 +10,12 @@ export function requestFailure(error: unknown): string {
       case 'mobile-folder-unavailable': return t('folderUnavailable')
       case 'conversation-not-found': return t('noticeConversationGone')
       case 'chat-request-gone': return t('requestGone')
+      case 'previous-running':
+      case 'schedule-busy': return t('routineAlreadyRunning')
+      case 'previous-awaiting': return t('routineStillAwaiting')
+      case 'chat-busy': return t('chatBusy')
+      case 'profile-archived': return t('agentArchived')
+      case 'routine-not-found': return t('routineUnavailable')
       case 'task-conversation':
       case 'task-chat-needs-resume':
       case 'no-chat': return t('taskChatOpenFromTask')

@@ -1282,23 +1282,26 @@ export class CodexAppServer implements ChatDriver {
             const latest = this.meteredRequests.at(-1)
             if (latest) latest.output += output
           }
-          if (this.currentRequest && (input > 0 || output > 0)) {
-            if (input > 0 || !this.currentRequest.usageReported) {
-              this.currentRequest.outputTokens = visibleOutputTokens({
+          const request = this.currentRequest
+          if (request && (input > 0 || output > 0)) {
+            if (input > 0 || !request.usageReported) {
+              request.reportedOutputTokens = last.outputTokens
+              request.outputTokens = visibleOutputTokens({
                 totalOutput: output,
                 thinkingTokens: reasoning,
-                hadThinking: this.currentRequest.hadThinking,
-                hadToolCall: this.currentRequest.hadToolCall
+                hadThinking: request.hadThinking,
+                hadToolCall: request.hadToolCall
               })
-              this.currentRequest.usageReported = true
-            } else if (!this.currentRequest.hadToolCall) {
+              request.usageReported = true
+            } else {
+              if (request.reportedOutputTokens !== undefined) request.reportedOutputTokens += output
               const extra = visibleOutputTokens({
                 totalOutput: output,
                 thinkingTokens: reasoning,
-                hadThinking: this.currentRequest.hadThinking,
-                hadToolCall: false
+                hadThinking: request.hadThinking,
+                hadToolCall: request.hadToolCall
               })
-              if (extra !== null) this.currentRequest.outputTokens = (this.currentRequest.outputTokens ?? 0) + extra
+              if (extra !== null) request.outputTokens = (request.outputTokens ?? 0) + extra
             }
           }
         }
@@ -1876,7 +1879,9 @@ export class CodexAppServer implements ChatDriver {
     if (turn?.turnId) this.endedTurns.add(turn.turnId)
     const id = turn ? `turn:${turn.ref}` : `turn:result-${++this.results}`
     const allRequests = [...this.completedRequests, ...(this.currentRequest ? [finalizeRequestDraft(this.currentRequest)] : [])]
-    const liveRequests = this.sawStreamDeltas && allRequests.length > 0 ? allRequests : undefined
+    const liveRequests = allRequests.length > 0 && (this.sawStreamDeltas || allRequests.some((request) => request.reportedOutputTokens !== undefined))
+      ? allRequests
+      : undefined
     this.items.put({ id, kind: 'turn', state, error, durationMs, usage: this.turnUsage, ...(failureReason && { failureReason }), ...(this.meteredRequests.length ? { metering: { models: this.meteredRequests, calls: this.meteredRequests.length, callsEstimated: true, reportedCostUsd: null } } : {}), providerRef: turn?.turnId ?? null }, at)
     if (liveRequests) this.turnRequests.push({ turn: id, requests: liveRequests })
     if (limit) this.items.usageLimit(id, limit, at)

@@ -1,4 +1,4 @@
-import { cursorProviderError, formatTokens, formatTps, formatTtfb, turnPerformance, turnPerformanceVisibility, type ChatItem, type TurnMetricsCapability } from '@antumi/protocol'
+import { cursorProviderError, formatTokens, formatTps, formatTtfb, hasRequestPerformanceDetails, turnPerformance, turnPerformanceVisibility, type ChatItem, type TurnMetricsCapability } from '@antumi/protocol'
 import { locale, t } from './i18n'
 
 // How the chat's own lines read (desktop ConversationChat, chat-notices and ChatUsageLimit), in this
@@ -6,6 +6,14 @@ import { locale, t } from './i18n'
 
 type Turn = Extract<ChatItem, { kind: 'turn' }>
 type UsageLimit = Extract<ChatItem, { kind: 'usageLimit' }>
+
+const tpsUnavailableMessages = {
+  'tool-only': 'tpsToolOnly',
+  'mixed-with-tools': 'tpsMixedWithTools',
+  'no-text-stream': 'tpsNoTextStream',
+  'no-stream-duration': 'tpsNoStreamDuration',
+  'no-text-tokens': 'tpsNoTextTokens'
+} as const
 
 // How long something worked, as a person says it.
 export function workedFor(durationMs: number): string {
@@ -44,17 +52,13 @@ export function formatTurnTtfb(ttfbMs: number | null): string {
 }
 
 export function formatTurnTps(tps: number | null): string {
-  return formatTps(tps, t('noMetricData'))
+  return formatTps(tps, t('noTpsData'))
 }
 
 export function turnPerformanceText(item: Pick<Turn, 'state' | 'requests'>, capability?: TurnMetricsCapability): string {
-  const perf = turnPerformance(item)
-  const { visible, showTtfb, showTps } = turnPerformanceVisibility(item, capability, perf)
-  if (!visible) return ''
-  const parts: string[] = []
-  if (showTtfb) parts.push(t('turnTtfb', { value: formatTurnTtfb(perf.ttfbMs) }))
-  if (showTps) parts.push(t('turnTps', { value: formatTurnTps(perf.tps) }))
-  return parts.join(' · ')
+  return turnMetricValues(item, capability)
+    .map(({ metric, value }) => t(metric === 'ttfb' ? 'turnTtfb' : 'turnTps', { value }))
+    .join(' · ')
 }
 
 // The summary's values without their names, which TurnEnd shows as icons; turnPerformanceText
@@ -63,20 +67,24 @@ export function turnMetricValues(item: Pick<Turn, 'state' | 'requests'>, capabil
   const perf = turnPerformance(item)
   const { visible, showTtfb, showTps } = turnPerformanceVisibility(item, capability, perf)
   if (!visible) return []
-  return [
-    ...(showTtfb ? [{ metric: 'ttfb' as const, value: formatTurnTtfb(perf.ttfbMs) }] : []),
-    ...(showTps ? [{ metric: 'tps' as const, value: formatTurnTps(perf.tps) }] : [])
-  ]
+  const metrics: Array<{ metric: 'ttfb' | 'tps'; value: string }> = []
+  if (showTtfb) metrics.push({ metric: 'ttfb', value: formatTurnTtfb(perf.ttfbMs) })
+  if (showTps) {
+    const speed = formatTurnTps(perf.tps)
+    metrics.push({ metric: 'tps', value: perf.tpsCoverage ? `${speed} · ${t('turnTpsCoverage', perf.tpsCoverage)}` : speed })
+  }
+  return metrics
 }
 
 export function turnRequestLines(item: Pick<Turn, 'state' | 'requests'>, capability?: TurnMetricsCapability): string[] {
   const perf = turnPerformance(item)
   const { visible, showTtfb, showTps } = turnPerformanceVisibility(item, capability, perf)
-  if (!visible) return []
+  if (!visible || !hasRequestPerformanceDetails(perf.requests, showTps)) return []
   return perf.requests.map((request) => {
     const parts = [t('turnRequestItem', { index: request.index })]
     if (showTtfb) parts.push(t('turnTtfb', { value: formatTurnTtfb(request.ttfbMs) }))
-    if (showTps) parts.push(t('turnTps', { value: formatTurnTps(request.tps) }))
+    if (showTps) parts.push(request.tpsUnavailable ? t(tpsUnavailableMessages[request.tpsUnavailable]) : t('turnTps', { value: formatTurnTps(request.tps) }))
+    if (request.reportedOutputTokens !== undefined) parts.push(t('requestOutputTokens', { count: request.reportedOutputTokens }))
     return parts.join(' · ')
   })
 }

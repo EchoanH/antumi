@@ -728,21 +728,18 @@ export class PiRpc implements ChatDriver {
     if (message.stopReason === 'error' && !this.stopping) turn.error = message.errorMessage?.trim() || message.diagnostics?.find((entry) => entry.error)?.error?.message?.trim() || 'Pi 请求失败'
     else if (message.stopReason) turn.error = null
     const rawBlocks = Array.isArray(message.content) ? message.content : []
-    const hadToolCall = Boolean(turn.currentRequest?.hadToolCall) || message.stopReason === 'toolUse' || rawBlocks.some((block) => block.type === 'toolCall')
-    const hadThinking = Boolean(turn.currentRequest?.hadThinking) || rawBlocks.some((block) => block.type === 'thinking')
-    const outputTokens = visibleOutputTokens({
-      totalOutput: message.usage?.output,
-      thinkingTokens: message.usage?.reasoning,
-      hadThinking,
-      hadToolCall
-    })
-    if (turn.sawStream) {
-      turn.requests.push({
-        startedAt: turn.currentRequest?.startedAt ?? null,
-        firstTextAt: turn.currentRequest?.firstTextAt ?? null,
-        streamEndedAt: turn.currentRequest?.streamEndedAt ?? null,
-        outputTokens
+    if (turn.sawStream || message.usage) {
+      const draft = turn.currentRequest ?? createRequestDraft(null)
+      draft.hadToolCall ||= message.stopReason === 'toolUse' || rawBlocks.some((block) => block.type === 'toolCall')
+      draft.hadThinking ||= rawBlocks.some((block) => block.type === 'thinking')
+      draft.reportedOutputTokens = message.usage?.output
+      draft.outputTokens = visibleOutputTokens({
+        totalOutput: message.usage?.output,
+        thinkingTokens: message.usage?.reasoning,
+        hadThinking: draft.hadThinking,
+        hadToolCall: draft.hadToolCall
       })
+      turn.requests.push(finalizeRequestDraft(draft))
     }
     turn.currentRequest = null
     const usage = message.usage

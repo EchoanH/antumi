@@ -245,7 +245,7 @@ describe('turn performance metrics (TTFB & TPS)', () => {
     // The action bar's trigger shows only once styles.css folds the metrics for a narrow chat.
     expect(html).toContain('1 次请求')
     expect(html).toContain('data-collapsible="true"')
-    expect(html).not.toContain('data-multiple')
+    expect(html).not.toContain('data-details')
   })
 
   it('renders multi-request trigger in turn changes rollup and omits metrics in compact helper variant', () => {
@@ -268,7 +268,7 @@ describe('turn performance metrics (TTFB & TPS)', () => {
     useChat.setState({ [conversation.id]: { items, before: null } }, true)
     const html = render()
     expect(html).toContain('首字耗时 420 ms')
-    expect(html).toContain('输出速度 50.0 tokens/s')
+    expect(html).toContain('正文输出速度 50.0 tokens/s · 1/2 次可测速')
     expect(html).toContain('2 次请求')
 
     const compactHtml = renderToStaticMarkup(createElement(ConversationChat, { conversation, variant: 'compact' }))
@@ -298,7 +298,7 @@ describe('turn performance metrics (TTFB & TPS)', () => {
     useChat.setState({ [conversation.id]: { items: partialItems, before: null } }, true)
     const partialHtml = render()
     expect(partialHtml).toContain('首字耗时 1.3 秒')
-    expect(partialHtml).toContain('输出速度 暂无数据')
+    expect(partialHtml).toContain('正文输出速度 暂无测速数据')
     expect(partialHtml).not.toContain('0.0 tokens/s')
   })
 

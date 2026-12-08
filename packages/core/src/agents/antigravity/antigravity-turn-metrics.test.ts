@@ -142,6 +142,8 @@ describe('antigravity turn metrics and thought token accounting', () => {
     expect(canEnrichRequestOutput({ startedAt: null, firstTextAt: null, streamEndedAt: null, outputTokens: null })).toBe(false)
     expect(canEnrichRequestOutput({ startedAt: null, firstTextAt: 1000, streamEndedAt: 1000, outputTokens: null })).toBe(false)
     expect(canEnrichRequestOutput({ startedAt: null, firstTextAt: 1000, streamEndedAt: 2000, outputTokens: 50 })).toBe(false)
+    expect(canEnrichRequestOutput({ startedAt: null, firstTextAt: 1000, streamEndedAt: 2000, outputTokens: null, tpsUnavailable: 'mixed-with-tools' })).toBe(false)
+    expect(canEnrichRequestOutput({ startedAt: null, firstTextAt: 1000, streamEndedAt: 2000, outputTokens: null, tpsUnavailable: 'no-text-tokens' })).toBe(true)
     expect(canEnrichRequestOutput({ startedAt: null, firstTextAt: 1000, streamEndedAt: 2000, outputTokens: null })).toBe(true)
   })
 
@@ -228,9 +230,9 @@ describe('antigravity turn metrics and thought token accounting', () => {
     }
 
     const driverRequests: ChatModelRequest[] = [
-      { startedAt: null, firstTextAt: null, streamEndedAt: null, outputTokens: null },
-      { startedAt: null, firstTextAt: 61_000, streamEndedAt: 63_000, outputTokens: null },
-      { startedAt: null, firstTextAt: 70_000, streamEndedAt: 80_000, outputTokens: null }
+      { startedAt: null, firstTextAt: null, streamEndedAt: null, outputTokens: null, tpsUnavailable: 'tool-only' },
+      { startedAt: null, firstTextAt: 61_000, streamEndedAt: 63_000, outputTokens: null, tpsUnavailable: 'mixed-with-tools' },
+      { startedAt: null, firstTextAt: 70_000, streamEndedAt: 80_000, outputTokens: null, tpsUnavailable: 'no-text-tokens' }
     ]
     const enriched = await readAntigravityTurnRequests({
       sessionsRoot: home,
@@ -244,16 +246,17 @@ describe('antigravity turn metrics and thought token accounting', () => {
     }, { retryDelaysMs: [0] })
 
     expect(enriched).toEqual([
-      { startedAt: null, firstTextAt: null, streamEndedAt: null, outputTokens: null },
-      { startedAt: null, firstTextAt: 61_000, streamEndedAt: 63_000, outputTokens: null },
+      { startedAt: null, firstTextAt: null, streamEndedAt: null, outputTokens: null, tpsUnavailable: 'tool-only' },
+      { startedAt: null, firstTextAt: 61_000, streamEndedAt: 63_000, outputTokens: null, tpsUnavailable: 'mixed-with-tools' },
       { startedAt: null, firstTextAt: 70_000, streamEndedAt: 80_000, outputTokens: 2600 }
     ])
     expect(turnPerformance({ requests: enriched ?? undefined })).toEqual({
       ttfbMs: null,
       tps: 260,
+      tpsCoverage: { measured: 1, total: 3 },
       requests: [
-        { index: 1, ttfbMs: null, streamMs: null, outputTokens: null, tps: null },
-        { index: 2, ttfbMs: null, streamMs: 2000, outputTokens: null, tps: null },
+        { index: 1, ttfbMs: null, streamMs: null, outputTokens: null, tps: null, tpsUnavailable: 'tool-only' },
+        { index: 2, ttfbMs: null, streamMs: 2000, outputTokens: null, tps: null, tpsUnavailable: 'mixed-with-tools' },
         { index: 3, ttfbMs: null, streamMs: 10_000, outputTokens: 2600, tps: 260 }
       ]
     })
@@ -407,7 +410,7 @@ describe('antigravity turn metrics and thought token accounting', () => {
       expect(turnPerformance({ requests: taken[0]!.requests })).toEqual({
         ttfbMs: null,
         tps: 100,
-        requests: [{ index: 1, ttfbMs: null, streamMs: 2000, outputTokens: 200, tps: 100 }]
+        requests: [{ index: 1, ttfbMs: null, streamMs: 2000, outputTokens: 200, tps: 100, reportedOutputTokens: 320 }]
       })
     }
   })
@@ -504,8 +507,9 @@ describe('antigravity turn metrics and thought token accounting', () => {
         expect(turnPerformance(emittedTurns.at(-1)!)).toEqual({
           ttfbMs: null,
           tps: 200,
+          tpsCoverage: { measured: 1, total: 2 },
           requests: [
-            { index: 1, ttfbMs: null, streamMs: null, outputTokens: null, tps: null },
+            { index: 1, ttfbMs: null, streamMs: null, outputTokens: null, tps: null, tpsUnavailable: 'tool-only' },
             { index: 2, ttfbMs: null, streamMs: 2000, outputTokens: 400, tps: 200 }
           ]
         })
@@ -533,8 +537,9 @@ describe('antigravity turn metrics and thought token accounting', () => {
     expect(turnPerformance(turns[0]!)).toEqual({
       ttfbMs: null,
       tps: 200,
+      tpsCoverage: { measured: 1, total: 2 },
       requests: [
-        { index: 1, ttfbMs: null, streamMs: null, outputTokens: null, tps: null },
+        { index: 1, ttfbMs: null, streamMs: null, outputTokens: null, tps: null, tpsUnavailable: 'tool-only' },
         { index: 2, ttfbMs: null, streamMs: 2000, outputTokens: 400, tps: 200 }
       ]
     })

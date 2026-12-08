@@ -65,6 +65,8 @@ export function PairScreen({ route }: { route: Extract<Route, { name: 'pair' }> 
   useLayoutEffect(() => () => {
     pending.current?.abort()
     pending.current = null
+    setBusy(false)
+    setCode(null)
   }, [route, active])
 
   useEffect(() => {

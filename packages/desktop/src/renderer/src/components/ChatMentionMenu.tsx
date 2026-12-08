@@ -2,9 +2,10 @@ import { getLocale, t, tr } from '../i18n'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject, type HTMLAttributes } from 'react'
 import type { EditorView } from '@codemirror/view'
 import { forChannels, canDelegate, takesWork } from '@antumi/protocol'
-import type { AgentKind, DelegationTarget, SquadCallTarget, ProjectFileMatch, RpcParams } from '@antumi/protocol'
+import type { AgentKind, AgentProfile, DelegationTarget, SquadCallTarget, ProjectFileMatch, RpcParams } from '@antumi/protocol'
+import { ALL_GROUPS, type GroupFilter } from '../agent-groups'
 import { useCore, useFileMentionsSupported } from '../core-store'
-import { fileTarget, insertMention, matchConversations, matchProjects, mentionQuery, placeMention, type MentionedText, type MentionTarget } from '../chat-mentions'
+import { fileTarget, insertMention, matchConversations, matchProjects, matchesMentionAgent, mentionAgentQuery, mentionGroupName, mentionQuery, partitionMentionAgents, placeMention, type MentionAgentItem, type MentionedText, type MentionTarget } from '../chat-mentions'
 import type { SetText } from './ChatMentionField'
 import { projectName } from './ProjectPicker'
 import { baseName } from '../file-tree-rows'
@@ -28,7 +29,8 @@ type InputProps = Pick<HTMLAttributes<HTMLDivElement>, 'aria-autocomplete' | 'ar
 
 // `opens`: what Tab puts after the @ to look inside a folder, its path under its project.
 type MentionGroup = 'files' | 'projects' | 'profiles' | 'conversations' | 'squads'
-type MentionEntry = { key: string; group: MentionGroup; target: MentionTarget | null; name: string; detail: string; opens: string | null; icon: ReactNode; disabled?: boolean }
+type MentionEntry = { key: string; group: MentionGroup; target: MentionTarget | null; name: string; detail: string; opens: string | null; icon: ReactNode; disabled?: boolean; section?: string; badge?: string }
+type MentionSectionGroup = { id: string; label: string; rows: { entry: MentionEntry; index: number }[] }
 const NO_FILES: readonly ProjectFileMatch[] = []
 const NO_TARGETS: readonly DelegationTarget[] = []
 const NO_TEAMS: readonly SquadCallTarget[] = []
@@ -61,7 +63,8 @@ function MentionOption({ entry, id, active, onHover, onPick }: {
       aria-disabled={entry.disabled || undefined}
       className="chat-mention-option"
       data-detail={Boolean(entry.detail) || undefined}
-      title={[entry.name, entry.detail].filter(Boolean).join('\n')}
+      data-badge={Boolean(entry.badge) || undefined}
+      title={[entry.section ? `${entry.section} · ${entry.name}` : entry.name, entry.detail].filter(Boolean).join('\n')}
       // Keeps the focus in the input, which goes on taking the keys.
       onMouseDown={(event) => event.preventDefault()}
       // Only a pointer that moves picks a row, as in the command menu.
@@ -73,6 +76,7 @@ function MentionOption({ entry, id, active, onHover, onPick }: {
       <span className="chat-mention-option-icon" data-reference-kind={entry.target?.kind} aria-hidden="true">{entry.icon}</span>
       <span className={`chat-mention-option-name${entry.group === 'files' || entry.group === 'projects' ? ' mono' : ''}`}>{entry.name}{entry.target?.kind === 'directory' ? '/' : ''}</span>
       {entry.detail && <span className="chat-mention-option-description">{entry.detail}</span>}
+      {entry.badge && <span className="chat-mention-option-badge">{entry.badge}</span>}
     </li>
   )
 }
@@ -81,6 +85,10 @@ function MentionOption({ entry, id, active, onHover, onPick }: {
 // one picked in as a mention, its icon and short name, written out for the agent as the message goes
 // (see writeMentions); Tab on a folder opens it to pick inside, and elsewhere picks too; Esc puts
 // the list away until the text changes.
+type MentionKeyEvent = Pick<KeyboardEvent<HTMLElement>, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'preventDefault'> & {
+  nativeEvent: Pick<KeyboardEvent<HTMLElement>['nativeEvent'], 'isComposing' | 'keyCode'>
+}
+
 export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent, conversationId, draft, input: externalInput, suppressed = false }: {
   conversationId?: string
   draft?: RpcParams<'conversations.mentionTargets'>
@@ -96,7 +104,7 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
 }): {
   menu: ReactNode
   inputProps: InputProps
-  onKeyDown: (event: KeyboardEvent<HTMLElement>) => boolean
+  onKeyDown: (event: MentionKeyEvent) => boolean
   caret: number
 } {
   const listId = useId()
@@ -109,12 +117,14 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
   const [highlight, setHighlight] = useState(0)
   const [closedAt, setClosedAt] = useState<string | null>(null)
   const [group, setGroup] = useState<MentionGroup | null>(null)
+  const [agentGroupFilter, setAgentGroupFilter] = useState<GroupFilter>(ALL_GROUPS)
   const fileMentions = useFileMentionsSupported()
   const rpc = useCore((s) => s.rpc)
   const conversations = useCore((s) => s.conversations)
   const readHistory = useCore((s) => s.chatSettings?.readHistory === true)
   const references = Boolean(rpc?.features.includes('conversation-references') && readHistory)
   const profiles = useCore((s) => s.agentProfiles)
+  const agentGroups = useCore((s) => s.agentGroups)
   const conversation = useCore((s) => conversationId ? s.conversations[conversationId] : null)
   const tasks = useCore((state) => state.tasks)
   const draftSupported = Boolean(draft && rpc?.features.includes('draft-mention-targets'))
@@ -132,17 +142,42 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
   const teams = targetResult?.key === targetKey ? targetResult.squads : NO_TEAMS
   const callerProfile = conversation?.profile ?? (draftProfileId ? profiles[draftProfileId] : null)
   const disabledAgents = usePreferences((s) => s.disabledAgents)
-  const callable = Object.values(profiles).filter((profile) => delegates && profile.archivedAt === null && !forChannels(profile) && takesWork(profile) && profile.id !== callerProfile?.id
-    && !disabledAgents.includes(profile.agent) && (!callerProfile || callerProfile.callableProfiles.includes(profile.id))
-    && (!(directSupported || draftSupported) || targets.some((target) => target.profileId === profile.id)))
+  const callable = useMemo(
+    () => Object.values(profiles).filter((profile) => delegates && profile.archivedAt === null && !forChannels(profile) && takesWork(profile) && profile.id !== callerProfile?.id
+      && !disabledAgents.includes(profile.agent) && (!callerProfile || callerProfile.callableProfiles.includes(profile.id))
+      && (!(directSupported || draftSupported) || targets.some((target) => target.profileId === profile.id))),
+    [profiles, delegates, callerProfile, disabledAgents, directSupported, draftSupported, targets]
+  )
   // What core says of whom it can delegate to: their quota, and the agents called as they are.
   const display = usePreferences((s) => s.usageDisplay)
   const now = useNow(60_000)
   const quotaOf = (target: DelegationTarget | undefined) => target ? delegationQuotaText(target.quota, display, now) : null
   // Less those the user turned off and any a profile already goes by.
-  const direct = targets.filter((entry) => entry.profileId === null && !disabledAgents.includes(entry.agent)
-    && !callable.some((profile) => profile.name.toLocaleLowerCase() === entry.name.toLocaleLowerCase()))
-  const range = supported ? mentionQuery(text, Math.min(caret, text.length), value.mentions) : null
+  const direct = useMemo(
+    () => targets.filter((entry) => entry.profileId === null && !disabledAgents.includes(entry.agent)
+      && !callable.some((profile) => profile.name.toLocaleLowerCase() === entry.name.toLocaleLowerCase())),
+    [targets, disabledAgents, callable]
+  )
+  const baseProfileSections = useMemo(
+    () => partitionMentionAgents(callable, direct, agentGroups, { ungrouped: t('AgentGroups.ungrouped'), engine: t('AgentProfiles.engine') }),
+    [callable, direct, agentGroups, getLocale()]
+  )
+  const groupedProfiles = baseProfileSections.some((section) => section.label !== null)
+  const searchableGroupNames = useMemo(
+    () => baseProfileSections.flatMap((section) => mentionGroupName(section) ?? []),
+    [baseProfileSections]
+  )
+  const range = supported
+    ? (delegates && groupedProfiles
+      ? mentionAgentQuery(
+          text,
+          Math.min(caret, text.length),
+          value.mentions,
+          searchableGroupNames,
+          (candidate) => baseProfileSections.some((section) => section.items.some((entry) => matchesMentionAgent(entry.item.name, mentionGroupName(section), candidate)))
+        )
+      : mentionQuery(text, Math.min(caret, text.length), value.mentions))
+    : null
   const query = range?.query ?? null
   const rootsKey = roots.join('\0')
   const [fileResult, setFileResult] = useState<{ query: string; roots: string; matches: ProjectFileMatch[] } | null>(null)
@@ -193,6 +228,44 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
     return () => { current = false }
   }, [asking, rpc, conversationId, directSupported, teamsSupported, draftSupported, draftProfileId, draftMode, draftBypass, targetKey])
 
+  const profileSections = useMemo(() => {
+    if (query === null) return []
+    const toEntry = (entry: MentionAgentItem<AgentProfile, DelegationTarget>, sectionLabel: string | null): MentionEntry => {
+      if (entry.kind === 'profile') {
+        const profile = entry.item
+        return {
+          key: `profile:${profile.id}`,
+          group: 'profiles',
+          target: { kind: 'agent', id: profile.id, name: profile.name },
+          name: profile.name,
+          detail: [profile.description || agentLabel(profile.agent), quotaOf(targets.find((each) => each.profileId === profile.id))].filter(Boolean).join(' · '),
+          opens: null,
+          icon: <AgentAvatar id={profile.id} />,
+          ...(sectionLabel ? { section: sectionLabel } : {})
+        }
+      }
+      const directEntry = entry.item
+      // Named in the text only: the agent finds it by name among those antumi_agent_list returns.
+      return {
+        key: `agent:${directEntry.agent}`,
+        group: 'profiles',
+        target: null,
+        name: directEntry.name,
+        detail: [sectionLabel ? null : t('AgentProfiles.engine'), quotaOf(directEntry)].filter(Boolean).join(' · '),
+        opens: null,
+        icon: <AgentIcon agent={directEntry.agent} />,
+        ...(sectionLabel ? { section: sectionLabel } : {})
+      }
+    }
+    return baseProfileSections.map((section) => ({
+      id: section.id,
+      label: section.label,
+      items: section.items
+        .filter((entry) => matchesMentionAgent(entry.item.name, mentionGroupName(section), query))
+        .map((entry) => toEntry(entry, section.label))
+    }))
+  }, [baseProfileSections, query, targets, display, now, getLocale()])
+
   const entries = useMemo(() => {
     if (query === null) return { profiles: [], files: [], projects: [], conversations: [], squads: [] }
     const fileRows = rootsKey ? files.map((match) => fileEntry(match, cwd, roots.length > 1, dark)) : []
@@ -205,16 +278,7 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
       opens: null,
       icon: <FolderIcon />
     }))
-    const profileRows = callable.filter((profile) => profile.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map((profile): MentionEntry => ({
-      key: `profile:${profile.id}`, group: 'profiles', target: { kind: 'agent', id: profile.id, name: profile.name }, name: profile.name, opens: null,
-      detail: [profile.description || agentLabel(profile.agent), quotaOf(targets.find((each) => each.profileId === profile.id))].filter(Boolean).join(' · '),
-      icon: <AgentAvatar id={profile.id} />
-    }))
-    // Named in the text only: the agent finds it by name among those antumi_agent_list returns.
-    const directRows = direct.filter((entry) => entry.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map((entry): MentionEntry => ({
-      key: `agent:${entry.agent}`, group: 'profiles', target: null, name: entry.name, detail: [t('AgentProfiles.engine'), quotaOf(entry)].filter(Boolean).join(' · '), opens: null,
-      icon: <AgentIcon agent={entry.agent} />
-    }))
+    const profileRows = profileSections.flatMap((section) => section.items)
     const conversationRows = references ? matchConversations(Object.values(conversations), query, conversationId).map((entry): MentionEntry => ({
       key: `conversation:${entry.id}`, group: 'conversations', target: { kind: 'conversation', id: entry.id, title: entry.title },
       name: entry.title || entry.id.slice(0, 8),
@@ -225,8 +289,8 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
       key: `squad:${entry.squad.id}`, group: 'squads', target: { kind: 'squad', id: entry.squad.id, name: entry.squad.name },
       name: entry.squad.name, disabled: entry.reason !== null, detail: entry.reason ?? [entry.squad.description, entry.squad.members.map((member) => [member.name, delegationQuotaText(entry.quotas.find((quota) => quota.memberId === member.id)?.quota ?? { state: 'unknown', window: null, stale: false }, display, now)].filter(Boolean).join(' ')).join(' · ')].filter(Boolean).join(' · '), opens: null, icon: <SquadIcon />
     })) : []
-    return { profiles: [...profileRows, ...directRows], files: fileRows, projects: projectRows, conversations: conversationRows, squads: squadRows }
-  }, [teams, teamsSupported, query, files, projects, cwd, rootsKey, roots.length, profiles, conversation, delegates, directSupported, draftSupported, callerProfile, targets, disabledAgents, display, now, conversations, conversationId, references, dark, getLocale()])
+    return { profiles: profileRows, files: fileRows, projects: projectRows, conversations: conversationRows, squads: squadRows }
+  }, [profileSections, teams, teamsSupported, query, files, projects, cwd, rootsKey, roots.length, display, now, conversations, conversationId, references, dark, getLocale()])
   const targetsLoading = asking && targetResult?.key !== targetKey
   const tabs: { id: MentionGroup; label: string; loading: boolean }[] = [
     ...(delegates ? [{ id: 'profiles' as const, label: t('AgentProfiles.title'), loading: targetsLoading && (directSupported || draftSupported) }] : []),
@@ -239,7 +303,41 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
   // Until the user picks a category, one with something for what they typed rather than an empty one.
   const fallback = !query || entries[preferred].length > 0 ? preferred : tabs.find((tab) => entries[tab.id].length > 0)?.id ?? preferred
   const selectedGroup = tabs.some((tab) => tab.id === group) && group !== null ? group : fallback
-  const shown = entries[selectedGroup]
+  const showGroupFilter = selectedGroup === 'profiles' && groupedProfiles && baseProfileSections.length > 1
+  const activeAgentGroup = showGroupFilter && baseProfileSections.some((section) => section.id === agentGroupFilter) ? agentGroupFilter : ALL_GROUPS
+  const groupFilters = showGroupFilter
+    ? [
+        { id: ALL_GROUPS, label: t('AgentGroups.all'), count: entries.profiles.length },
+        ...profileSections.flatMap((section) => section.label ? [{ id: section.id, label: section.label, count: section.items.length }] : [])
+      ]
+    : []
+  const { shown, shownSections } = useMemo<{ shown: MentionEntry[]; shownSections: MentionSectionGroup[] | null }>(() => {
+    if (selectedGroup !== 'profiles' || !groupedProfiles) {
+      return { shown: entries[selectedGroup], shownSections: null }
+    }
+    if (activeAgentGroup !== ALL_GROUPS) {
+      return {
+        shown: profileSections.find((section) => section.id === activeAgentGroup)?.items ?? [],
+        shownSections: null
+      }
+    }
+    const matched = profileSections.flatMap((section) => section.items.length > 0 && section.label !== null
+      ? [{ id: section.id, label: section.label, items: section.items }]
+      : [])
+    const showRowBadge = matched.length > 1
+    const flat: MentionEntry[] = []
+    const sections: MentionSectionGroup[] = matched.map((section) => ({
+      id: section.id,
+      label: section.label,
+      rows: section.items.map((item) => {
+        const entry = showRowBadge ? { ...item, badge: section.label } : item
+        const index = flat.length
+        flat.push(entry)
+        return { entry, index }
+      })
+    }))
+    return { shown: flat, shownSections: sections }
+  }, [selectedGroup, groupedProfiles, entries, activeAgentGroup, profileSections])
   const loading = tabs.find((tab) => tab.id === selectedGroup)?.loading ?? false
   const open = !suppressed && range !== null && text !== closedAt
   const active = Math.min(highlight, Math.max(0, shown.length - 1))
@@ -247,6 +345,7 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
   useEffect(() => {
     if (query !== null) return
     setGroup(null)
+    setAgentGroupFilter(ALL_GROUPS)
     setClosedAt(null)
   }, [query])
 
@@ -275,8 +374,8 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
     }
   }
 
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>): boolean => {
-    if (!open || event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey) return false
+  const onKeyDown = (event: MentionKeyEvent): boolean => {
+    if (!open || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey) return false
     const entry = shown[active]
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       const step = event.key === 'ArrowDown' ? 1 : -1
@@ -300,6 +399,7 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
   const optionId = (index: number) => `${listId}-${selectedGroup}-${index}`
   const tabId = (id: MentionGroup) => `${listId}-tab-${id}`
   const chooseGroup = (id: MentionGroup) => { setGroup(id); setHighlight(0) }
+  const chooseAgentGroup = (id: GroupFilter) => { setAgentGroupFilter(id); setHighlight(0) }
   const tabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     if (event.key === 'Escape') {
       event.preventDefault()
@@ -314,6 +414,21 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
     chooseGroup(tabs[next]!.id)
     event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
   }
+  const groupChipKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      setClosedAt(text)
+      input.current?.focus()
+      return
+    }
+    const next = event.key === 'ArrowRight' ? (index + 1) % groupFilters.length : event.key === 'ArrowLeft' ? (index - 1 + groupFilters.length) % groupFilters.length
+      : event.key === 'Home' ? 0 : event.key === 'End' ? groupFilters.length - 1 : null
+    if (next === null) return
+    event.preventDefault()
+    const picked = groupFilters[next]
+    if (picked) chooseAgentGroup(picked.id)
+    event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
+  }
 
   const menu = open ? (
     <div className="menu menu-up chat-mention-menu">
@@ -323,9 +438,43 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
           {tab.label}<span className="chat-mention-count" title={t('ChatMentionMenu.matchingResults')}>{tab.loading ? '…' : entries[tab.id].length}</span>
         </button>)}
       </div>
+      {showGroupFilter && (
+        <div className="chat-mention-groups" role="group" aria-label={t('AgentGroups.groups')}>
+          {groupFilters.map((filter, index) => (
+            <button
+              key={filter.id}
+              type="button"
+              className="chat-mention-group-chip"
+              title={filter.label}
+              aria-pressed={activeAgentGroup === filter.id}
+              data-empty={filter.count === 0 || undefined}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => { chooseAgentGroup(filter.id); input.current?.focus() }}
+              onKeyDown={(event) => groupChipKeyDown(event, index)}
+            >
+              <span className="chat-mention-group-chip-name">{filter.label}</span>
+              <span className="chat-mention-group-chip-count">{filter.count}</span>
+            </button>
+          ))}
+        </div>
+      )}
       <div id={`${listId}-panel`} role="tabpanel" aria-labelledby={tabId(selectedGroup)} className="chat-mention-panel">
-        <ul id={listId} role="listbox" aria-labelledby={tabId(selectedGroup)} aria-busy={loading} className="menu-list chat-mention-results">
-          {shown.map((entry, index) => <MentionOption key={entry.key} entry={entry} id={optionId(index)} active={index === active} onHover={() => setHighlight(index)} onPick={() => pick(entry, false)} />)}
+        <ul id={listId} role="listbox" aria-labelledby={tabId(selectedGroup)} aria-busy={loading} className="menu-list chat-mention-results" data-grouped={shownSections && shownSections.length > 0 ? 'true' : undefined}>
+          {shownSections
+            ? shownSections.map((section) => (
+                <li key={section.id} role="presentation" className="chat-mention-section">
+                  <div className="menu-label chat-mention-section-heading" title={section.label} aria-hidden="true">
+                    <span className="chat-mention-section-name">{section.label}</span>
+                    <span className="chat-mention-section-count">{section.rows.length}</span>
+                  </div>
+                  <ul role="group" aria-label={section.label} className="menu-list">
+                    {section.rows.map(({ entry, index }) => (
+                      <MentionOption key={entry.key} entry={entry} id={optionId(index)} active={index === active} onHover={() => setHighlight(index)} onPick={() => pick(entry, false)} />
+                    ))}
+                  </ul>
+                </li>
+              ))
+            : shown.map((entry, index) => <MentionOption key={entry.key} entry={entry} id={optionId(index)} active={index === active} onHover={() => setHighlight(index)} onPick={() => pick(entry, false)} />)}
         </ul>
         {shown.length === 0 && <p className="chat-mention-empty" role="status">{loading ? t('ChatMentionMenu.searching') : selectedGroup === 'files' && !rootsKey ? t('ChatMentionMenu.noProject') : selectedGroup === 'profiles' && !query ? t('AgentProfiles.noAvailable') : t('ChatMentionMenu.noMatches')}</p>}
       </div>

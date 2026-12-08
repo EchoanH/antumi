@@ -4,6 +4,7 @@ import { AgentCall, AgentProfile, RpcError, base64Url, createRpcClient, encodeCh
 import type { MobileConnection, MobileConnectOptions } from '@antumi/protocol/mobile'
 import type { NetworkSnapshot } from './android-connection'
 import type { NotificationTarget } from './conversation-notifications'
+import { t } from './i18n'
 
 type ServiceEvent = { owner: number; type: 'started' | 'stopped' | 'network'; available?: boolean }
 const native = vi.hoisted(() => ({
@@ -86,7 +87,7 @@ vi.mock('./storage', () => ({
   dropCache: vi.fn(), writeCache: vi.fn(async () => {})
 }))
 
-import { loadComputers, loadSettings, saveComputers, saveSettings } from './storage'
+import { loadComputers, loadSettings, readCache, saveComputers, saveSettings } from './storage'
 
 const computer = { key: base64Url.encode(new Uint8Array(32)), name: 'Computer', port: 8000, hosts: ['localhost'], bridges: [], deviceId: 'phone', access: 'view' as const, pairedAt: 1, lastOnlineAt: null }
 const pairingCode = encodePairingCode({ v: MOBILE_PROTOCOL_VERSION, ...computer, pairing: 'pair', psk: computer.key })
@@ -225,6 +226,145 @@ describe('conversation search on the phone', () => {
   })
 })
 
+describe('waiting squad and group chat members on connect and live updates', () => {
+  const waitingSquad: Conversation = {
+    id: '11111111-1111-4111-8111-111111111111', title: 'Backend Member', titleLocked: false, agent: 'claude',
+    workspacePath: '/work', projectPaths: ['/work'], managedWorkspace: false, sessionId: 's-squad',
+    createdAt: 1, updatedAt: 2, squadRunId: '22222222-2222-4222-8222-222222222222',
+    chat: { turn: 'awaiting', request: { requestId: 'req-1', kind: 'approval', tool: 'Bash', title: 'pnpm test', decisions: ['allow', 'deny'], open: 1 } }
+  }
+  const askingDiscussion: Conversation = {
+    id: '33333333-3333-4333-8333-333333333333', title: 'Reviewer', titleLocked: false, agent: 'codex',
+    workspacePath: '/work', projectPaths: ['/work'], managedWorkspace: false, sessionId: 's-disc',
+    createdAt: 1, updatedAt: 3, discussionId: '44444444-4444-4444-8444-444444444444',
+    chat: { turn: 'idle', request: { requestId: 'q-1', kind: 'question', tool: null, title: 'Merge now?', decisions: [], open: 1, async: true } }
+  }
+
+  it('requests includeWaitingMembers only when core announces waiting-members', async () => {
+    const { isListedMobileConversation } = await import('./listed-conversations')
+    await session.boot()
+    session.useSession.setState({ computers: [computer] })
+
+    const older = link()
+    transport.mockResolvedValueOnce(older.connection)
+    await session.connect(computer.key)
+    expect(older.call).toHaveBeenCalledWith('conversations.list', { includeTasks: true, includeDelegates: true })
+
+    const newer = link()
+    newer.connection.welcome.features.push('waiting-members')
+    newer.call.mockImplementation(async (method) => method === 'conversations.list' ? [waitingSquad, askingDiscussion] : [])
+    transport.mockResolvedValueOnce(newer.connection)
+    await session.connect(computer.key)
+    expect(newer.call).toHaveBeenCalledWith('conversations.list', {
+      includeTasks: true, includeDelegates: true, includeWaitingMembers: true
+    })
+    const listed = Object.values(session.useSession.getState().conversations).filter((each) => isListedMobileConversation(each))
+    expect(listed.map((each) => each.id).sort()).toEqual([waitingSquad.id, askingDiscussion.id].sort())
+  })
+
+  it('surfaces live waiting members even with conversation alerts off and drops them once answered and refreshed', async () => {
+    const { isListedMobileConversation } = await import('./listed-conversations')
+    await session.boot()
+    session.useSession.setState({ computers: [computer] })
+    const phone = link()
+    phone.connection.welcome.features.push('waiting-members')
+    let snapshot: Conversation[] = []
+    const rpc = createRpcClient((frame) => {
+      const { id, method } = JSON.parse(frame)
+      rpc.receive(JSON.stringify({ jsonrpc: '2.0', id, result: method === 'conversations.list' ? snapshot : [] }))
+    })
+    transport.mockResolvedValueOnce({ ...phone.connection, ...rpc })
+    await session.connect(computer.key)
+    expect(session.useSession.getState().settings.conversationAlerts).toBe(false)
+
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', method: 'conversations.changed', params: { conversation: waitingSquad } }))
+    expect(notices.show).not.toHaveBeenCalled()
+    expect(isListedMobileConversation(session.useSession.getState().conversations[waitingSquad.id]!)).toBe(true)
+
+    // Once approved, live update transitions the member back out of the main list immediately.
+    const resumed: Conversation = { ...waitingSquad, chat: { turn: 'running' } }
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', method: 'conversations.changed', params: { conversation: resumed } }))
+    expect(isListedMobileConversation(session.useSession.getState().conversations[waitingSquad.id]!)).toBe(false)
+
+    // A subsequent reconnect/refresh snapshot omits resolved members and clears them from session state.
+    snapshot = [askingDiscussion]
+    await session.refresh()
+    expect(session.useSession.getState().conversations[waitingSquad.id]).toBeUndefined()
+    expect(isListedMobileConversation(session.useSession.getState().conversations[askingDiscussion.id]!)).toBe(true)
+  })
+
+  it('keeps an open member chat when a refresh no longer lists it, and reads it again', async () => {
+    await session.boot()
+    session.useSession.setState({ computers: [computer] })
+    const phone = link()
+    phone.connection.welcome.features.push('waiting-members')
+    const resumed: Conversation = { ...waitingSquad, chat: { turn: 'idle' } }
+    let snapshot: Conversation[] = [waitingSquad]
+    phone.call.mockImplementation(async (method) => method === 'conversations.list' ? snapshot
+      : method === 'conversations.get' ? resumed
+        : method === 'conversations.watchChat' ? { items: [], before: null } : [])
+    transport.mockResolvedValueOnce(phone.connection)
+    await session.connect(computer.key)
+    try {
+      await session.watch(waitingSquad.id)
+      // Answered, then idle: the snapshot drops it, with no further change to bring it back.
+      snapshot = []
+      await session.refresh()
+      await vi.waitFor(() => expect(session.useSession.getState().conversations[waitingSquad.id]).toEqual(resumed))
+      expect(phone.call).toHaveBeenCalledWith('conversations.get', { id: waitingSquad.id })
+      // Closed, it goes with the next refresh as any member that no longer waits.
+      session.unwatch(waitingSquad.id)
+      await session.refresh()
+      expect(session.useSession.getState().conversations[waitingSquad.id]).toBeUndefined()
+    } finally {
+      await session.disconnect()
+    }
+  })
+
+  it('filters cached members offline and replaces stale waiting cache with the authoritative snapshot on reconnect', async () => {
+    const { isListedMobileConversation } = await import('./listed-conversations')
+    const runningSquad: Conversation = {
+      ...waitingSquad, id: '55555555-5555-4555-8555-555555555555', chat: { turn: 'running' }
+    }
+    const waitingLockedChannel: Conversation = {
+      id: '66666666-6666-4666-8666-666666666666', title: 'Slack ask', titleLocked: false, agent: 'claude',
+      workspacePath: '/work', projectPaths: ['/work'], managedWorkspace: false, sessionId: 's-chan',
+      createdAt: 1, updatedAt: 4,
+      channel: { channelId: '77777777-7777-4777-8777-777777777777', platform: 'slack', asker: 'U1', place: 'C1' },
+      chat: waitingSquad.chat
+    }
+    vi.mocked(readCache).mockResolvedValueOnce({
+      conversations: [waitingSquad, askingDiscussion, runningSquad, waitingLockedChannel],
+      chats: {}
+    })
+    await session.boot()
+    session.useSession.setState({ computers: [computer] })
+
+    // Offline load shows only cached waiting squad/discussion members; non-waiting and locked chats stay hidden.
+    transport.mockRejectedValueOnce(new Error('offline'))
+    await session.connect(computer.key)
+    expect(session.useSession.getState().status).toBe('offline')
+    const offlineListed = Object.values(session.useSession.getState().conversations).filter((each) => isListedMobileConversation(each))
+    expect(offlineListed.map((each) => each.id).sort()).toEqual([waitingSquad.id, askingDiscussion.id].sort())
+
+    // Once back online, the authoritative snapshot drops already-resolved members from cache/state.
+    const online = link()
+    online.connection.welcome.features.push('waiting-members')
+    online.call.mockImplementation(async (method) => method === 'conversations.list' ? [askingDiscussion] : [])
+    transport.mockResolvedValueOnce(online.connection)
+    await session.connect(computer.key)
+    expect(session.useSession.getState().status).toBe('online')
+    expect(online.call).toHaveBeenCalledWith('conversations.list', {
+      includeTasks: true, includeDelegates: true, includeWaitingMembers: true
+    })
+    expect(session.useSession.getState().conversations[waitingSquad.id]).toBeUndefined()
+    expect(session.useSession.getState().conversations[runningSquad.id]).toBeUndefined()
+    expect(session.useSession.getState().conversations[waitingLockedChannel.id]).toBeUndefined()
+    const onlineListed = Object.values(session.useSession.getState().conversations).filter((each) => isListedMobileConversation(each))
+    expect(onlineListed.map((each) => each.id)).toEqual([askingDiscussion.id])
+  })
+})
+
 describe('mobile routine history', () => {
   const routine: RoutineSummary = {
     id: '11111111-1111-4111-8111-111111111111', title: 'Daily', enabled: true, schedule: { kind: 'daily', time: '09:00' },
@@ -270,6 +410,79 @@ describe('mobile routine history', () => {
     expect(await history).toBeNull()
     expect(session.useSession.getState().routines).toBeNull()
     expect(second.call).not.toHaveBeenCalledWith('mobile.routines', {})
+  })
+})
+
+describe('starting a routine run by hand on the phone', () => {
+  const id = '11111111-1111-4111-8111-111111111111'
+
+  async function online(
+    features: string[],
+    access: 'view' | 'operate',
+    call: (method?: string) => Promise<unknown> = async (method) => method === 'routines.runNow' ? { id: 'run' } : []
+  ) {
+    await session.boot()
+    session.useSession.setState({ computers: [computer] })
+    const phone = link()
+    phone.connection.welcome.features.push(...features)
+    phone.connection.welcome.access = access
+    phone.call.mockImplementation(call)
+    transport.mockResolvedValueOnce(phone.connection)
+    await session.connect(computer.key)
+    return phone
+  }
+
+  it('starts one run for a phone that operates', async () => {
+    const phone = await online(['mobile-routine-run'], 'operate')
+    expect(await session.runRoutineNow(id)).toBe(true)
+    expect(phone.call).toHaveBeenCalledWith('routines.runNow', { id })
+    expect(session.useSession.getState().notice).toBeNull()
+  })
+
+  it('starts one run of a paused routine too', async () => {
+    const phone = await online(['mobile-routine-run'], 'operate')
+    session.useSession.setState({ routines: [{ id, title: 'Paused', enabled: false, schedule: { kind: 'manual' }, nextRunAt: null, lastRun: null }] })
+    expect(await session.runRoutineNow(id)).toBe(true)
+    expect(phone.call).toHaveBeenCalledWith('routines.runNow', { id })
+  })
+
+  it('sends nothing from a phone that only views', async () => {
+    const phone = await online(['mobile-routine-run'], 'view')
+    expect(await session.runRoutineNow(id)).toBe(false)
+    expect(phone.call).not.toHaveBeenCalledWith('routines.runNow', { id })
+  })
+
+  it('offers nothing on a computer from before phones could start a run', async () => {
+    const phone = await online(['mobile-routines'], 'operate')
+    expect(await session.runRoutineNow(id)).toBe(false)
+    expect(phone.call).not.toHaveBeenCalledWith('routines.runNow', { id })
+  })
+
+  it('sends one request while the first is unanswered', async () => {
+    const pending = deferred<{ id: string }>()
+    const phone = await online(['mobile-routine-run'], 'operate', (method) => method === 'routines.runNow' ? pending.promise : Promise.resolve([]))
+    const first = session.runRoutineNow(id)
+    await vi.waitFor(() => expect(phone.call).toHaveBeenCalledWith('routines.runNow', { id }))
+    expect(await session.runRoutineNow(id)).toBe(false)
+    pending.resolve({ id: 'run' })
+    expect(await first).toBe(true)
+    expect(phone.call.mock.calls.filter(([method]) => method === 'routines.runNow')).toHaveLength(1)
+  })
+
+  it('tells why core refused a parallel run and lets a later tap through', async () => {
+    // The session was imported after the module reset above, so its RpcError is that instance too.
+    const { RpcError: CurrentRpcError } = await import('@antumi/protocol')
+    let attempts = 0
+    const phone = await online(['mobile-routine-run'], 'operate', async (method) => {
+      if (method !== 'routines.runNow') return []
+      attempts += 1
+      if (attempts === 1) throw new CurrentRpcError('the last run has not ended', -32000, 'previous-running')
+      return { id: 'run' }
+    })
+    expect(await session.runRoutineNow(id)).toBe(false)
+    expect(session.useSession.getState().notice).toBe(t('routineAlreadyRunning'))
+    expect(await session.runRoutineNow(id)).toBe(true)
+    expect(attempts).toBe(2)
   })
 })
 
@@ -454,6 +667,10 @@ describe('saved agents on the phone', () => {
       await session.openAgentHome(profile.id)
       expect(useNavigation.getState().stack.at(-1)).toEqual({ name: 'agent', id: profile.id })
       expect(session.useSession.getState().notice).toBeTruthy()
+      const { RpcError: CurrentRpcError } = await import('@antumi/protocol')
+      phone.call.mockRejectedValueOnce(new CurrentRpcError('这个智能体已归档', -32000, 'profile-archived'))
+      await session.openAgentHome(profile.id)
+      expect(session.useSession.getState().notice).toBe(t('agentArchived'))
       await session.replyToCaller(home.id, profile.id, home.id, 'zod')
       expect(phone.call).toHaveBeenCalledWith('agentCalls.reply', { id: home.id, callId: profile.id, questionId: home.id, answer: 'zod', by: 'user' })
       await session.sendTaskBack(home.id, profile.id, '测试没过')

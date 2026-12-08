@@ -20,9 +20,14 @@ describe('the phone allowlist', () => {
     expect(mobileMayCall('mobile.routines', 'view')).toBe(true)
     expect(mobileMayCall('routines.runs', 'view')).toBe(true)
     expect(MOBILE_NOTIFICATIONS.has('mobile.routinesChanged')).toBe(true)
-    for (const method of ['routines.list', 'routines.create', 'routines.update', 'routines.runNow', 'routines.delete', 'routines.markConversationSeen'] as const) {
+    for (const method of ['routines.list', 'routines.create', 'routines.update', 'routines.delete', 'routines.markConversationSeen'] as const) {
       expect(mobileMayCall(method, 'operate'), method).toBe(false)
     }
+  })
+
+  it('lets a phone that operates start one run of a routine now, and only that phone', () => {
+    expect(mobileMayCall('routines.runNow', 'view')).toBe(false)
+    expect(mobileMayCall('routines.runNow', 'operate')).toBe(true)
   })
 
   it('lets a viewing phone read and nothing more, and keeps settings and terminals off every phone', () => {

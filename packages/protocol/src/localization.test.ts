@@ -50,6 +50,10 @@ describe('Agent presentation', () => {
     }
     expect(agentModeText('codex', 'readOnly', 'en')?.label).toBe('Read only')
     expect(agentModeText('cursor', 'readOnly', 'en')?.label).toBe('Ask')
+    expect(agentModeText('cursor', 'auto', 'zh-CN')?.label).toBe('自动审核')
+    expect(agentModeText('cursor', 'auto', 'en')?.label).toBe('Auto-review')
+    expect(agentModeText('cursor', 'bypass', 'zh-CN')?.label).toBe('全部放行')
+    expect(agentModeText('cursor', 'bypass', 'en')?.label).toBe('Allow everything')
     expect(agentModeText('codex', 'unknown', 'en')).toBeUndefined()
     expect(agentModeText('antigravity', 'auto', 'zh-CN')?.label).toBe('自动判断')
     expect(agentModeText('antigravity', 'plan', 'zh-CN')?.label).toBe('规划')

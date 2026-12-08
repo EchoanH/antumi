@@ -57,7 +57,7 @@ describe('resolveDefaultPermissionMode', () => {
     expect(resolveDefaultPermissionMode('codex', 'auto', startModes('codex', model()))).toEqual({ mode: 'acceptEdits', fallback: true })
     expect(resolveDefaultPermissionMode('claude', 'auto', startModes('claude', model(true)))).toEqual({ mode: 'auto', fallback: false })
     expect(resolveDefaultPermissionMode('claude', 'auto', startModes('claude', model(false)))).toEqual({ mode: 'ask', fallback: true })
-    expect(resolveDefaultPermissionMode('cursor', 'bypass', startModes('cursor', model()))).toEqual({ mode: 'ask', fallback: true })
+    expect(resolveDefaultPermissionMode('cursor', 'bypass', startModes('cursor', model()))).toEqual({ mode: 'bypass', fallback: false })
   })
 
   it('reports when offering auto mode waits on the agent\'s model catalog', () => {

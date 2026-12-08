@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { caretOutside, fileTarget, insertMention, markedRuns, matchConversations, matchProjects, mentionBeside, mentionLabel, mentionQuery, mentionText, pathTarget, placeMention, placeTargets, shiftMentions, writeMentions, writeMentionedText, messageReferences, readMentionedText, type Mention, type MentionTarget } from './chat-mentions'
-import { conversationReference, type Conversation } from '@antumi/protocol'
+import { caretOutside, ENGINE_GROUP, fileTarget, insertMention, markedRuns, matchConversations, matchProjects, matchesMentionAgent, mentionAgentQuery, mentionBeside, mentionGroupName, mentionLabel, mentionQuery, mentionText, partitionMentionAgents, pathTarget, placeMention, placeTargets, shiftMentions, writeMentions, writeMentionedText, messageReferences, readMentionedText, type Mention, type MentionTarget } from './chat-mentions'
+import { conversationReference, type AgentGroup, type Conversation } from '@antumi/protocol'
+import { UNGROUPED } from './agent-groups'
 
 describe('mentionQuery', () => {
   it('reads the @word up to the caret, leaving text to the right untouched', () => {
@@ -292,4 +293,125 @@ it('keeps the exact team identity through serialization and draft restore', () =
   expect(written.text).toContain(`antumi://squad/${id}`)
   const restored = readMentionedText(written.text, written.references)
   expect(restored.mentions[0]?.target).toEqual(value.mentions[0]!.target)
+})
+
+describe('partitionMentionAgents', () => {
+  const group = (id: string, name: string): AgentGroup => ({ id, name, createdAt: 1, updatedAt: 1 })
+  const back = group('g-back', '后端')
+  const front = group('g-front', '前端')
+  const empty = group('g-empty', '空分组')
+  const labels = { ungrouped: '未分组', engine: '外部智能体' }
+  const profiles = [
+    { id: 'p1', name: '审查员', groupId: front.id },
+    { id: 'p2', name: '通用助手', groupId: null },
+    { id: 'p3', name: '审查员', groupId: back.id },
+    { id: 'p4', name: '孤立助手', groupId: 'deleted-group' }
+  ]
+  const direct = [{ agent: 'claude', name: 'Claude Code' }]
+
+  it('keeps a single flat headingless section when there are no groups or no saved agents', () => {
+    expect(partitionMentionAgents(profiles, direct, [], labels)).toEqual([{
+      id: UNGROUPED,
+      label: null,
+      items: [
+        ...profiles.map((item) => ({ kind: 'profile' as const, item })),
+        ...direct.map((item) => ({ kind: 'direct' as const, item }))
+      ]
+    }])
+    expect(partitionMentionAgents([], direct, [front, back], labels)).toEqual([{
+      id: UNGROUPED,
+      label: null,
+      items: direct.map((item) => ({ kind: 'direct' as const, item }))
+    }])
+    expect(partitionMentionAgents([], [], [front], labels)).toEqual([])
+    const loose = [{ id: 'p5', name: '通用助手', groupId: null }]
+    expect(partitionMentionAgents(loose, direct, [front], labels)).toEqual([{
+      id: UNGROUPED,
+      label: null,
+      items: [
+        ...loose.map((item) => ({ kind: 'profile' as const, item })),
+        ...direct.map((item) => ({ kind: 'direct' as const, item }))
+      ]
+    }])
+  })
+
+  it('orders saved agents by sorted groups, puts ungrouped after named groups, and external agents last', () => {
+    const sections = partitionMentionAgents(profiles, direct, [back, empty, front], labels)
+    expect(sections.map((section) => [section.id, section.label, section.items.map((entry) => entry.item.name)])).toEqual([
+      [back.id, '后端', ['审查员']],
+      [front.id, '前端', ['审查员']],
+      [UNGROUPED, '未分组', ['通用助手', '孤立助手']],
+      [ENGINE_GROUP, '外部智能体', ['Claude Code']]
+    ])
+  })
+})
+
+describe('mentionGroupName', () => {
+  it('searches real groups by name, never the ungrouped or external headings', () => {
+    expect(mentionGroupName({ id: 'g-front', label: '前端' })).toBe('前端')
+    expect(mentionGroupName({ id: UNGROUPED, label: 'Ungrouped' })).toBeNull()
+    expect(mentionGroupName({ id: ENGINE_GROUP, label: 'External agent' })).toBeNull()
+  })
+})
+
+describe('matchesMentionAgent', () => {
+  it('matches only by agent name when ungrouped', () => {
+    expect(matchesMentionAgent('审查员', null, '')).toBe(true)
+    expect(matchesMentionAgent('审查员', null, '审查')).toBe(true)
+    expect(matchesMentionAgent('审查员', null, '前端-审查')).toBe(false)
+  })
+
+  it('matches by group name, agent name, and combined group-agent queries without cross-group leakage', () => {
+    expect(matchesMentionAgent('审查员', '前端', '前端')).toBe(true)
+    expect(matchesMentionAgent('审查员', '前端', '审查')).toBe(true)
+    expect(matchesMentionAgent('审查员', '前端', '前端-审查')).toBe(true)
+    expect(matchesMentionAgent('审查员', '前端', '前端/审查')).toBe(true)
+    expect(matchesMentionAgent('审查员', '前端', '前端:审查')).toBe(true)
+    expect(matchesMentionAgent('审查员', '前端', '前端：审查')).toBe(true)
+    expect(matchesMentionAgent('审查员', '前端', '前端 审查')).toBe(true)
+    expect(matchesMentionAgent('审查员', '前端', '前端审查')).toBe(true)
+    expect(matchesMentionAgent('审查员', '前端', '前端-')).toBe(true)
+    expect(matchesMentionAgent('审查员', '前端', '前端 ')).toBe(true)
+    // Distinguishes same-named agents in another group and agents whose own name contains another group name.
+    expect(matchesMentionAgent('审查员', '后端', '前端-审查')).toBe(false)
+    expect(matchesMentionAgent('审查员', '后端', '前端 审查')).toBe(false)
+    expect(matchesMentionAgent('前端适配', '后端', '前端-')).toBe(false)
+    expect(matchesMentionAgent('前端适配', '后端', '前端 ')).toBe(false)
+    expect(matchesMentionAgent('前端适配', '后端', '前端')).toBe(true)
+    // Handles hyphenated and spaced group or agent names case-insensitively.
+    expect(matchesMentionAgent('Code-Reviewer', 'Web-App', 'web-app-code')).toBe(true)
+    expect(matchesMentionAgent('Release Bot', 'Team Ops', 'team ops release')).toBe(true)
+    expect(matchesMentionAgent('CD', 'AB', 'bc')).toBe(false)
+  })
+})
+
+describe('mentionAgentQuery', () => {
+  const groups = ['前端', '后端', 'Team Ops']
+  const candidates = [
+    { name: '审查员', group: '前端' },
+    { name: '架构师', group: '前端' },
+    { name: '审查员', group: '后端' },
+    { name: '发布助手', group: 'Team Ops' }
+  ]
+  const hasMatch = (query: string) => candidates.some((entry) => matchesMentionAgent(entry.name, entry.group, query))
+
+  it('keeps standard mentionQuery behavior when there are no groups or no matching group prefix', () => {
+    expect(mentionAgentQuery('@src done', 9, [], groups, hasMatch)).toBeNull()
+    expect(mentionAgentQuery('@前端 审查', 6, [], [], hasMatch)).toBeNull()
+    expect(mentionAgentQuery('@前端 帮我改代码', 9, [], groups, hasMatch)).toBeNull()
+    expect(mentionAgentQuery('@前端 审查 帮我', 9, [], groups, hasMatch)).toBeNull()
+  })
+
+  it('keeps the menu open across a single space after a known group name and for spaced group names', () => {
+    expect(mentionAgentQuery('@前端 ', 4, [], groups, hasMatch)).toEqual({ start: 0, end: 4, query: '前端 ' })
+    expect(mentionAgentQuery('请看@前端 审查', 8, [], groups, hasMatch)).toEqual({ start: 2, end: 8, query: '前端 审查' })
+    expect(mentionAgentQuery('@Team ', 6, [], groups, hasMatch)).toEqual({ start: 0, end: 6, query: 'Team ' })
+    expect(mentionAgentQuery('@Team Ops 发布', 12, [], groups, hasMatch)).toEqual({ start: 0, end: 12, query: 'Team Ops 发布' })
+  })
+
+  it('ignores word-internal @, cross-line @, and overlaps with existing mentions', () => {
+    expect(mentionAgentQuery('me@前端 审查', 8, [], groups, hasMatch)).toBeNull()
+    expect(mentionAgentQuery('@前端\n审查', 6, [], groups, hasMatch)).toBeNull()
+    expect(mentionAgentQuery('@前端 审查', 6, [{ start: 0, end: 3 }], groups, hasMatch)).toBeNull()
+  })
 })

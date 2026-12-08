@@ -7,6 +7,11 @@ const waitingChat = {
   request: { requestId: 'r1', kind: 'approval', tool: 'Bash', title: 'npm test', decisions: ['allow', 'deny'], open: 1 }
 }
 
+const askingChat = {
+  turn: 'idle',
+  request: { requestId: 'q1', kind: 'question', tool: null, title: 'Confirm?', decisions: [], open: 1, async: true }
+}
+
 const chat = (changes: Record<string, unknown> = {}) => Conversation.parse({
   id: crypto.randomUUID(), title: 'Chat', titleLocked: false, agent: 'codex',
   workspacePath: '/work', projectPaths: [], managedWorkspace: false,
@@ -26,27 +31,26 @@ describe('mobile main conversation list visibility', () => {
     expect(isListedMobileConversation(conversation, status)).toBe(false)
   })
 
-  it('excludes helpers, squad members, group chat members and chat platform conversations', () => {
-    expect(isListedMobileConversation(chat({ helperOf: crypto.randomUUID() }))).toBe(false)
-    expect(isListedMobileConversation(chat({ squadRunId: crypto.randomUUID(), chat: { turn: 'running' } }))).toBe(false)
-    expect(isListedMobileConversation(chat({ squadRunId: crypto.randomUUID(), chat: waitingChat }))).toBe(false)
-    expect(isListedMobileConversation(chat({ discussionId: crypto.randomUUID(), chat: { turn: 'running' } }))).toBe(false)
-    expect(isListedMobileConversation(chat({ discussionId: crypto.randomUUID(), chat: waitingChat }))).toBe(false)
-    expect(isListedMobileConversation(chat({ channel: { channelId: crypto.randomUUID(), platform: 'slack', asker: 'U1', place: 'C1' } }))).toBe(false)
+  it('always excludes helpers, archived conversations and locked chat platform conversations even when waiting', () => {
+    expect(isListedMobileConversation(chat({ helperOf: crypto.randomUUID(), chat: waitingChat }))).toBe(false)
+    expect(isListedMobileConversation(chat({ archivedAt: 10, squadRunId: crypto.randomUUID(), chat: waitingChat }))).toBe(false)
+    expect(isListedMobileConversation(chat({ archivedAt: 10, discussionId: crypto.randomUUID(), chat: waitingChat }))).toBe(false)
+    expect(isListedMobileConversation(chat({ channel: { channelId: crypto.randomUUID(), platform: 'slack', asker: 'U1', place: 'C1' }, chat: waitingChat }))).toBe(false)
   })
 
   it('lists an agent\'s open platform conversations', () => {
     expect(isListedMobileConversation(chat({ channel: { channelId: crypto.randomUUID(), platform: 'slack', asker: 'U1', place: 'C1', open: true } }))).toBe(true)
   })
 
-  it('shows delegated conversations only while they wait on the user', () => {
-    const parent = crypto.randomUUID()
-    expect(isListedMobileConversation(chat({ parentConversationId: parent, chat: { turn: 'running' } }))).toBe(false)
-    expect(isListedMobileConversation(chat({ parentConversationId: parent, chat: { turn: 'idle' } }))).toBe(false)
-    expect(isListedMobileConversation(chat({ parentConversationId: parent, chat: waitingChat }))).toBe(true)
-    expect(isListedMobileConversation(chat({
-      parentConversationId: parent,
-      chat: { turn: 'idle', request: { requestId: 'q1', kind: 'question', tool: null, title: 'Confirm?', decisions: [], open: 1, async: true } }
-    }))).toBe(true)
-  })
+  it.each(['parentConversationId', 'squadRunId', 'discussionId'] as const)(
+    'shows %s members only while they wait on approval or an open async question',
+    (field) => {
+      const owner = crypto.randomUUID()
+      expect(isListedMobileConversation(chat({ [field]: owner, chat: { turn: 'running' } }))).toBe(false)
+      expect(isListedMobileConversation(chat({ [field]: owner, chat: { turn: 'idle' } }))).toBe(false)
+      expect(isListedMobileConversation(chat({ [field]: owner, sessionId: null, chat: waitingChat }))).toBe(false)
+      expect(isListedMobileConversation(chat({ [field]: owner, chat: waitingChat }))).toBe(true)
+      expect(isListedMobileConversation(chat({ [field]: owner, chat: askingChat }))).toBe(true)
+    }
+  )
 })

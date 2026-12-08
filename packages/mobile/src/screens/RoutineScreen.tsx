@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Text, View } from 'react-native'
-import { Clock, MessageSquare } from 'lucide-react-native'
+import { Clock, MessageSquare, Play } from 'lucide-react-native'
 import { useReducedMotion } from 'react-native-reanimated'
 import type { ScheduledRun } from '@antumi/protocol'
 import { Sheet } from '../components/sheet'
@@ -8,7 +8,7 @@ import { Markdown } from '../components/markdown'
 import { Button, EmptyState, ListGroup, ListRow, Muted, Screen } from '../components/ui'
 import { t } from '../i18n'
 import { pop } from '../navigation'
-import { openRoutineConversation, routineRuns, useSession } from '../session'
+import { openRoutineConversation, routineRuns, runRoutineNow, useSession } from '../session'
 import { runError, runStatus, runStatusLabel, runTime } from '../routines'
 import { space, type, useTheme } from '../theme'
 
@@ -21,6 +21,8 @@ export function RoutineScreen({ id }: { id: string }) {
   const conversation = useSession((state) => routine?.conversationId ? state.conversations[routine.conversationId] : undefined)
   const online = useSession((state) => state.status === 'online')
   const welcome = useSession((state) => state.welcome)
+  // A computer from before phones could start one reads as no such action, and does not show it.
+  const runnable = useSession((state) => Boolean(state.welcome?.access === 'operate' && state.welcome.features.includes('mobile-routine-run')))
   const latest = routine?.lastRun
   // Subscribe to changes in the newest run without replacing pages just because another routine
   // changed. The request also belongs to this connection.
@@ -37,6 +39,18 @@ export function RoutineScreen({ id }: { id: string }) {
   const selected = shown?.runs?.find((run) => run.id === selectedId)
   const error = selected ? runError(selected) : null
   const [reload, setReload] = useState(0)
+  const [starting, setStarting] = useState(false)
+
+  // One at a time: the request stays in flight until core answers, either way.
+  const start = async () => {
+    if (starting) return
+    setStarting(true)
+    try {
+      await runRoutineNow(id)
+    } finally {
+      setStarting(false)
+    }
+  }
 
   useEffect(() => {
     if (!request) return
@@ -66,6 +80,7 @@ export function RoutineScreen({ id }: { id: string }) {
   return <Screen title={routine?.title ?? t('routines')} onBack={() => pop()}
     subtitle={routine ? t(routine.conversationMode === 'reuse' ? 'routineReuseConversation' : 'routineNewConversation') : undefined}>
     {conversation ? <Button icon={MessageSquare} label={t('openConversation')} onPress={() => open(conversation.id)} /> : null}
+    {routine && online && runnable ? <Button icon={Play} label={t('routineRunOnce')} busy={starting} onPress={() => void start()} /> : null}
     {!routine && online ? <Muted>{t('routineUnavailable')}</Muted> : null}
     {routine && request && !shown ? <Muted>{t('routineLoadingRuns')}</Muted> : null}
     {shown?.runs === null ? <>

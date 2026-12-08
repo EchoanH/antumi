@@ -254,8 +254,9 @@ function probeLastRequest(
       if (!covers || !step.hasVisibleText) continue
       if (step.hasToolCall) return { status: 'done', requests: null }
       if (gen.responseTokens === null) return { status: 'retry' }
+      const { tpsUnavailable: _removed, ...rest } = last
       const updated = [...context.requests]
-      updated[updated.length - 1] = { ...last, outputTokens: gen.responseTokens }
+      updated[updated.length - 1] = { ...rest, outputTokens: gen.responseTokens }
       return { status: 'done', requests: updated }
     }
     return { status: 'retry' }

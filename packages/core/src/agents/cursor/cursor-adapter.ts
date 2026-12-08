@@ -3,13 +3,20 @@ import path from 'node:path'
 import { cursorTranscripts } from './cursor-transcripts'
 import { parseCursorQuick } from '../../model-metering'
 import { Rejection } from '../../rejection'
-import type { AgentAdapter, AgentStage } from '../agent-adapter'
+import type { AgentAdapter, AgentLaunch, AgentStage } from '../agent-adapter'
 import { CURSOR_MODES, CursorAcp } from './cursor-acp'
 import { cursorCatalog, cursorInstallation, detectCursorCli, requireCursorCli } from './cursor-cli'
 import { cursorMcpReadyFile, cursorMcpServer, prepareCursorMcp, waitForCursorMcp } from './cursor-mcp'
 import { readCursorUsage } from './cursor-usage'
 
 const readyFile = (stage: AgentStage) => cursorMcpReadyFile(stage.sessionsRoot, stage.conversationId, stage.stageId)
+
+const cursorLaunchFlag = (launch: AgentLaunch): '--force' | '--auto-review' | null => {
+  if (launch.planOnly || launch.readOnly || launch.lockdown) return null
+  if (launch.preferred?.permissionMode === 'bypass' && launch.allowBypass) return '--force'
+  if (launch.preferred?.permissionMode === 'auto') return '--auto-review'
+  return null
+}
 
 export const cursor: AgentAdapter = {
   kind: 'cursor',
@@ -27,9 +34,21 @@ export const cursor: AgentAdapter = {
   // skills it loads: every release Antumi runs (2026.10.01 on) has --add-dir. The user's vault is
   // one where the stage may write it; the note on it rides on the first prompt (AcpDriver). So is
   // Antumi's skills bundle, whose .agents/skills it reads; that it could write there is harmless,
-  // as Antumi builds bundles afresh.
-  command: (launch) => ({ command: 'cursor-agent', args: [...[...launch.extraProjects, ...(launch.knowledgeBase?.write ? [launch.knowledgeBase.path] : []), ...(launch.skills ? [launch.skills.dir] : [])].flatMap((dir) => ['--add-dir', dir]), 'acp'] }),
-  permissionModes: Object.keys(CURSOR_MODES),
+  // as Antumi builds bundles afresh. Auto-review / Run Everything are Cursor's global flags before
+  // the acp subcommand.
+  command: (launch) => {
+    const flag = cursorLaunchFlag(launch)
+    return {
+      command: 'cursor-agent',
+      args: [
+        ...(flag ? [flag] : []),
+        ...[...launch.extraProjects, ...(launch.knowledgeBase?.write ? [launch.knowledgeBase.path] : []), ...(launch.skills ? [launch.skills.dir] : [])].flatMap((dir) => ['--add-dir', dir]),
+        'acp'
+      ]
+    }
+  },
+  permissionModes: [...Object.keys(CURSOR_MODES), 'auto', 'bypass'],
+  restartForModes: () => ['auto', 'bypass'],
   // Antumi sets the mode over ACP, so a stage always starts in one Cursor has.
   fallbackMode: 'ask',
   session: { preassignedId: false, folderBound: true, nativeFork: 'none' },

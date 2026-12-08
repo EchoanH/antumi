@@ -9,7 +9,7 @@ import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { DEFAULT_AGENT_CONCURRENCY, hasReadOnlyFence, readOnlyManaged, ownEntry, channelPlatform, coordinates, coordinating, agentMode, answersAttended, delegatesUnattended, heldMode, isHome, agentUpdateMessage, hasAgentUpdateNote, withoutAgentUpdateNote, withoutMessageNotes, scheduledRunMessage, RENEWED_HOME_NOTE, renewedHomeMessage, hasRenewedHomeNote, hasWorkNote, withoutWorkNote, workNoteMessage, hasMemoryUpdateNote, memoryUpdateMessage, type KnownMemory, type MemoryChanges, branchSwitchMessage, delegationWritingMessage, withoutDelegationWritingNote, chatReferencesFor, chatReferencesIn, canHaveHelper, helperAllowsMode, isHelper, agentDescriptor, agentSupportsReadOnly, modelPrice, providerEndpoint, type CostBaseline, canAddConversationProject, checkEditAdditionalProjects, checkSwitchBranch, handoffMessage, isPlanApproval, parseHandoffMessage, MAX_TASK_REPOS, type AgentKind, type ChatCatalog, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatSettings, type CommitPushResult, type CommitResult, type PushResult, type Conversation, type ConversationMessage, type ConversationSearchHit, type ConversationStage, type FileDiff, type FolderChanges, type ProjectBranches, type ProjectHead, type ChatDecision, type KnowledgeBase, type TaskSource, type UnattendedMode, type ChatPermissionMode, needsCatalogForMode, startModes, unattendedPermission, isAntumiRequest , PROCESS_OWNER_ENV, processOwner, parseProcessOwner } from '@antumi/protocol'
 import type { DaemonEvent, SessionInfo } from '@antumi/protocol/node'
-import { AGENT_CALL_TOOLS, ALLOW_SITE_ALWAYS, CHANNEL_MCP_SERVER_NAME, MEMORY_NOTE_TOOL, SQUAD_CALL_TOOLS, canReuseConversation, forChannels, isLocked, DEFAULT_ACCOUNT, plainTeamMentions, type ConversationChannel, type ConversationConfiguration, type TaskLaunchOptions } from '@antumi/protocol'
+import { AGENT_CALL_TOOLS, ALLOW_SITE_ALWAYS, CHANNEL_MCP_SERVER_NAME, MEMORY_NOTE_TOOL, SQUAD_CALL_TOOLS, canReuseConversation, conversationAsking, conversationWaiting, forChannels, isLocked, DEFAULT_ACCOUNT, plainTeamMentions, type ConversationChannel, type ConversationConfiguration, type TaskLaunchOptions } from '@antumi/protocol'
 import { channelPrompt, openChannelNote } from './channel-prompt'
 import type { RunMeasure } from './agent-run-store'
 import type { AttachmentStore } from './attachment-store'
@@ -631,13 +631,28 @@ export class ConversationService {
   }
 
   // Task summaries are opt-in; older clients expect only free conversations. A group chat's members
-  // are never listed: a client that does not know group chats would show them as its own. Nor is
-  // one locked down for a chat platform's asker, which is not the user's to speak in.
-  list(includeTasks = false, includeSquads = false, includeDelegates = false): Conversation[] {
-    return this.store.list().filter((conversation) => this.listed(conversation, includeTasks, includeSquads, includeDelegates)).map((conversation) => this.withChat(conversation))
+  // are listed only where asked for while they wait (includeWaitingMembers): a client that does not
+  // know group chats would show them as its own. One locked down for a chat platform's asker never
+  // is: it is not the user's to speak in.
+  // includeWaitingMembers additionally returns non-archived squad, group chat or delegated members
+  // currently waiting on the user, matching waitingCount without querying SQLite for idle history.
+  list(includeTasks = false, includeSquads = false, includeDelegates = false, includeWaitingMembers = false): Conversation[] {
+    return this.store.list().flatMap((conversation) => {
+      if (this.listed(conversation, includeTasks, includeSquads, includeDelegates)) return [this.withChat(conversation)]
+      if (!includeWaitingMembers || !this.waitingMember(conversation, includeTasks)) return []
+      const decorated = this.withChat(conversation)
+      return conversationWaiting(decorated) || conversationAsking(decorated) ? [decorated] : []
+    })
   }
   private listed(conversation: Conversation, includeTasks = false, includeSquads = false, includeDelegates = false): boolean {
     return (includeTasks || !conversation.taskId) && !isHelper(conversation) && !conversation.discussionId && !isLocked(conversation) && (includeSquads || !conversation.squadRunId) && (includeDelegates || !conversation.parentConversationId)
+  }
+  private waitingMember(conversation: Conversation, includeTasks: boolean): boolean {
+    if (conversation.sessionId === null || conversation.archivedAt != null) return false
+    if (isHelper(conversation) || isLocked(conversation) || (!includeTasks && conversation.taskId)) return false
+    if (!conversation.squadRunId && !conversation.discussionId && !conversation.parentConversationId) return false
+    const turn = this.chats.activity(conversation.id)
+    return turn === 'awaiting' || (turn === 'idle' && this.chats.request(conversation.id)?.async === true)
   }
   // The listed conversations opened for an issue, with what watching its comments reads of each.
   // That asks on every change, so it gets neither the others nor the chat state `list` reads.

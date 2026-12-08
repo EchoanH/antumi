@@ -320,7 +320,7 @@ describe('each developer in its own mode', () => {
 
   it('settles each as core does: the saved agent\'s mode, else its own, else the one its agent asks least in', () => {
     expect(squadMemberModes(team, { [careful.id]: careful }, () => null, () => false).map(({ member, mode }) => [member.name, mode])).toEqual([
-      ['Claude', 'bypass'], ['Cursor', 'ask'], ['Careful', 'acceptEdits']
+      ['Claude', 'bypass'], ['Cursor', 'bypass'], ['Careful', 'acceptEdits']
     ])
   })
 
@@ -330,7 +330,7 @@ describe('each developer in its own mode', () => {
     const rpc: RpcConnection = { ...client, features: ['squads', 'squad-member-modes'], close: () => {}, closed: new Promise(() => {}) }
     useCore.setState({ rpc, tasks: { [pending.id]: pending }, squads: { [team.id]: team }, agentProfiles: { [careful.id]: careful } })
     const launch = renderToStaticMarkup(createElement(SquadLaunchDialog, { task: pending, onSingle: () => {} }))
-    expect(launch).toContain('Claude 全部放行 · Cursor 逐项确认 · Careful 自动接受编辑')
+    expect(launch).toContain('Claude 全部放行 · Cursor 全部放行 · Careful 自动接受编辑')
     expect(launch).toContain('>去修改团队</button>')
     expect(launch).not.toContain('aria-label="开发权限：')
     void launchSquadTask({ taskId: pending.id, squadId: team.id, mode: null, plan: null, planning: false })

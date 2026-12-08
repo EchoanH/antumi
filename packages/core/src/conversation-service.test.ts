@@ -39,7 +39,7 @@ import { UsageLimitResumes } from './usage-limit-resume'
 import { CredentialStore } from './credential-store'
 import { ModelProviderStore } from './model-providers'
 import type { Conversation, ModelProviderInput } from '@antumi/protocol'
-import { agentDescriptor, AgentProfile, ALLOW_SITE_ALWAYS, branchSwitchMessage, ChatItem, parseProcessOwner, PROCESS_OWNER_ENV } from '@antumi/protocol'
+import { agentDescriptor, AgentProfile, ALLOW_SITE_ALWAYS, branchSwitchMessage, ChatItem, parseProcessOwner, PROCESS_OWNER_ENV, PROTOCOL_VERSION } from '@antumi/protocol'
 import { MAX_FRAME_BYTES } from '@antumi/protocol/mobile'
 import * as chatCatalog from './chat-catalog'
 import { codex } from './agents/codex/codex-adapter'
@@ -4782,6 +4782,93 @@ describe('ConversationService', () => {
     expect(await service.unattendedStartMode('kiro', 'acceptEdits')).toBe('acceptEdits')
     expect(await service.unattendedStartMode('hermes', 'bypass')).toBe('auto')
     expect(await service.unattendedStartMode('claude', 'bypass')).toBe('bypass')
+  })
+
+  it('lists waiting squad, group chat and delegated members only when asked, without leaking non-waiting, archived, helper or locked ones', async () => {
+    service.setCapacity({ maxConcurrentAgents: 20, agentConcurrency: { claude: 20, codex: 20 } }, () => {})
+    service.setChannelTools({ mcp: () => ({ command: 'node', args: ['mcp.mjs'] }), tools: () => ['project_read'] })
+    const profile = AgentProfile.parse({ id: randomUUID(), name: 'Agent', agent: 'claude', archivedAt: null, createdAt: 1, updatedAt: 1 })
+    const askApproval = (sessionId: string, requestId: string) => daemon.emit(sessionId, {
+      type: 'control_request', request_id: requestId,
+      request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'npm test' }, tool_use_id: `tool-${requestId}` }
+    })
+
+    const plain = await service.create('claude', [root])
+    const openChannel = await service.create('claude', [root], false, {
+      profile, channel: { channelId: randomUUID(), platform: 'slack', asker: 'U1', place: 'C1', open: true }
+    })
+    const lockedChannel = await service.create('claude', [], undefined, {
+      profile, channel: { channelId: randomUUID(), platform: 'slack', asker: 'U2', place: 'C2' }
+    })
+    const helper = await service.create('claude', [], false, { helperOf: plain.id })
+    const delegateWaiting = await service.create('claude', [root], false, { profile, parentId: plain.id, callId: randomUUID() })
+    const delegateIdle = await service.create('claude', [root], false, { profile, parentId: plain.id, callId: randomUUID() })
+    const squadWaiting = await service.create('claude', [root], false, {}, null, randomUUID(), null, { runId: randomUUID(), readOnly: false })
+    const squadRunning = await service.create('claude', [root], false, {}, null, randomUUID(), null, { runId: randomUUID(), readOnly: false })
+    const squadArchived = await service.create('claude', [root], false, {}, null, randomUUID(), null, { runId: randomUUID(), readOnly: false })
+    const discussionIdle = await service.create('claude', [root], false, {}, null, randomUUID(), { id: randomUUID(), title: 'Idle member' })
+    const discussionAsking = await codexOpens(service.create('codex', [root], false, {}, null, randomUUID(), { id: randomUUID(), title: 'Asking member' }))
+
+    daemon.reply = () => {}
+    await service.send(squadRunning.id, 'keep working')
+    await service.send(squadWaiting.id, 'run checks')
+    await service.send(squadArchived.id, 'archived work')
+    await service.send(delegateWaiting.id, 'subtask')
+    await service.send(helper.id, 'help')
+    await service.send(lockedChannel.id, 'channel ask')
+    await service.send(discussionAsking.id, 'check release')
+    await settle()
+    // Keep lockedChannel genuinely awaiting (deferring auto-refusal) to prove locked chats never leak.
+    const deferLockedRefusal = vi.spyOn(service, 'respond').mockRejectedValueOnce(new Error('deferred'))
+    askApproval(lockedChannel.sessionId!, 'req-locked')
+    deferLockedRefusal.mockRestore()
+    askApproval(helper.sessionId!, 'req-helper')
+    askApproval(delegateWaiting.sessionId!, 'req-delegate')
+    askApproval(squadWaiting.sessionId!, 'req-squad')
+    askApproval(squadArchived.sessionId!, 'req-archived')
+    store.setArchived(squadArchived.id, true)
+    daemon.emit(discussionAsking.sessionId!, { method: 'turn/started', params: { threadId: 'thread-1', turn: { id: 'turn-1' } } })
+    daemon.emit(discussionAsking.sessionId!, {
+      method: 'item/completed',
+      params: { threadId: 'thread-1', turnId: 'turn-1', item: { type: 'agentMessage', id: 'ask-1', text: 'Ship now?\n- Yes\n- No', delivery: 'async', questions: [{ title: 'Ship now?', options: ['Yes', 'No'] }] } }
+    })
+    daemon.emit(discussionAsking.sessionId!, { method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-1', status: 'completed' } } })
+
+    expect(service.get(lockedChannel.id).chat?.turn).toBe('awaiting')
+    expect(service.get(helper.id).chat?.turn).toBe('awaiting')
+    expect(service.get(squadArchived.id).chat?.turn).toBe('awaiting')
+    expect(service.get(squadWaiting.id).chat?.turn).toBe('awaiting')
+    expect(service.get(delegateWaiting.id).chat?.turn).toBe('awaiting')
+    expect(service.get(discussionAsking.id).chat).toMatchObject({ turn: 'idle', request: { async: true } })
+
+    const ids = (items: Conversation[]) => items.map((each) => each.id).sort()
+    await withLimits(async (limits) => {
+      const rpc = chatRpc(limits)
+      expect((await rpc['system.hello']({ protocolVersion: PROTOCOL_VERSION }, connection)).features).toContain('waiting-members')
+
+      // Legacy callers omitting includeWaitingMembers see no squad or group chat members.
+      expect(ids(await rpc['conversations.list']({ includeTasks: true, includeDelegates: true }, connection)))
+        .toEqual([plain.id, openChannel.id, delegateWaiting.id, delegateIdle.id].sort())
+
+      // includeWaitingMembers with includeDelegates adds waiting squad and group chat members only,
+      // while skipping SQLite hydration for idle non-waiting members.
+      const readOptions = vi.spyOn(store, 'chatOptions')
+      const mobileSnapshot = await rpc['conversations.list']({ includeTasks: true, includeDelegates: true, includeWaitingMembers: true }, connection)
+      expect(ids(mobileSnapshot))
+        .toEqual([plain.id, openChannel.id, delegateWaiting.id, delegateIdle.id, squadWaiting.id, discussionAsking.id].sort())
+      expect(readOptions).not.toHaveBeenCalledWith(discussionIdle.id)
+      expect(readOptions).not.toHaveBeenCalledWith(squadRunning.id)
+      readOptions.mockRestore()
+
+      // Without includeDelegates, includeWaitingMembers also includes only waiting delegated members.
+      expect(ids(await rpc['conversations.list']({ includeTasks: true, includeWaitingMembers: true }, connection)))
+        .toEqual([plain.id, openChannel.id, delegateWaiting.id, squadWaiting.id, discussionAsking.id].sort())
+
+      // Once the approval is answered, the squad member drops out of the snapshot again.
+      await service.respond(squadWaiting.id, 'req-squad', { decision: 'allow' })
+      expect(ids(await rpc['conversations.list']({ includeTasks: true, includeDelegates: true, includeWaitingMembers: true }, connection)))
+        .toEqual([plain.id, openChannel.id, delegateWaiting.id, delegateIdle.id, discussionAsking.id].sort())
+    })
   })
 
 })

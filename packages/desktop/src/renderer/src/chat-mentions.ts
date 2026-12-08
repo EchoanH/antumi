@@ -1,7 +1,12 @@
 import { t } from './i18n'
-import { agentDescriptor, chatReferencesFor, conversationReference, type ChatReference, type ChatReferenceTarget, type AgentKind, type Conversation, type ProjectFileMatch } from '@antumi/protocol'
+import { agentDescriptor, chatReferencesFor, conversationReference, type AgentGroup, type ChatReference, type ChatReferenceTarget, type AgentKind, type Conversation, type ProjectFileMatch } from '@antumi/protocol'
+import { UNGROUPED, groupSections } from './agent-groups'
 
 const MAX_PROJECTS = 8
+// Section id for direct external agents alongside saved agent groups; UUIDs never collide with it.
+export const ENGINE_GROUP = 'engine'
+const GROUP_QUERY_SEPARATORS = /[\s\-/:：]+/g
+const GROUP_QUERY_SPLIT = /[\s\-/:：]+/
 // What a copy out of the input carries beside its text: the mentions in it.
 export const CLIPBOARD_TYPE = 'application/x-antumi-references'
 
@@ -233,4 +238,108 @@ export function matchConversations(conversations: readonly Conversation[], query
     && `${conversation.title} ${conversation.id} ${agentDescriptor(conversation.agent).label} ${agentDescriptor(conversation.agent, 'en').label} ${conversation.projectPaths.join(' ')}`.toLocaleLowerCase().includes(needle))
     .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
     .slice(0, 50)
+}
+
+export type MentionAgentItem<P, D> =
+  | { kind: 'profile'; item: P }
+  | { kind: 'direct'; item: D }
+
+export type MentionAgentSection<T> = {
+  id: string
+  label: string | null
+  items: T[]
+}
+
+// Group saved agents under their groups (sorted by name, ungrouped last) and external agents
+// under their own section. When none of the saved agents is in a group, return one flat section
+// with no heading so the menu stays identical to before.
+export function partitionMentionAgents<P extends { groupId?: string | null }, D>(
+  profiles: readonly P[],
+  direct: readonly D[],
+  groups: readonly AgentGroup[],
+  labels: { ungrouped: string; engine: string }
+): MentionAgentSection<MentionAgentItem<P, D>>[] {
+  const grouped = groupSections(profiles, (profile) => profile.groupId, groups, labels.ungrouped)
+  if (!grouped.some((section) => section.id !== UNGROUPED)) {
+    const items: MentionAgentItem<P, D>[] = [
+      ...profiles.map((item): MentionAgentItem<P, D> => ({ kind: 'profile', item })),
+      ...direct.map((item): MentionAgentItem<P, D> => ({ kind: 'direct', item }))
+    ]
+    return items.length > 0 ? [{ id: UNGROUPED, label: null, items }] : []
+  }
+  const sections: MentionAgentSection<MentionAgentItem<P, D>>[] = grouped.map((section) => ({
+    id: section.id,
+    label: section.label,
+    items: section.items.map((item): MentionAgentItem<P, D> => ({ kind: 'profile', item }))
+  }))
+  if (direct.length > 0) {
+    sections.push({
+      id: ENGINE_GROUP,
+      label: labels.engine,
+      items: direct.map((item): MentionAgentItem<P, D> => ({ kind: 'direct', item }))
+    })
+  }
+  return sections
+}
+
+// The name a section is searched by: a real group's, never the ungrouped or external headings,
+// which would match nearly every row on a single letter.
+export function mentionGroupName(section: Pick<MentionAgentSection<unknown>, 'id' | 'label'>): string | null {
+  return section.id === UNGROUPED || section.id === ENGINE_GROUP ? null : section.label
+}
+
+// Match an agent by its name, its group's name, or both separated by space, -, / or :
+// (e.g. "前端", "前端-审查", "前端 审查"). Without a group label, only the agent's name matches.
+export function matchesMentionAgent(name: string, groupLabel: string | null, query: string): boolean {
+  if (query.trim() === '') return true
+  const raw = query.trimStart().toLocaleLowerCase()
+  const nameLower = name.toLocaleLowerCase()
+  if (nameLower.includes(raw)) return true
+  if (!groupLabel) return false
+  const groupLower = groupLabel.toLocaleLowerCase()
+  if (groupLower.includes(raw)) return true
+  if (raw.startsWith(groupLower) && nameLower.includes(raw.slice(groupLower.length).trim())) return true
+  for (const match of raw.matchAll(GROUP_QUERY_SEPARATORS)) {
+    const index = match.index
+    if (index === undefined) continue
+    const groupPart = raw.slice(0, index).trim()
+    const namePart = raw.slice(index + match[0].length).trim()
+    if (!groupPart || !groupLower.includes(groupPart)) continue
+    if (namePart === '' || nameLower.includes(namePart)) return true
+    const tokens = namePart.split(GROUP_QUERY_SPLIT).filter(Boolean)
+    if (tokens.length > 0 && tokens.every((token) => nameLower.includes(token))) return true
+  }
+  return false
+}
+
+// Extends mentionQuery to allow a space after an existing agent group name (e.g. "@前端 审查" or
+// a group name that itself holds spaces) while keeping ordinary "@word next" prose closed.
+export function mentionAgentQuery(
+  text: string,
+  caret: number,
+  mentions: readonly Pick<Mention, 'start' | 'end'>[],
+  groupNames: readonly string[],
+  hasMatch: (query: string) => boolean
+): MentionRange | null {
+  const plain = mentionQuery(text, caret, mentions)
+  if (plain || groupNames.length === 0) return plain
+  const end = Math.max(0, Math.min(caret, text.length))
+  const before = text.slice(0, end)
+  const lineStart = before.lastIndexOf('\n') + 1
+  const at = before.lastIndexOf('@')
+  if (at < lineStart) return null
+  if (at > 0 && /[\w.-]/.test(before[at - 1] ?? '')) return null
+  const query = before.slice(at + 1)
+  if (!query || !/\s/.test(query)) return null
+  if (mentions.some((mention) => mention.start < end && mention.end > at)) return null
+  const queryLower = query.toLocaleLowerCase()
+  const names = [...groupNames].sort((a, b) => b.length - a.length)
+  const matchesGroupPrefix = names.some((groupName) => {
+    const groupLower = groupName.toLocaleLowerCase()
+    if (groupLower.startsWith(queryLower)) return true
+    if (queryLower.startsWith(`${groupLower} `)) return !/\s/.test(queryLower.slice(groupLower.length + 1))
+    return false
+  })
+  if (!matchesGroupPrefix || !hasMatch(query)) return null
+  return { start: at, end, query }
 }

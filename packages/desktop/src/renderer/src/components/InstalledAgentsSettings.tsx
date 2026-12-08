@@ -271,6 +271,7 @@ function AgentRow({ kind, check, enabled, last }: { kind: AgentKind; check: Envi
 // One Antumi can run but this machine does not have: dimmed, with what to type to install it.
 function MissingAgentRow({ kind, installation }: { kind: AgentKind; installation?: AgentCliInstallation }) {
   const environment = agentDescriptor(kind, getLocale()).environment
+  const windows = useCore((s) => s.rpc?.home?.windows)
   // An installation is offered without the application too, for a runtime Antumi downloads itself.
   const appFound = useCore((s) => s.environment?.detectedAgents?.some((each) => each.id === kind && each.locations.some((location) => location.source === 'application')) ?? false)
   const [opening, setOpening] = useState(false)
@@ -307,6 +308,13 @@ function MissingAgentRow({ kind, installation }: { kind: AgentKind; installation
           <details className="agent-cli-details">
             <summary>{t('InstalledAgentsSettings.details')}</summary>
             <Fix label={t('agentCli.orRunInTerminal')} command={installation.command} />
+          </details>
+        )}
+        {kind === 'zcode' && windows && (
+          <details className="agent-cli-details">
+            <summary>{t('InstalledAgentsSettings.zcodeCustomInstall')}</summary>
+            <p className="settings-row-description">{t('InstalledAgentsSettings.zcodeJunctionHelp')}</p>
+            <Fix label={t('InstalledAgentsSettings.zcodeJunctionCommand')} command={String.raw`mklink /J "%LOCALAPPDATA%\Programs\ZCode" "D:\Apps\ZCode"`} />
           </details>
         )}
       </div>

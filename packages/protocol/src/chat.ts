@@ -278,7 +278,10 @@ export const ChatModelRequest = z.object({
   // Epoch ms when visible assistant body text finished streaming; null when not observed.
   streamEndedAt: z.number().nullable(),
   // Visible-text output tokens for this request; null when unavailable or inseparable from tool/thinking tokens.
-  outputTokens: z.number().int().nonnegative().nullable()
+  outputTokens: z.number().int().nonnegative().nullable(),
+  // The agent's output usage for this request, which may include tool calls or reasoning.
+  reportedOutputTokens: z.number().int().nonnegative().optional().catch(undefined),
+  tpsUnavailable: z.enum(['tool-only', 'mixed-with-tools', 'no-text-stream', 'no-stream-duration', 'no-text-tokens']).optional().catch(undefined)
 })
 export type ChatModelRequest = z.infer<typeof ChatModelRequest>
 

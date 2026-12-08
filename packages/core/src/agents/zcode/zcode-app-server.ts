@@ -1128,6 +1128,7 @@ export class ZCodeAppServer implements ChatDriver {
     if (state === 'completed' && turn.requests.length === 1) {
       const only = turn.requests[0]
       if (only) {
+        if (output > 0) only.reportedOutputTokens = output
         only.outputTokens = visibleOutputTokens({
           totalOutput: output > 0 ? output : undefined,
           hadThinking: only.hadThinking,
@@ -1135,9 +1136,8 @@ export class ZCodeAppServer implements ChatDriver {
         })
       }
     }
-    const liveRequests = turn.sawRowDelta && turn.requests.length > 0
-      ? turn.requests.map(finalizeRequestDraft)
-      : undefined
+    const liveRequests = turn.requests.length > 0 && (turn.sawRowDelta || turn.requests.some((request) => request.reportedOutputTokens !== undefined))
+      ? turn.requests.map(finalizeRequestDraft) : undefined
     const id = `turn:${turn.ref}`
     this.items.put({
       id,

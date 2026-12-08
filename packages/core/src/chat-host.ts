@@ -174,6 +174,8 @@ function requestsChanged(before: readonly ChatModelRequest[], after: readonly Ch
       || req.firstTextAt !== next.firstTextAt
       || req.streamEndedAt !== next.streamEndedAt
       || req.outputTokens !== next.outputTokens
+      || req.reportedOutputTokens !== next.reportedOutputTokens
+      || req.tpsUnavailable !== next.tpsUnavailable
   })
 }
 

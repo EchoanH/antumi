@@ -1,4 +1,4 @@
-import { AgentProfileFields, DiscussionPresetFields, SquadMember, type AgentProfile, type DiscussionPreset, type Squad, type SquadFields } from '@antumi/protocol'
+import { AgentProfileFields, DiscussionPresetFields, RoutineFields, SquadMember, type AgentProfile, type DiscussionPreset, type Routine, type Squad, type SquadFields } from '@antumi/protocol'
 import { t } from './i18n'
 
 const MemberFields = SquadMember.omit({ profile: true })
@@ -41,5 +41,20 @@ export function discussionPresetCopySeed(preset: DiscussionPreset, presets: read
     ...preset,
     name: copyName(preset.name, presets, 200),
     members: preset.members.map((member) => ({ ...member }))
+  })
+}
+
+// A copy starts as a new routine: it keeps the instruction and schedule, while core gives it its
+// own id, conversation and enabled state.
+export function routineCopySeed(routine: Routine, routines: readonly Routine[]): RoutineFields {
+  return RoutineFields.parse({
+    title: copyName(routine.title, routines.map((each) => ({ name: each.title })), 200),
+    schedule: routine.schedule.kind === 'weekly' ? { ...routine.schedule, days: [...routine.schedule.days] } : { ...routine.schedule },
+    target: {
+      ...routine.target,
+      projectPaths: [...routine.target.projectPaths],
+      ...(routine.target.images ? { images: [...routine.target.images] } : {})
+    },
+    ...(routine.conversationMode ? { conversationMode: routine.conversationMode } : {})
   })
 }

@@ -122,7 +122,7 @@ export function ConversationsScreen() {
     ])
   }
   const [recentShown, setRecentShown] = useState(RECENT)
-  // A delegated member is reached from its caller's chat, but listed while it waits on the user.
+  // Managed members (delegated, squad, group chat) are listed only while they wait on the user.
   const visible = useMemo(() => Object.values(conversations).filter((conversation) =>
     isListedMobileConversation(conversation, conversation.taskId ? tasks[conversation.taskId]?.status : undefined)), [conversations, tasks])
   const routineIds = useMemo(() => new Set(routines?.map((routine) => routine.id)), [routines])
