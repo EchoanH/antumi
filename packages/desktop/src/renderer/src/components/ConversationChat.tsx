@@ -9,7 +9,7 @@ import { Fragment, createContext, useCallback, useContext, useEffect, useId, use
 import { agentDescriptor, CODEX_IMAGE_GENERATION, cursorProviderError, isBrowserTool, isLocked, isPlanApproval, isPreviewTool, chatReferencesIn, parseHandoffMessage, scheduledRunIn, toolImagePath, type AgentKind, type ChatItem, type Conversation, type ConversationStage } from '@antumi/protocol'
 import { ChatBrowserTabs, firstBrowserCall, shouldOpenBrowser, useWatchBrowserTabs } from '../browser-state'
 import { ChatBrowserCard, ChatBrowserRun, ChatShotCard } from './ChatBrowserCard'
-import { chatBlocks, disclosuresOfTools, finalReplies, itemKey, pathShortener, prependChatPage, previousTodos, saidText, stageAgents, thoughtDurations, timeline, useChat, type ChatBlock, type TimelineEntry, type TurnAgent, type TurnFile } from '../chat-state'
+import { chatBlocks, chatPageCursor, olderChatParams, disclosuresOfTools, finalReplies, itemKey, pathShortener, prependChatPage, previousTodos, saidText, stageAgents, thoughtDurations, timeline, useChat, type ChatBlock, type TimelineEntry, type TurnAgent, type TurnFile } from '../chat-state'
 import { DelegationRequests } from './AgentRequests'
 import { TaskCallCard, TaskReviews } from './TaskCalls'
 import { useTaskCalls } from '../task-calls'
@@ -1121,9 +1121,9 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
     const load = async (): Promise<ChatHistoryResult> => {
       const before = useChat.getState()[id]?.before
       if (!before) return 'done'
-      const older = await perform((connection) => connection.call('conversations.chatItems', { id, before }))
+      const older = await perform((connection) => connection.call('conversations.chatItems', { id, ...olderChatParams(before) }))
       if (!useChat.getState()[id]) return 'done'
-      if (!older || older.before === before) return 'failed'
+      if (!older || chatPageCursor(older) === before) return 'failed'
       pinned.current = false
       olderLoaded.current = true
       prependChatPage(id, older)

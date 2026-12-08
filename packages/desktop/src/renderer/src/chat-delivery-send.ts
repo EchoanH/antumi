@@ -1,6 +1,6 @@
 import { acknowledgeChatDeliveries, deliverChatMessage, reconcileChatSendAttempt, useChatDeliveries } from './chat-deliveries'
 import { acknowledgeInitialMessage, reconcileInitialSendAttempt, useInitialMessages } from './initial-messages'
-import { prependChatPage, receiveChatItems, useChat } from './chat-state'
+import { chatPageCursor, olderChatParams, prependChatPage, receiveChatItems, useChat, watchChatParams } from './chat-state'
 import { DECLINED, useCore, withProjectTrust } from './core-store'
 import { t } from './i18n'
 
@@ -40,7 +40,8 @@ export async function synchronizeChatDelivery(id: string, ref: string): Promise<
   const initial = useInitialMessages.getState()[id]
   const attempt = ordinary?.attempt ?? (initial?.ref === ref ? initial.attempt : undefined)
   const delivery = attempt && rpc.features.includes('chat-send-attempt') ? { ref, attempt } : undefined
-  const watched = await rpc.call('conversations.watchChat', { id, ...(delivery ? { delivery } : {}) })
+  // As limited as the page shown: items it does not hold would join it at the end, out of order.
+  const watched = await rpc.call('conversations.watchChat', { ...watchChatParams(rpc, id), ...(delivery ? { delivery } : {}) })
   if (useCore.getState().rpc !== rpc) return
   const { deliveryStatus } = watched
   if (delivery && deliveryStatus && deliveryStatus !== 'uncertain') {
@@ -60,9 +61,10 @@ export async function synchronizeChatDelivery(id: string, ref: string): Promise<
     const accepted = page.items.some((item) =>
       (item.kind === 'user' && item.id === `u:${ref}` && item.delivery === 'submitted') ||
       (item.kind === 'state' && item.queue.some((entry) => entry.ref === ref)))
-    if (accepted || !page.before) return
-    from = page.before
-    page = await rpc.call('conversations.chatItems', { id, before: from })
-    if (page.before === from) return
+    const cursor = chatPageCursor(page)
+    if (accepted || !cursor) return
+    from = cursor
+    page = await rpc.call('conversations.chatItems', { id, ...olderChatParams(from) })
+    if (chatPageCursor(page) === from) return
   }
 }

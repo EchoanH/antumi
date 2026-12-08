@@ -902,6 +902,45 @@ describe('ConversationService', () => {
     })
   })
 
+  it('pages through a stage a limit cut short, from where it was cut', async () => {
+    await withLimits(async (limits) => {
+      const chat = await service.create('claude', [], false, { deferStart: true })
+      const state = ChatItem.parse({
+        id: 'state', stageId: '', revision: 0, at: 0, kind: 'state',
+        permissionMode: 'default', permissionModes: ['default'],
+        model: null, models: [], effort: null, context: null, todos: [], activity: null, queued: null
+      })
+      const importStage = (ids: string[]) => {
+        service.importStage(chat.id, 'claude', null, {
+          entries: [
+            { at: 0, item: state },
+            ...ids.map((id, at) => ({ at: at + 1, item: { id, stageId: '', revision: 0, at: at + 1, kind: 'assistant' as const, text: id, streaming: false } }))
+          ],
+          messages: []
+        })
+        return service.stages(chat.id).at(-1)!.id
+      }
+      const old = importStage(['o1', 'o2', 'o3'])
+      const latest = importStage(['l1', 'l2', 'l3', 'l4', 'l5'])
+      const rpc = chatRpc(limits)
+      const ids = (items: ChatItem[]) => items.filter((item) => item.kind !== 'state').map((item) => item.id)
+
+      const first = await rpc['conversations.watchChat']({ id: chat.id, limit: 2 }, connection)
+      expect(ids(first.items)).toEqual(['l4', 'l5'])
+      expect(first).toMatchObject({ truncated: true, resume: { stage: latest, item: 'l4' } })
+
+      // The rest of the stage cut short, then the stage before it.
+      const second = await rpc['conversations.chatItems']({ id: chat.id, before: latest, beforeItem: 'l4', limit: 5 }, connection)
+      expect(ids(second.items)).toEqual(['o3', 'l1', 'l2', 'l3'])
+      expect(second).toMatchObject({ before: null, truncated: true, resume: { stage: old, item: 'o3' } })
+
+      const last = await rpc['conversations.chatItems']({ id: chat.id, before: old, beforeItem: 'o3' }, connection)
+      expect(ids(last.items)).toEqual(['o1', 'o2'])
+      expect(last).toMatchObject({ before: null })
+      expect(last.resume).toBeUndefined()
+    })
+  })
+
   it('reconciles a particular send attempt by ref across stages and paginated history', async () => {
     await withLimits(async (limits) => {
       const chat = await service.create('claude', [], false, { title: 'Delivery evidence' })

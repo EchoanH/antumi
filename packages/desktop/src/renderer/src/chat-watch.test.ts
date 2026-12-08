@@ -1,19 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { createRpcClient } from '@antumi/protocol'
-import { useChat } from './chat-state'
+import { olderChatParams, useChat } from './chat-state'
 import { holdChat } from './chat-watch'
 
 // A client whose core answers a watch with an empty page, and remembers what it was asked.
-function fakeRpc() {
+function fakeRpc(features: string[] = [], page: object = { items: [], before: null }) {
   const calls: string[] = []
+  const params: unknown[] = []
   const client = createRpcClient((frame) => {
-    const { id, method } = z.object({ id: z.number(), method: z.string() }).parse(JSON.parse(frame))
-    calls.push(method)
-    const result = method === 'conversations.watchChat' ? { items: [], before: null } : { ok: true }
-    queueMicrotask(() => client.receive(JSON.stringify({ jsonrpc: '2.0', id, result })))
+    const request = z.object({ id: z.number(), method: z.string(), params: z.unknown() }).parse(JSON.parse(frame))
+    calls.push(request.method)
+    params.push(request.params)
+    const result = request.method === 'conversations.watchChat' ? page : { ok: true }
+    queueMicrotask(() => client.receive(JSON.stringify({ jsonrpc: '2.0', id: request.id, result })))
   })
-  return { calls, call: client.call }
+  return { calls, params, features, call: client.call }
 }
 
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -43,5 +45,26 @@ describe('holding a chat', () => {
     await settled()
     expect(useChat.getState().c2).toBeDefined()
     second()
+  })
+
+  it('opens on the newest items where core can page through a stage it cuts short', async () => {
+    const stage = '7b0f2c1e-8c55-4c47-9b8f-3d8a1c2e9f10'
+    const rpc = fakeRpc(['chat-page-resume'], { items: [], before: null, truncated: true, resume: { stage, item: 'u:a/b' } })
+    const release = holdChat(rpc, 'c3')
+    await settled()
+    expect(rpc.params[0]).toEqual({ id: 'c3', limit: 300 })
+    const cursor = useChat.getState().c3?.before
+    expect(cursor).toBe(`${stage}/u:a/b`)
+    expect(olderChatParams(cursor!)).toEqual({ before: stage, beforeItem: 'u:a/b' })
+    expect(olderChatParams(stage)).toEqual({ before: stage })
+    release()
+  })
+
+  it('takes whole stages from a core that cannot page through one', async () => {
+    const rpc = fakeRpc()
+    const release = holdChat(rpc, 'c4')
+    await settled()
+    expect(rpc.params[0]).toEqual({ id: 'c4' })
+    release()
   })
 })

@@ -3818,8 +3818,9 @@ export class ConversationService {
   }
 
   // The newest chat stages' items, oldest first; `before` pages further back. With a limit, only
-  // the newest that many (limitChatPage).
-  chatPage(id: string, before?: string, limit?: number): { items: ChatItem[]; before: string | null; truncated?: boolean } {
+  // the newest that many (limitChatPage). beforeItem: stage `before` up to that item comes first,
+  // where a page cut that stage short goes on (resume).
+  chatPage(id: string, before?: string, limit?: number, beforeItem?: string): { items: ChatItem[]; before: string | null; truncated?: boolean; resume?: { stage: string; item: string } } {
     const conversation = this.get(id)
     const stages = this.store.stages(id)
     const until = before === undefined ? stages.length : stages.findIndex((stage) => stage.id === before)
@@ -3828,6 +3829,14 @@ export class ConversationService {
     const most = Math.min(limit ?? CHAT_PAGE_ITEMS, CHAT_PAGE_ITEMS)
     let count = 0
     let index = until
+    if (beforeItem !== undefined && index < stages.length) {
+      const items = this.chats.items(this.chatStage(conversation, stages[index]!))
+      const at = items.findIndex((item) => item.id === beforeItem)
+      if (at < 0) throw new Rejection('chat-item-not-found', `no chat item ${beforeItem} in stage ${before}`)
+      this.rememberContext(id, items)
+      pages.push(items.slice(0, at))
+      count = at
+    }
     while (index > 0 && (pages.length === 0 || count < most)) {
       index--
       const items = this.chats.items(this.chatStage(conversation, stages[index]!))
@@ -3837,7 +3846,10 @@ export class ConversationService {
     }
     if (limit === undefined || count <= limit) return { items: pages.flat(), before: index > 0 ? stages[index]!.id : null }
     const cut = limitChatPage(pages, index, limit, (item) => item.kind === 'state')
-    return { items: cut.items, before: cut.first > 0 ? stages[cut.first]!.id : null, ...(cut.truncated ? { truncated: true } : {}) }
+    return {
+      items: cut.items, before: cut.first > 0 ? stages[cut.first]!.id : null,
+      ...(cut.resume ? { truncated: true, resume: { stage: stages[cut.first]!.id, item: cut.resume.id } } : {})
+    }
   }
 
   async stop(id: string): Promise<Conversation> {

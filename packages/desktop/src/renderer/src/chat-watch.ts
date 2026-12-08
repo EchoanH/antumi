@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import type { ChatItem, RpcConnection } from '@antumi/protocol'
-import { dropChat, setChatPage, useChat } from './chat-state'
+import { dropChat, setChatPage, useChat, watchChatParams } from './chat-state'
 import { useCore } from './core-store'
 
 const NO_ITEMS: readonly ChatItem[] = []
@@ -11,12 +11,12 @@ const NO_ITEMS: readonly ChatItem[] = []
 // second holder leaves the earlier pages the chat view loaded alone.
 const holders = new Map<string, number>()
 
-export function holdChat(rpc: Pick<RpcConnection, 'call'>, id: string): () => void {
+export function holdChat(rpc: Pick<RpcConnection, 'call' | 'features'>, id: string): () => void {
   const held = holders.get(id) ?? 0
   holders.set(id, held + 1)
   // The page arrives for whoever holds the chat by then, which may be a later holder.
   if (held === 0) {
-    rpc.call('conversations.watchChat', { id }).then(
+    rpc.call('conversations.watchChat', watchChatParams(rpc, id)).then(
       (result) => holders.has(id) && setChatPage(id, result),
       () => {}
     )

@@ -405,8 +405,8 @@ export function createRpcHandlers(
     (id, command, cwd) => conversations.askTerminal(id, command, cwd)
   )
   // A page of chat items as clients see them: a usage limit with what core means to do about it.
-  const page = (id: string, before: string | undefined, limit: number | undefined, connection: Connection) => {
-    const result = conversations.chatPage(id, before, limit)
+  const page = (id: string, before: string | undefined, limit: number | undefined, connection: Connection, beforeItem?: string) => {
+    const result = conversations.chatPage(id, before, limit, beforeItem)
     const decorated = { ...result, items: limits.decorate(smallModels?.decorate(result.items) ?? result.items) }
     return connection.mobile ? fitMobileChatPage(decorated) : decorated
   }
@@ -1212,7 +1212,7 @@ export function createRpcHandlers(
       return delivery ? { ...result, deliveryStatus: conversations.sendDeliveryStatus(id, delivery.ref, delivery.attempt) } : result
     },
     'conversations.unwatchChat': ({ id }, connection) => { connection.watching.delete(id); return OK },
-    'conversations.chatItems': ({ id, before, limit }, connection) => page(id, before, limit, connection),
+    'conversations.chatItems': ({ id, before, beforeItem, limit }, connection) => page(id, before, limit, connection, beforeItem),
     // Any idle time will do: Infinity is past every agent's last activity.
     'conversations.releaseIdle': async () => ({ released: await conversations.releaseIdle(Infinity) }),
     'conversations.stop': async ({ id }) => {
