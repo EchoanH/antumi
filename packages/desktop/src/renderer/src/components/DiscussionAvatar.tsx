@@ -15,14 +15,21 @@ export function avatarRows<T>(members: readonly T[]): T[][] {
   return rows
 }
 
-// A group chat's picture: its members' faces tiled in a rounded square.
+// Up to this many, the faces are drawn larger and overlapping rather than tiled.
+const MOST_STACKED = 3
+
+// A group chat's picture: a few members' faces large and overlapping, more of them tiled in rows.
 export function DiscussionAvatar({ discussion }: { discussion: Pick<Discussion, 'members'> }) {
+  const names = new Intl.ListFormat(getLocale(), { type: 'conjunction' }).format(discussion.members.map((member) => member.name))
+  const label = { role: 'img', 'aria-label': t('PinnedDiscussionSection.members', { names }), title: names }
+  const face = (member: Discussion['members'][number], at?: number) =>
+    <span key={member.id} className="discussion-avatar-face" data-at={at}><DiscussionMemberMark member={member} /></span>
+  if (discussion.members.length <= MOST_STACKED) {
+    return <span className="discussion-avatar" data-stack={discussion.members.length} {...label}>{discussion.members.map((member, at) => face(member, at))}</span>
+  }
   const rows = avatarRows(discussion.members)
   const across = Math.max(rows.length, ...rows.map((row) => row.length))
-  const names = new Intl.ListFormat(getLocale(), { type: 'conjunction' }).format(discussion.members.map((member) => member.name))
-  return <span className="discussion-avatar" data-across={across} role="img" aria-label={t('PinnedDiscussionSection.members', { names })} title={names}>
-    {rows.map((row, index) => <span key={index} className="discussion-avatar-row">
-      {row.map((member) => <span key={member.id} className="discussion-avatar-face"><DiscussionMemberMark member={member} /></span>)}
-    </span>)}
+  return <span className="discussion-avatar" data-across={across} {...label}>
+    {rows.map((row, index) => <span key={index} className="discussion-avatar-row">{row.map((member) => face(member))}</span>)}
   </span>
 }

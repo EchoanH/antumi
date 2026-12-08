@@ -26,13 +26,28 @@
   flex: none;
   width: calc((100% - (var(--across) - 1) * var(--face-gap)) / var(--across));
   aspect-ratio: 1;
-  border-radius: 2px;
-  background: var(--surface);
-  overflow: hidden;
 }
-.discussion-avatar-face > .agent-avatar { width: 100%; height: 100%; }
-/* An agent's logo keeps a margin inside its tile, as a face fills its own. */
-.discussion-avatar-face > svg { width: 72%; height: 72%; }
+.discussion-avatar-face > .agent-avatar,
+.discussion-avatar-face > svg { width: 100%; height: 100%; }
+
+/* Three or fewer: larger faces overlapping, each later one on top. The one under it is cut away
+   round it (a mask, not a backing colour), so the faces need no background on any row. Lengths in
+   cqw are of the avatar's own width. */
+.discussion-avatar[data-stack] { position: relative; display: block; container-type: size; }
+.discussion-avatar[data-stack] > .discussion-avatar-face { position: absolute; width: var(--size); }
+.discussion-avatar[data-stack='1'] > .discussion-avatar-face { --size: 84cqw; left: 8cqw; top: 8cqw; }
+.discussion-avatar[data-stack='2'] > .discussion-avatar-face { --size: 62cqw; }
+.discussion-avatar[data-stack='2'] > [data-at='0'] { left: 0; top: 0; mask: radial-gradient(circle 34cqw at 69cqw 69cqw, transparent 98%, #000 100%); }
+.discussion-avatar[data-stack='2'] > [data-at='1'] { left: 38cqw; top: 38cqw; }
+.discussion-avatar[data-stack='3'] > .discussion-avatar-face { --size: 54cqw; }
+.discussion-avatar[data-stack='3'] > [data-at='0'] {
+  left: 23cqw;
+  top: 0;
+  mask: radial-gradient(circle 30cqw at 4cqw 73cqw, transparent 98%, #000 100%), radial-gradient(circle 30cqw at 50cqw 73cqw, transparent 98%, #000 100%);
+  mask-composite: intersect;
+}
+.discussion-avatar[data-stack='3'] > [data-at='1'] { left: 0; top: 46cqw; mask: radial-gradient(circle 30cqw at 73cqw 27cqw, transparent 98%, #000 100%); }
+.discussion-avatar[data-stack='3'] > [data-at='2'] { left: 46cqw; top: 46cqw; }
 .conversation-list[data-density='comfortable'] .pinned-discussion-mark .discussion-avatar { --face-gap: 2px; }
 
 /* Where it stands, on the picture's corner, in the colour its list mark has; quiet when nothing goes on. */

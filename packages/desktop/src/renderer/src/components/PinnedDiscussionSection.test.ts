@@ -51,7 +51,9 @@ describe('PinnedDiscussionSection', () => {
     expect(html).toContain('aria-label="新群聊"')
     expect(html).toContain('发布评审')
     expect(html).toContain('aria-label="成员：成员 1、成员 2和成员 3"')
-    expect(html.match(/discussion-avatar-row/g)).toHaveLength(2)
+    // Three faces overlap rather than tile.
+    expect(html).toContain('data-stack="3"')
+    expect(html).not.toContain('discussion-avatar-row')
     expect(html.match(/discussion-avatar-face/g)).toHaveLength(3)
     expect(html).toContain('>5m<')
     expect(html).not.toContain('pinned-discussion-status')
