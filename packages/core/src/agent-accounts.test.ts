@@ -6,6 +6,8 @@ import { accountUsage, connectRpc, coreUrl, PROTOCOL_VERSION, usageReadable, typ
 import { AgentAccountStore, type AccountDeps } from './agent-accounts'
 import { agentCliAccess } from './agent-cli-access'
 import * as adapters from './agents'
+import * as antigravityBackend from './agents/antigravity/antigravity-backend'
+import { refreshHash, writePrivateJson } from './agents/antigravity/antigravity-credentials'
 import type { CredentialRecord } from './credential-store'
 import type { Session } from './agents/workbuddy/workbuddy-signin'
 import { readableUsage, UsageService } from './usage-service'
@@ -99,6 +101,31 @@ describe('AgentAccountStore', () => {
     })
     expect(await accounts.launch('claude')).toEqual({ id: 'default', env: null })
     expect(await accounts.launch('cursor')).toBeNull()
+  })
+
+  it('keeps the native Antigravity email when the default account has no saved record', async () => {
+    vi.spyOn(antigravityBackend, 'activeAntigravityBackend').mockResolvedValue('agy-cli')
+    const accounts = store()
+    await accounts.load()
+    const defaultAccount = (source: AgentAccountStore) =>
+      source.list().accounts.find((account) => account.agent === 'antigravity' && account.id === 'default')
+    expect(defaultAccount(accounts)).toMatchObject({ signedIn: false, email: null })
+    await writePrivateJson(antigravityBackend.agyCliTokenFile(), { token: { refresh_token: 'refresh' } })
+    const email = 'agy@example.com'
+    await writePrivateJson(antigravityBackend.antigravityMetaFile(), {
+      version: 1, verified: { sub: 'google-id', email, refreshHash: refreshHash('refresh') }, updatedAt: NOW
+    })
+
+    await accounts.refreshIdentity('antigravity', 'default')
+    expect(defaultAccount(accounts)).toMatchObject({ signedIn: true, email })
+    expect(changes.at(-1)?.accounts).toContainEqual(expect.objectContaining({ agent: 'antigravity', id: 'default', email }))
+    expect(JSON.parse(readFileSync(path.join(root, 'agent-accounts.json'), 'utf8'))).toMatchObject({
+      accounts: expect.arrayContaining([expect.objectContaining({ agent: 'antigravity', id: 'default', email })])
+    })
+
+    const reloaded = store()
+    await reloaded.load()
+    expect(defaultAccount(reloaded)).toMatchObject({ signedIn: true, email })
   })
 
   it('moves off a WorkBuddy account that is out of credits to the other site\'s account, with no balance reading to go by', async () => {
