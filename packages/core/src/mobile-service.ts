@@ -35,6 +35,7 @@ import { generateKeyPair, keyPairFromPrivate, mobileDeviceId, type NoiseKeyPair 
 import { GatewayToCore, type CoreToGateway } from './gateway-ipc'
 import { isPrivateAddress } from './gateway'
 import { bridgeInstallScript, readBridgeBundle } from './bridge-install'
+import type { BridgeCredentials } from './bridge-link'
 import { OFFLINE_BATCH_MAX, type OfflineReceipt } from './bridge-protocol'
 import { offlinePushUrl, OFFLINE_PUSH_TTL, type OfflineLetter } from './bridge-offline'
 import { MobileBridgeSettings } from './mobile-bridge'
@@ -149,7 +150,7 @@ export class MobileService {
   constructor(private readonly store: MobileStore, private readonly options: MobileServiceOptions) {
     this.settings = store.settings()
     this.now = options.now ?? Date.now
-    this.bridge = new MobileBridgeSettings(options.dir)
+    this.bridge = new MobileBridgeSettings(options.dir, this.now)
     this.relay = new MobileRelay({ dir: options.dir, changed: () => this.notify(), now: this.now, ...(options.relay ? { deps: options.relay } : {}) })
   }
 
@@ -261,12 +262,21 @@ export class MobileService {
     return this.notify()
   }
 
-  async setBridge(address: string): Promise<MobileStatus> {
+  async setBridge(address: string, credentials: BridgeCredentials = {}): Promise<MobileStatus> {
     const previous = this.bridge.gatewayConfig()?.address
-    await this.bridge.configure(address)
+    await this.bridge.configure(address, credentials)
     if (previous !== this.bridge.gatewayConfig()?.address) this.retractOfflineArm()
     if (this.link) this.bridge.setState('connecting', null)
     this.link?.send({ type: 'bridge', bridge: this.bridge.gatewayConfig() })
+    // Another bridge's grant is dropped with it.
+    if (previous !== this.bridge.gatewayConfig()?.address) this.link?.send({ type: 'bridgeGrant', grant: null })
+    return this.notify()
+  }
+
+  async setBridgeNodes(enabled: boolean): Promise<MobileStatus> {
+    if (!this.bridge.gatewayConfig()) throw new Rejection('mobile-bridge-unset', 'set up the bridge first')
+    await this.bridge.setNodesEnabled(enabled)
+    this.link?.send({ type: 'bridgeNodes', enabled })
     return this.notify()
   }
 
@@ -776,8 +786,20 @@ export class MobileService {
     this.sendDevices()
     link.send({ type: 'hosts', hosts: this.hosts() })
     link.send({ type: 'bridge', bridge: this.bridge.gatewayConfig() })
-    if (this.bridge.gatewayConfig()) this.bridge.setState('connecting', null)
+    if (this.bridge.gatewayConfig()) {
+      this.bridge.setState('connecting', null)
+      // Before the grant, so nodes the user turned off are never dialled.
+      link.send({ type: 'bridgeNodes', enabled: this.bridge.usesNodes() })
+      link.send({ type: 'bridgeGrant', grant: this.bridge.storedGrant() })
+    }
     this.relay.start(this.settings.port)
+    this.notify()
+  }
+
+  // The bridge's config changed under the link: a new id restarts it, a used token or code does not.
+  private sendBridge(): void {
+    if (!this.link) return
+    this.link.send({ type: 'bridge', bridge: this.bridge.gatewayConfig() })
     this.notify()
   }
 
@@ -790,6 +812,7 @@ export class MobileService {
     this.link = null
     this.relay.stop()
     this.bridge.setState('off', null)
+    this.bridge.setNodeStates([])
     this.state = 'off'
     this.error = null
   }
@@ -803,9 +826,25 @@ export class MobileService {
       this.state = 'failed'
       this.error = message.reason === 'port-in-use' ? 'port-in-use' : message.message
     } else if (message.type === 'bridge') {
-      this.stopOfflineRefresh()
+      // A connected link says so again when the bridge starts draining, without a new offline session.
+      if (message.state !== 'connected' || message.offline) this.stopOfflineRefresh()
       if (message.state === 'connected' && message.offline) this.bridgeReady(message.offline.session, message.offline.outage)
-      this.bridge.setState(message.state, message.error)
+      this.bridge.setState(message.state, message.error, {
+        ...(message.draining ? { draining: true } : {}), ...(message.label ? { label: message.label } : {})
+      })
+      if (message.used) void this.bridge.used(message.used).then((changed) => changed && this.sendBridge(), () => {})
+      if (message.error === 'key-mismatch') void this.bridge.takeKeyId().then((changed) => changed && this.sendBridge(), () => {})
+      // Removed from its home bridge, the computer stops using what that bridge granted it at once,
+      // rather than until the pass runs out.
+      if (message.error === 'removed' && this.bridge.storedGrant()) {
+        this.link?.send({ type: 'bridgeGrant', grant: null })
+        void this.bridge.setGrant(null).then(() => this.notify()).catch(() => {})
+      }
+    } else if (message.type === 'bridgeGrant') {
+      void this.bridge.setGrant(message.grant).then(() => this.notify()).catch(() => {})
+      return
+    } else if (message.type === 'bridgeNodes') {
+      this.bridge.setNodeStates(message.nodes)
     } else {
       this.paired(message)
       return

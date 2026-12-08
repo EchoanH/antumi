@@ -208,6 +208,62 @@ describe('MobileService', () => {
     expect(service.status().bridge).toBeNull()
   })
 
+  it('hands the gateway the bridge\'s code until the bridge has let the computer in with it, and forgets it with the bridge', async () => {
+    await service.start('ws://127.0.0.1:1/?token=t')
+    await service.setEnabled(true)
+    await new Promise((resolve) => setImmediate(resolve))
+    const code = 'c'.repeat(43)
+    const told = () => {
+      const last = sent.filter((message) => message.type === 'bridge').at(-1)
+      return last?.type === 'bridge' ? last.bridge : undefined
+    }
+    await service.setBridge('8.159.153.95', { code })
+    expect(told()).toMatchObject({ address: '8.159.153.95', code })
+    fromGateway({ type: 'bridge', state: 'connected', error: null, used: { code } })
+    await vi.waitFor(() => expect(told()?.code).toBeUndefined())
+    expect(told()).toMatchObject({ address: '8.159.153.95' })
+    await service.setBridge('8.159.153.95', { code })
+    await service.removeBridge()
+    await service.setBridge('8.159.153.95')
+    expect(told()?.code).toBeUndefined()
+  })
+
+  it('keeps the grant the gateway hears, hands it back at the next start, and drops it with the address', async () => {
+    await service.start('ws://127.0.0.1:1/?token=t')
+    await service.setBridge('8.159.153.95')
+    await service.setEnabled(true)
+    expect(sent.filter((message) => message.type === 'bridgeNodes' || message.type === 'bridgeGrant')).toEqual([
+      { type: 'bridgeNodes', enabled: true }, { type: 'bridgeGrant', grant: null }
+    ])
+    const grant = { pass: 'p.q', exp: Date.now() + 3_600_000, nodes: [{ address: 'node.example.com', name: 'Tokyo' }] }
+    fromGateway({ type: 'bridgeGrant', grant })
+    await vi.waitFor(() => expect(service.status().bridge?.nodes).toEqual([{ address: 'node.example.com', name: 'Tokyo', state: 'off' }]))
+    fromGateway({ type: 'bridgeNodes', nodes: [{ address: 'node.example.com', name: 'Tokyo', state: 'connected', error: null }] })
+    expect(service.status().bridge?.nodes).toEqual([{ address: 'node.example.com', name: 'Tokyo', state: 'connected' }])
+    expect(await service.setBridgeNodes(false)).toMatchObject({ bridge: { nodesEnabled: false, nodes: [{ state: 'off' }] } })
+    expect(sent.at(-1)).toEqual({ type: 'bridgeNodes', enabled: false })
+    await service.setEnabled(false)
+    sent.length = 0
+    await service.setEnabled(true)
+    expect(sent.filter((message) => message.type === 'bridgeNodes' || message.type === 'bridgeGrant')).toEqual([
+      { type: 'bridgeNodes', enabled: false }, { type: 'bridgeGrant', grant }
+    ])
+    await service.setBridge('8.8.8.8')
+    expect(sent.at(-1)).toEqual({ type: 'bridgeGrant', grant: null })
+    expect(service.status().bridge?.nodes).toBeUndefined()
+  })
+
+  it('drops the grant at once when its home bridge has removed the computer', async () => {
+    await service.start('ws://127.0.0.1:1/?token=t')
+    await service.setBridge('8.159.153.95')
+    await service.setEnabled(true)
+    fromGateway({ type: 'bridgeGrant', grant: { pass: 'p.q', exp: Date.now() + 3_600_000, nodes: [{ address: 'node.example.com' }] } })
+    await vi.waitFor(() => expect(service.status().bridge?.nodes).toHaveLength(1))
+    fromGateway({ type: 'bridge', state: 'failed', error: 'removed' })
+    expect(sent.at(-1)).toEqual({ type: 'bridgeGrant', grant: null })
+    await vi.waitFor(() => expect(service.status().bridge?.nodes).toBeUndefined())
+  })
+
   it('pushes only that something happened, once, and only with an address set', () => {
     const idle = conversation({ turn: 'running' })
     const waiting = conversation({ turn: 'awaiting', request: { requestId: 'r1', kind: 'approval', tool: 'Bash', title: 'rm -rf build', decisions: ['allow', 'deny'], open: 1 } })

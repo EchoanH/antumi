@@ -66,7 +66,7 @@ import { BrowserHistoryEntry, BrowserHistorySearch } from './browser-history'
 import { BrowserSite } from './browser-sites'
 import { TaskReviewNotice } from './task'
 import { WorkFailureNotice } from './work-failure'
-import { MOBILE_EXTRA_HOSTS_MAX, MobileAccess, MobileBridgeAddress, MobileExtraHost, MobileOfflinePreferences, MobilePairing, MobilePort, MobilePushSubscription, MobilePushUrl, MobileRelayServer, MobileRelaySetup, MobileStatus } from './mobile'
+import { MOBILE_EXTRA_HOSTS_MAX, MobileAccess, MobileBridgeAddress, MobileBridgeCode, MobileBridgeToken, MobileExtraHost, MobileOfflinePreferences, MobilePairing, MobilePort, MobilePushSubscription, MobilePushUrl, MobileRelayServer, MobileRelaySetup, MobileStatus } from './mobile'
 import { AgentWork } from './agent-work'
 import { Channel, ChannelInput, ChannelReadiness, ChannelRequest, ChannelTaskFeedback, ChannelTaskReport, ChannelToolCall, ChannelToolSpec } from './channel'
 
@@ -1139,8 +1139,12 @@ export const rpcMethods = {
   'mobile.removeRelay': { params: z.object({}), result: MobileStatus },
   'mobile.relaySetup': { params: z.object({}), result: MobileRelaySetup },
   // The bridge on the user's own server: its address, and the script that installs it there.
-  'mobile.setBridge': { params: z.object({ address: MobileBridgeAddress }), result: MobileStatus },
+  // `token`: an invitation from the bridge's owner, spent the first time the bridge lets this computer in.
+  // `code`: the bridge's shared code, kept until the bridge lets this computer in with it.
+  'mobile.setBridge': { params: z.object({ address: MobileBridgeAddress, token: MobileBridgeToken.optional(), code: MobileBridgeCode.optional() }), result: MobileStatus },
   'mobile.removeBridge': { params: z.object({}), result: MobileStatus },
+  // Whether to also use the nodes the bridge grants. Not for phones.
+  'mobile.setBridgeNodes': { params: z.object({ enabled: z.boolean() }), result: MobileStatus },
   'mobile.bridgeInstallScript': { params: z.object({}), result: z.object({ script: z.string() }) },
   // A new one-time code, replacing any open pairing. The gateway must be running.
   'mobile.beginPairing': { params: z.object({}), result: MobilePairing },

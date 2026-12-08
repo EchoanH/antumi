@@ -466,6 +466,12 @@
 .mobile-relay-codes { display: flex; gap: 24px; flex-wrap: wrap; margin-top: 4px; }
 .mobile-relay-codes figure { display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 0; }
 .mobile-relay-reveal { width: 168px; height: 168px; }
+.mobile-bridge-nodes { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.mobile-bridge-nodes-switch { display: flex; gap: 24px; align-items: center; }
+.mobile-bridge-nodes-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.mobile-bridge-node-list { display: flex; flex-direction: column; gap: 0; margin: 0; padding: 0; list-style: none; }
+.mobile-bridge-node-list li { display: flex; gap: 8px; min-width: 0; }
+.mobile-bridge-node-name { color: var(--text); }
 
 /* 运行位置: notes and diagnostics between settings rows. */
 .backend-location-block { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin: 0; padding: 14px 0; border-top: 1px solid var(--border); font-size: 12px; line-height: 1.6; color: var(--text-muted); }

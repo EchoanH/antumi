@@ -1,6 +1,7 @@
+import { generateKeyPairSync, sign } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { MOBILE_METHODS, MOBILE_NOTIFICATIONS, mobileMayCall } from './mobile-access'
-import { decodeChatLink, decodePairingCode, encodeChatLink, encodePairingCode, MOBILE_PROTOCOL_VERSION, MobileBridgeAddress, MobileExtraHost } from './mobile'
+import { decodeChatLink, decodePairingCode, encodeChatLink, encodePairingCode, MOBILE_PROTOCOL_VERSION, MobileBridgeAddress, MobileBridgeCode, MobileBridgeToken, MobileExtraHost, splitBridgeAddress } from './mobile'
 import { CORE_FEATURES, isRpcMethod, isRpcNotificationName, rpcNotificationSchemas, rpcSchemas, type RpcMethod } from './rpc'
 
 describe('the phone allowlist', () => {
@@ -14,6 +15,10 @@ describe('the phone allowlist', () => {
     expect(methods).toContain('wechatRemote.confirmPairing')
     for (const method of methods) expect(mobileMayCall(method, 'operate')).toBe(false)
     expect(MOBILE_NOTIFICATIONS.has('wechatRemote.changed')).toBe(false)
+  })
+
+  it('keeps the bridge settings off every phone', () => {
+    for (const method of ['mobile.setBridge', 'mobile.removeBridge', 'mobile.setBridgeNodes'] as const) expect(mobileMayCall(method, 'operate'), method).toBe(false)
   })
 
   it('lets phones read routine summaries and history with view access', () => {
@@ -113,6 +118,34 @@ describe('pairing codes', () => {
   it('takes a bridge as a host, with a port when not the default, and nothing more', () => {
     for (const address of ['8.159.153.95', 'relay.example.com:443', 'my-box:7830']) expect(MobileBridgeAddress.safeParse(address).success, address).toBe(true)
     for (const address of ['ws://8.8.8.8', '8.8.8.8:99999', 'fd00::2', 'host:', '']) expect(MobileBridgeAddress.safeParse(address).success, address).toBe(false)
+  })
+
+  // Signed as core's bridge-pass.ts signs one.
+  function invitation(name = 'studio'): string {
+    const b64u = (bytes: Buffer) => bytes.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const iat = Math.floor(Date.now() / 1000)
+    const encoded = b64u(Buffer.from(JSON.stringify({ v: 1, id: 'Invitation_1', name, iat, exp: iat + 7 * 86_400 })))
+    return `${encoded}.${b64u(sign(null, Buffer.from(`antumi-invite/1\n${encoded}`), generateKeyPairSync('ed25519').privateKey))}`
+  }
+
+  it('splits an invitation pasted after a bridge\'s address', () => {
+    const token = invitation()
+    expect(splitBridgeAddress(` relay.example.com:7830#${token} `)).toEqual({ address: 'relay.example.com:7830', token })
+    expect(splitBridgeAddress(`relay.example.com#${token}`)).toEqual({ address: 'relay.example.com', token })
+    expect(splitBridgeAddress('8.8.8.8:7830')).toEqual({ address: '8.8.8.8:7830' })
+    expect(splitBridgeAddress('8.8.8.8#')).toEqual({ address: '8.8.8.8' })
+    expect(splitBridgeAddress(' relay.example.com:7830#code.AbCdEfGhIjKlMnOp_- ')).toEqual({ address: 'relay.example.com:7830', code: 'AbCdEfGhIjKlMnOp_-' })
+    expect(MobileBridgeCode.safeParse('AbCdEfGhIjKlMnOp_-').success).toBe(true)
+    for (const code of ['short', 'a'.repeat(129), 'a.'.repeat(10)]) expect(MobileBridgeCode.safeParse(code).success, code).toBe(false)
+    // An invitation starts with the base64url of `{"v":1`, never with `code.`.
+    expect(token.startsWith('eyJ2Ijox')).toBe(true)
+    expect(MobileBridgeToken.safeParse(token).success).toBe(true)
+    expect(MobileBridgeToken.safeParse(invitation('n'.repeat(64))).success).toBe(true)
+    expect(MobileBridgeToken.safeParse('code.AbCdEfGhIjKlMnOp').success).toBe(false)
+    const [payload = '', signature = ''] = token.split('.')
+    for (const bad of ['', 'a'.repeat(32), payload, `${payload}.${signature.slice(1)}`, `${payload}.${signature}.x`, `a b.${signature}`, `${'a'.repeat(514)}.${signature}`]) {
+      expect(MobileBridgeToken.safeParse(bad).success, bad).toBe(false)
+    }
   })
 })
 

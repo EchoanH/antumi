@@ -2,8 +2,8 @@ import { useEffect, useId, useState, type KeyboardEvent, type ReactNode } from '
 import { PairingQrCode } from './PairingQrCode'
 import { WechatRemoteSettings } from './WechatRemoteSettings'
 import {
-  MOBILE_BRIDGE_DEFAULT_PORT, MOBILE_DEFAULT_PORT, MOBILE_EXTRA_HOSTS_MAX, MOBILE_RELAY_DEFAULT_PORT, MobileBridgeAddress, MobileExtraHost, PROJECT_GITHUB_URL,
-  type MobileAccess, type MobileBridge, type MobileDevice, type MobilePairing, type MobileRelay, type MobileRelaySetup, type MobileStatus
+  MOBILE_BRIDGE_DEFAULT_PORT, MOBILE_DEFAULT_PORT, MOBILE_EXTRA_HOSTS_MAX, MOBILE_RELAY_DEFAULT_PORT, MobileBridgeAddress, MobileBridgeCode, MobileBridgeToken, MobileExtraHost, PROJECT_GITHUB_URL, splitBridgeAddress,
+  type MobileAccess, type MobileBridge, type MobileBridgeNode, type MobileDevice, type MobilePairing, type MobileRelay, type MobileRelaySetup, type MobileStatus
 } from '@antumi/protocol'
 import { askConfirm } from '../confirm-dialog'
 import { openGuide, perform, useCore } from '../core-store'
@@ -360,12 +360,30 @@ const WIREGUARD_INSTALL_URL = 'https://www.wireguard.com/install/'
 // The author's own bridge is shared by invitation: its address is given over WeChat, never built in.
 const AUTHOR_WECHAT = 'Wang_hero2014'
 
+const BRIDGE_ERRORS = {
+  'wrong-secret': 'MobileSettings.bridgeWrongSecret',
+  'token-required': 'MobileSettings.bridgeTokenRequired',
+  'token-invalid': 'MobileSettings.bridgeTokenInvalid',
+  'token-expired': 'MobileSettings.bridgeTokenExpired',
+  'code-required': 'MobileSettings.bridgeCodeRequired',
+  'code-invalid': 'MobileSettings.bridgeCodeInvalid',
+  removed: 'MobileSettings.bridgeRemoved',
+  'key-mismatch': 'MobileSettings.bridgeKeyMismatch',
+  full: 'MobileSettings.bridgeFull',
+  drained: 'MobileSettings.bridgeDrained'
+} as const
+
 function bridgeStateText(bridge: MobileBridge): string {
   if (bridge.state === 'off') return t('MobileSettings.bridgeOff')
   if (bridge.state === 'connecting') return t('MobileSettings.bridgeConnecting')
-  if (bridge.state === 'connected') return t('MobileSettings.bridgeConnected', { address: bridge.address })
-  if (bridge.error === 'wrong-secret') return t('MobileSettings.bridgeWrongSecret')
-  return t('MobileSettings.bridgeFailed', { error: bridge.error ?? '' })
+  if (bridge.state === 'connected') {
+    if (bridge.draining) return t('MobileSettings.bridgeDraining', { address: bridge.address })
+    return bridge.label
+      ? t('MobileSettings.bridgeConnectedAs', { address: bridge.address, label: bridge.label })
+      : t('MobileSettings.bridgeConnected', { address: bridge.address })
+  }
+  const error = Object.entries(BRIDGE_ERRORS).find(([code]) => code === bridge.error)?.[1]
+  return error ? t(error) : t('MobileSettings.bridgeFailed', { error: bridge.error ?? '' })
 }
 
 function BridgeRow({ bridge, onStatus }: { bridge: MobileBridge | null; onStatus: (status: MobileStatus | null) => void }) {
@@ -375,7 +393,7 @@ function BridgeRow({ bridge, onStatus }: { bridge: MobileBridge | null; onStatus
       <SettingsRow
         label={t('MobileSettings.bridge')}
         description={bridge && !open
-          ? <span className={bridge.state === 'failed' ? 'mobile-field-error' : bridge.state === 'connected' ? 'mobile-ready' : undefined}>{bridgeStateText(bridge)}</span>
+          ? <span className={bridge.state === 'failed' ? 'mobile-field-error' : bridge.state === 'connected' && !bridge.draining ? 'mobile-ready' : undefined}>{bridgeStateText(bridge)}</span>
           // Open, the panel itself says how to use the author's bridge.
           : open ? t('MobileSettings.bridgeDescription') : `${t('MobileSettings.bridgeDescription')}${t('MobileSettings.bridgeNoServer')}`}
         control={() => (
@@ -398,8 +416,13 @@ function BridgePanel({ bridge, onStatus }: { bridge: MobileBridge | null; onStat
     void perform((rpc) => rpc.call('mobile.bridgeInstallScript', {})).then((next) => { if (live && next) setScript(next.script) })
     return () => { live = false }
   }, [])
-  const parsed = MobileBridgeAddress.safeParse(address)
-  const changed = address.trim() !== (bridge?.address ?? '')
+  // An invitation or code comes pasted after the address, as `host:port#token` or `host:port#code.<code>`;
+  // it is sent apart and not shown again.
+  const pasted = splitBridgeAddress(address)
+  const parsed = MobileBridgeAddress.safeParse(pasted.address)
+  const tokenValid = pasted.token === undefined || MobileBridgeToken.safeParse(pasted.token).success
+  const codeValid = pasted.code === undefined || MobileBridgeCode.safeParse(pasted.code).success
+  const changed = pasted.address !== (bridge?.address ?? '') || pasted.token !== undefined || pasted.code !== undefined
   const stop = async () => {
     const confirmed = await askConfirm({ message: t('MobileSettings.bridgeRemoveConfirm'), confirm: t('MobileSettings.relayRemove'), danger: true })
     if (confirmed) onStatus(await perform((rpc) => rpc.call('mobile.removeBridge', {})))
@@ -422,15 +445,24 @@ function BridgePanel({ bridge, onStatus }: { bridge: MobileBridge | null; onStat
       </div>
       <form className="mobile-relay-step" onSubmit={(event) => {
         event.preventDefault()
-        if (parsed.success && changed) void perform((rpc) => rpc.call('mobile.setBridge', { address: parsed.data })).then(onStatus)
+        if (!parsed.success || !tokenValid || !codeValid || !changed) return
+        const next = { address: parsed.data, ...(pasted.token ? { token: pasted.token } : {}), ...(pasted.code ? { code: pasted.code } : {}) }
+        void perform((rpc) => rpc.call('mobile.setBridge', next)).then((status) => {
+          onStatus(status)
+          if (status) setAddress(next.address)
+        })
       }}>
         <p className="settings-row-label">{t('MobileSettings.bridgeStep2')}</p>
-        <p className="settings-row-description">{address.trim() && !parsed.success
-          ? <span className="mobile-field-error" role="alert">{t('MobileSettings.bridgeInvalid', { address: address.trim() })}</span>
-          : t('MobileSettings.bridgeStep2Description', { port: MOBILE_BRIDGE_DEFAULT_PORT })}</p>
+        <p className="settings-row-description">{pasted.address && !parsed.success
+          ? <span className="mobile-field-error" role="alert">{t('MobileSettings.bridgeInvalid', { address: pasted.address })}</span>
+          : !tokenValid
+            ? <span className="mobile-field-error" role="alert">{t('MobileSettings.bridgeInvalidToken')}</span>
+            : !codeValid
+              ? <span className="mobile-field-error" role="alert">{t('MobileSettings.bridgeInvalidCode')}</span>
+              : t('MobileSettings.bridgeStep2Description', { port: MOBILE_BRIDGE_DEFAULT_PORT })}</p>
         <div className="mobile-inline-form">
           <input className="input mobile-hosts" aria-label={t('MobileSettings.bridgeStep2')} placeholder="8.8.8.8" value={address} onChange={(event) => setAddress(event.target.value)} />
-          <button type="submit" className="button primary" disabled={!parsed.success || !changed}>{t('MobileSettings.save')}</button>
+          <button type="submit" className="button primary" disabled={!parsed.success || !tokenValid || !codeValid || !changed}>{t('MobileSettings.save')}</button>
         </div>
       </form>
       {bridge && (
@@ -438,12 +470,56 @@ function BridgePanel({ bridge, onStatus }: { bridge: MobileBridge | null; onStat
           <p className="settings-row-label">{t('MobileSettings.bridgeStep3')}</p>
           <p className="settings-row-description" role="status">{bridgeStateText(bridge)}</p>
           <p className="settings-row-description">{t('MobileSettings.bridgeStep3Description')}</p>
+          {bridge.nodes?.length ? <BridgeNodes bridge={bridge} nodes={bridge.nodes} onStatus={onStatus} /> : null}
         </div>
       )}
       {bridge && (
         <div className="mobile-pairing-actions">
           <button type="button" className="button ghost" onClick={() => void stop()}>{t('MobileSettings.relayRemove')}</button>
         </div>
+      )}
+    </div>
+  )
+}
+
+const NODE_ERRORS = {
+  'pass-invalid': 'MobileSettings.bridgeNodePassInvalid',
+  'pass-expired': 'MobileSettings.bridgeNodePassExpired',
+  removed: 'MobileSettings.bridgeNodeRemoved',
+  full: 'MobileSettings.bridgeFull',
+  drained: 'MobileSettings.bridgeDrained'
+} as const
+
+function nodeStateText(node: MobileBridgeNode): string {
+  if (node.state === 'off') return t('MobileSettings.bridgeNodeOff')
+  if (node.state === 'connecting') return t('MobileSettings.bridgeNodeConnecting')
+  if (node.state === 'connected') return node.draining ? t('MobileSettings.bridgeNodeDraining') : t('MobileSettings.bridgeNodeConnected')
+  const error = Object.entries(NODE_ERRORS).find(([code]) => code === node.error)?.[1]
+  return error ? t(error) : t('MobileSettings.bridgeNodeFailed', { error: node.error ?? '' })
+}
+
+// The other bridges the user's bridge grants this computer; nodes are someone else's, so they can be turned off.
+function BridgeNodes({ bridge, nodes, onStatus }: { bridge: MobileBridge; nodes: MobileBridgeNode[]; onStatus: (status: MobileStatus | null) => void }) {
+  const labelId = useId()
+  const enabled = bridge.nodesEnabled !== false
+  return (
+    <div className="mobile-bridge-nodes">
+      <div className="mobile-bridge-nodes-switch">
+        <div className="mobile-bridge-nodes-text">
+          <p id={labelId} className="settings-row-label">{t('MobileSettings.bridgeNodes')}</p>
+          <p className="settings-row-description">{t('MobileSettings.bridgeNodesDescription')}</p>
+        </div>
+        <Toggle labelId={labelId} checked={enabled} onChange={(next) => void perform((rpc) => rpc.call('mobile.setBridgeNodes', { enabled: next })).then(onStatus)} />
+      </div>
+      {enabled && (
+        <ul className="mobile-bridge-node-list">
+          {nodes.map((node) => (
+            <li key={node.address} className="settings-row-description">
+              <span className="mobile-bridge-node-name">{node.name ?? node.address}</span>
+              <span className={node.state === 'failed' ? 'mobile-field-error' : node.state === 'connected' && !node.draining ? 'mobile-ready' : undefined}>{nodeStateText(node)}</span>
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   )

@@ -1,10 +1,20 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
-import { MOBILE_BRIDGE_DEFAULT_PORT } from '@antumi/protocol'
+import { BRIDGE_DEFAULT_PORT } from './bridge-protocol'
 
 // The script that installs the bridge on a Linux server (docs/MOBILE.md): the bundled bridge-server.mjs
 // rides inside it, so the server needs no download beyond Node.js from its own package manager.
+// Running it again upgrades in place; /var/lib/antumi-bridge, the bridge's data, is kept.
+// The bridge imports this too (`antumi-bridge install-script`), so nothing here may pull in zod or protocol.
+//
+// The admin socket: the service runs as a DynamicUser, whose uid and gid exist only while it runs,
+// so no one else could be given its group. Instead the script makes a static system group,
+// antumi-bridge-admin, and the unit adds it with SupplementaryGroups=; the bridge hands the socket
+// to that group (--admin-group) with mode 0660, so root and the group's members (another
+// service's account, say) can open it. RuntimeDirectoryMode=0711 lets them reach it without
+// listing the directory. The group cannot be called antumi-bridge: a group of the unit's name
+// with no user of that name stops a DynamicUser unit from starting (217/USER).
 
 // Packaged, the bundle sits beside core's; from source, where the desktop's bundle step puts it.
 export function bridgeBundlePath(): string {
@@ -12,7 +22,7 @@ export function bridgeBundlePath(): string {
   return fileURLToPath(new URL(fromSource ? '../../desktop/out/backend/bridge-server.mjs' : './bridge-server.mjs', import.meta.url))
 }
 
-export function bridgeInstallScript(bundle: Uint8Array, port = MOBILE_BRIDGE_DEFAULT_PORT): string {
+export function bridgeInstallScript(bundle: Uint8Array, port = BRIDGE_DEFAULT_PORT): string {
   const packed = gzipSync(bundle, { level: 9 }).toString('base64').replace(/.{1,76}/g, '$&\n').trimEnd()
   return [
     `bash <<'ANTUMI_BRIDGE'`,
@@ -30,6 +40,7 @@ export function bridgeInstallScript(bundle: Uint8Array, port = MOBILE_BRIDGE_DEF
     '  echo "Found Node.js $(node -v) at $(command -v node); the Antumi bridge needs 14 or later. Upgrade it, then run this again."',
     '  exit 1',
     'fi',
+    'getent group antumi-bridge-admin >/dev/null 2>&1 || groupadd --system antumi-bridge-admin',
     'mkdir -p /opt/antumi-bridge',
     `base64 -d <<'BUNDLE' | gunzip > /opt/antumi-bridge/bridge-server.mjs.partial`,
     packed,
@@ -42,16 +53,26 @@ export function bridgeInstallScript(bundle: Uint8Array, port = MOBILE_BRIDGE_DEF
     'Wants=network-online.target',
     '',
     '[Service]',
-    `ExecStart=$(command -v node) /opt/antumi-bridge/bridge-server.mjs --port ${port} --data /var/lib/antumi-bridge`,
+    `ExecStart=$(command -v node) /opt/antumi-bridge/bridge-server.mjs --port ${port} --data /var/lib/antumi-bridge --admin-group antumi-bridge-admin`,
     'Restart=always',
     'RestartSec=3',
     'DynamicUser=yes',
     'StateDirectory=antumi-bridge',
+    'RuntimeDirectory=antumi-bridge',
+    'RuntimeDirectoryMode=0711',
+    'SupplementaryGroups=antumi-bridge-admin',
     'NoNewPrivileges=yes',
     '',
     '[Install]',
     'WantedBy=multi-user.target',
     'EOF',
+    // The command line for the running bridge: antumi-bridge list, rename, remove...
+    'cat > /usr/local/bin/antumi-bridge.partial <<EOF',
+    '#!/bin/sh',
+    'exec $(command -v node) /opt/antumi-bridge/bridge-server.mjs --admin /run/antumi-bridge/admin.sock "\\$@"',
+    'EOF',
+    'chmod 755 /usr/local/bin/antumi-bridge.partial',
+    'mv /usr/local/bin/antumi-bridge.partial /usr/local/bin/antumi-bridge',
     'systemctl daemon-reload',
     'systemctl enable antumi-bridge',
     'systemctl restart antumi-bridge',
@@ -65,6 +86,7 @@ export function bridgeInstallScript(bundle: Uint8Array, port = MOBILE_BRIDGE_DEF
     'sleep 1',
     'systemctl is-active antumi-bridge',
     `echo "Done. Allow TCP ${port} in your cloud provider's firewall or security group too."`,
+    'echo "Manage it with: antumi-bridge status (antumi-bridge help lists the rest)."',
     'ANTUMI_BRIDGE',
     ''
   ].join('\n')
