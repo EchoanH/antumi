@@ -23,7 +23,7 @@ function fakeFeishu() {
   const frames: FeishuFrame[] = []
   const sockets = new Set<WebSocket>()
   const png = Buffer.from(pngBytes(8, 8))
-  const state = { limited: 0, staleOnce: false, tokens: 0, mcpStale: false }
+  const state = { limited: 0, staleOnce: false, tokens: 0, mcpStale: false, tenantDenied: false }
   const read = (request: IncomingMessage) => new Promise<string>((resolve) => {
     let body = ''
     request.on('data', (chunk) => { body += String(chunk) })
@@ -55,6 +55,7 @@ function fakeFeishu() {
       if (!token.startsWith('t-')) return json({ code: 99991663, msg: 'invalid token' })
       if (state.staleOnce && token === 't-1') { state.staleOnce = false; return json({ code: 99991663, msg: 'token expired' }) }
       if (path === '/open-apis/bot/v3/info') return json({ code: 0, bot: { app_name: '答疑', open_id: 'ou_bot' } })
+      if (path === '/open-apis/tenant/v2/tenant/query' && state.tenantDenied) return json({ code: 99991672, msg: 'Access denied. One of the following scopes is required: [tenant:tenant:readonly]' }, 400)
       if (path === '/open-apis/tenant/v2/tenant/query') return json({ code: 0, data: { tenant: { name: 'Acme', tenant_key: 'tk1' } } })
       if (path.startsWith('/open-apis/im/v1/messages/om_1/resources/')) {
         if (!path.endsWith('/img_1?type=image')) return json({ code: 234003, msg: 'file not in message' })
@@ -324,6 +325,23 @@ describe('the Feishu connector', () => {
     await when(() => feishu.connected() === 1)
     feishu.send(received({}))
     await when(() => events().length === 1)
+  })
+
+  it('connects without the company where the app may not ask for it, and learns its key from the first event before handing it in', async () => {
+    connector.stop()
+    await when(() => feishu.connected() === 0)
+    feishu.state.tenantDenied = true
+    emitted = []
+    open()
+    await when(() => feishu.connected() === 1 && states().at(-1)?.state === 'connected')
+    expect(states().at(-1)).toEqual({ type: 'state', channelId: CHANNEL, state: 'connected', error: null })
+    // Someone of another company in a shared chat writes first: the header still names the app's own.
+    feishu.send(received({}, { tenant_key: 'tk-other' }))
+    await when(() => events().length === 1)
+    const learned = emitted.findIndex((message) => message.type === 'state' && message.tenant === 'tk1')
+    expect(emitted[learned]).toEqual({ type: 'state', channelId: CHANNEL, state: 'connected', error: null, tenant: 'tk1', tenantName: null, botUserId: 'ou_bot' })
+    expect(learned).toBeLessThan(emitted.findIndex((message) => message.type === 'event'))
+    expect(events()[0]).toMatchObject({ tenant: 'tk-other' })
   })
 
   it('says wrong credentials are wrong and does not keep trying them', async () => {

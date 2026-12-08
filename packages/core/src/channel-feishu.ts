@@ -52,6 +52,8 @@ const TenantReply = Reply.extend({ data: z.object({ tenant: z.object({ name: z.s
 const EndpointReply = Reply.extend({ data: z.object({ URL: z.string().optional(), ClientConfig: z.object({ PingInterval: z.number().optional() }).loose().nullish() }).loose().nullish() })
 const Sent = Reply.extend({ data: z.object({ message_id: z.string().optional() }).loose().optional() })
 const Pong = z.object({ PingInterval: z.number().optional() }).loose()
+// Any event's header names the company the app belongs to, whoever wrote what it carries.
+const Owner = z.object({ header: z.object({ tenant_key: z.string().min(1) }).loose() }).loose()
 
 // A click on a card's button (card.action.trigger, schema 2.0), as it comes over the long connection.
 const Click = z.object({
@@ -226,12 +228,15 @@ export function feishuConnector(channel: GatewayChannel, emit: ConnectorEmit, op
       if (bot.reply && bot.reply.code !== 0) return state('failed', `bot: ${bot.reply.msg ?? bot.reply.code}`)
       if (!bot.reply?.bot?.open_id) return again()
       botOpenId = bot.reply.bot.open_id
-      // Its key is what tells this company's people from another's in a shared chat.
+      // Its key is what tells this company's people from another's in a shared chat. An app not
+      // granted tenant:tenant:readonly learns it from the first event's header instead, unnamed.
       const company = await call('GET', '/open-apis/tenant/v2/tenant/query', null, TenantReply)
-      if (company.reply && company.reply.code !== 0) return state('failed', `tenant: ${company.reply.msg ?? company.reply.code}`)
-      const found = company.reply?.data?.tenant
-      if (!found?.tenant_key) return again()
-      tenant = { id: found.tenant_key, name: found.name ?? bot.reply.bot.app_name ?? null }
+      if (!company.reply) return again()
+      if (company.reply.code === 0) {
+        const found = company.reply.data?.tenant
+        if (!found?.tenant_key) return again()
+        tenant = { id: found.tenant_key, name: found.name ?? bot.reply.bot.app_name ?? null }
+      }
       const { reply } = await request('POST', '/callback/ws/endpoint', { AppID: appId, AppSecret: appSecret }, EndpointReply, null)
       if (reply && reply.code !== 0 && !ENDPOINT_BUSY.has(reply.code)) return state('failed', `connection: ${reply.msg ?? reply.code}`)
       const url = reply?.data?.URL
@@ -283,6 +288,12 @@ export function feishuConnector(channel: GatewayChannel, emit: ConnectorEmit, op
       if (!whole) return
       const acknowledge = () => send(ws, { ...frame, headers: [...frame.headers, { key: 'biz_rt', value: '0' }], payload: Buffer.from(JSON.stringify({ code: 200 })) })
       const payload = parse(whole)
+      // Told to core before the event itself, so its tenant check has something to hold it to.
+      const owner = Owner.safeParse(payload).data?.header.tenant_key
+      if (!tenant && owner) {
+        tenant = { id: owner, name: null }
+        state('connected')
+      }
       const click = toClick(payload)
       if (click) {
         // The answer rides on the acknowledgement, base64 JSON as the official SDK sends it.
