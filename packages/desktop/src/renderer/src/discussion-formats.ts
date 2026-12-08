@@ -2,8 +2,9 @@ import { localized, t } from './i18n'
 import { DEFAULT_DISCUSSION_REVISIONS, DEFAULT_DISCUSSION_ROUNDS, type DiscussionFormat } from '@antumi/protocol'
 
 // How a new group chat goes, as the page offers it: auto, which takes the format what was written
-// asks for, or one the user picked. Review and research need feature discussion-formats.
-export const FORMAT_CHOICES = ['auto', 'roundtable', 'review', 'research'] as const
+// asks for, or one the user picked. Review and research need feature discussion-formats, free
+// discussion-free; auto never picks free.
+export const FORMAT_CHOICES = ['auto', 'roundtable', 'review', 'research', 'free'] as const
 export type FormatChoice = (typeof FORMAT_CHOICES)[number]
 
 // Why auto took a format: the topic asks for a document, for something to be found out, or for
@@ -26,7 +27,13 @@ export function recommendFormat(topic: string, available: readonly DiscussionFor
 }
 
 // Why a format suits, for one the small model judged without saying why.
-export const REASON_OF: Readonly<Record<DiscussionFormat, Exclude<FormatReason, null>>> = { roundtable: 'discuss', review: 'draft', research: 'research' }
+export const REASON_OF: Readonly<Record<DiscussionFormat, Exclude<FormatReason, null>>> = { roundtable: 'discuss', review: 'draft', research: 'research', free: 'discuss' }
+
+// The formats a new group chat may take, by what core runs.
+export function availableFormats(features: { formats: boolean; free: boolean }): DiscussionFormat[] {
+  if (!features.formats) return ['roundtable']
+  return features.free ? ['roundtable', 'review', 'research', 'free'] : ['roundtable', 'review', 'research']
+}
 
 // The format a start runs: the one picked, or the one recommended for auto, among those core runs.
 export function chosenFormat(choice: FormatChoice, recommended: DiscussionFormat, available: readonly DiscussionFormat[]): DiscussionFormat {
@@ -52,7 +59,8 @@ export function discussionTurns(format: DiscussionFormat, count: number, rounds:
 export const DISCUSSION_FORMATS: Readonly<Record<DiscussionFormat, { label: string; description: string; flow: string }>> = localized(() => ({
   roundtable: { label: t('discussionFormats.roundtable'), description: t('discussionFormats.roundtableDescription'), flow: t('discussionFormats.roundtableFlow') },
   review: { label: t('discussionFormats.review'), description: t('discussionFormats.reviewDescription'), flow: t('discussionFormats.reviewFlow') },
-  research: { label: t('discussionFormats.research'), description: t('discussionFormats.researchDescription'), flow: t('discussionFormats.researchFlow') }
+  research: { label: t('discussionFormats.research'), description: t('discussionFormats.researchDescription'), flow: t('discussionFormats.researchFlow') },
+  free: { label: t('discussionFormats.free'), description: t('discussionFormats.freeDescription'), flow: t('discussionFormats.freeFlow') }
 }))
 
 export const FORMAT_REASON: Readonly<Record<Exclude<FormatReason, null>, string>> = localized(() => ({

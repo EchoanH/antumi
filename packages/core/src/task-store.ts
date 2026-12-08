@@ -658,7 +658,9 @@ export const MIGRATIONS = [
    );
    CREATE INDEX idx_rule_snapshots_conversation ON conversation_rule_snapshots(conversation_id, built_at);`,
   // Per-conversation explicit coding rule selection (Conversation.codingRuleIds, JSON array of UUIDs).
-  `ALTER TABLE conversations ADD COLUMN coding_rule_ids TEXT;`
+  `ALTER TABLE conversations ADD COLUMN coding_rule_ids TEXT;`,
+  // A free group chat member's answer that only said it had nothing to add (DiscussionPost.skipped).
+  `ALTER TABLE discussion_posts ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0;`
 ]
 
 

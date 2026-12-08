@@ -720,6 +720,27 @@ describe('DiscussionView typing performance and reactivity', () => {
     }
   })
 
+  it('shows a free chat as one stream, a skip as one faint line, with no new-topic mode and only sum-up and stop', () => {
+    const discussion = makeDiscussion(DISC_1, { format: 'free', state: 'running', step: 'round', round: 1, lastRound: 1 })
+    const answer = (sequence: number, memberId: string, patch: Record<string, unknown> = {}) => DiscussionPost.parse({
+      id: uuid(6000 + sequence), discussionId: DISC_1, sequence, round: 1, memberId, kind: 'rebuttal',
+      text: `回答 ${sequence}`, mentions: [], state: 'done', error: null, createdAt: sequence, updatedAt: sequence, ...patch
+    })
+    useCore.setState({ discussions: { ...useCore.getState().discussions, [DISC_1]: discussion } })
+    useDiscussionPosts.setState({ [DISC_1]: [answer(1, MEMBER_2), answer(2, MEMBER_3, { text: '[跳过]', skipped: true }), answer(3, MEMBER_1, { state: 'pending', text: '' })] }, true)
+    const host = mount(createElement(DiscussionView, { id: DISC_1 }))
+    const text = host.textContent ?? ''
+    expect(text).toContain('自由模式')
+    expect(text).toContain('丙 跳过')
+    expect(text).not.toContain('[跳过]')
+    expect(text).not.toContain('第 1 轮')
+    expect(host.querySelectorAll('button[role="radio"]')).toHaveLength(0)
+    const actions = [...host.querySelectorAll('.toolbar .discussion-action')].map((button) => button.textContent)
+    expect(actions).toContain('总结一下')
+    expect(actions).toContain('停止')
+    expect(actions).not.toContain('暂停')
+  })
+
   it('re-renders only new or changed posts while keeping earlier historical posts memoized', () => {
     const posts = makeMultiRoundPosts(DISC_1, 5)
     useDiscussionPosts.setState({ [DISC_1]: posts }, true)

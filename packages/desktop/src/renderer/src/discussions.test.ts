@@ -18,7 +18,7 @@ import {
 
 const post = (sequence: number, patch: Partial<DiscussionPost> = {}): DiscussionPost => ({
   id: `00000000-0000-4000-8000-${String(sequence).padStart(12, '0')}`, discussionId: '00000000-0000-4000-8000-000000000100',
-  sequence, round: 1, memberId: null, kind: 'user', text: `p${sequence}`, mentions: [], topic: false, state: 'done', error: null, stage: null, version: null, verdict: null, createdAt: 0, updatedAt: sequence,
+  sequence, round: 1, memberId: null, kind: 'user', text: `p${sequence}`, mentions: [], topic: false, state: 'done', skipped: false, error: null, stage: null, version: null, verdict: null, createdAt: 0, updatedAt: sequence,
   ...patch
 })
 
@@ -64,6 +64,15 @@ describe('group chat helpers', () => {
     // A new topic's rounds count from where it began.
     expect(discussionProgress({ state: 'running', step: 'round', round: 4, lastRound: 5, topicStart: 2 })).toBe('第 2 / 3 轮')
     expect(discussionProgress({ state: 'done', step: 'summary', round: 2, lastRound: 2, topicStart: 0 })).toBe('已总结')
+  })
+
+  it('says a free chat is answering, summing up, or waiting, never paused', () => {
+    const at = (state: 'running' | 'pausing' | 'paused', step: 'round' | 'summary' = 'round') => discussionProgress({ format: 'free', state, step, round: 4, lastRound: 4, topicStart: 0 })
+    expect(at('running')).toBe('依次回答中')
+    expect(at('pausing')).toBe('依次回答中')
+    expect(at('running', 'summary')).toBe('总结中')
+    expect(at('paused')).toBe('等你发言')
+    expect(at('paused', 'summary')).toBe('等你发言')
   })
 
   it("says where a review stands by its draft and step", () => {

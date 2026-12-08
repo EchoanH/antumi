@@ -51,8 +51,10 @@ export function DiscussionComposer({ id, discussion, archived, busy, onBeforeSen
   const upload = useCallback((run: () => Promise<void>) => uploadDiscussionDraft(id, run), [id])
   const input = useRef<HTMLTextAreaElement>(null)
   const topicsSupported = useDiscussionTopicsSupported()
+  // A free chat answers every post as it stands: there is no topic to move on to.
+  const free = discussion.format === 'free'
   const steps = stepwise(discussion.format)
-  const sendAsTopic = asTopic && topicsSupported && !steps
+  const sendAsTopic = asTopic && topicsSupported && !steps && !free
   const mentionMenu = useDiscussionMentionMenu({ text, setText, members: sendAsTopic ? EMPTY_MEMBERS : discussion.members, input })
   const voice = useVoiceInput({ textarea: input, setText, disabled: archived || busy, hidden: archived, resetKey: id })
   const attachments = useDiscussionAttachments(busy || archived, {
@@ -101,7 +103,9 @@ export function DiscussionComposer({ id, discussion, archived, busy, onBeforeSen
         rows={2}
         value={text}
         aria-label={t('DiscussionView.posts')}
-        placeholder={review
+        placeholder={free
+          ? t('DiscussionView.freeComposer')
+          : review
           ? discussion.state === 'done' || discussion.state === 'paused' ? t('DiscussionView.reviewComposerStopped') : t('DiscussionView.reviewComposerRunning')
           : research
           ? discussion.state === 'done' || discussion.state === 'paused' ? t('DiscussionView.researchComposerStopped') : t('DiscussionView.researchComposerRunning')
@@ -126,7 +130,7 @@ export function DiscussionComposer({ id, discussion, archived, busy, onBeforeSen
       <VoiceErrorNotice voice={voice} />
       <div className="chat-options">
         {attachments.picker}
-        {topicsSupported && !steps && (
+        {topicsSupported && !steps && !free && (
           <div className="segmented discussion-send-mode" role="radiogroup" aria-label={t('DiscussionView.sentMessages')}>
             {SEND_MODES.map(({ topic, label, hint }) => {
               const blocked = topic && topicBlocked && !sendAsTopic

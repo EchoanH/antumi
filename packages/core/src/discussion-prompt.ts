@@ -153,6 +153,66 @@ export function replyPrompt(discussion: Discussion, ask: DiscussionPost, unseen:
   ].join('\n')
 }
 
+// What a member of a free chat answers with, alone, when it has nothing to add.
+export const SKIP_MARKER = '[跳过]'
+
+// Whether a reply is the skip marker and nothing else, give or take brackets and Markdown.
+export function skipsTurn(text: string): boolean {
+  return /^[[【［]?跳过[\]】］]?$/.test(text.replace(/[*_`#>\s。.]/g, ''))
+}
+
+// A free chat member's first message: who is in the group, and how it goes. Then freePrompt.
+export function freeIntro(discussion: Discussion, member: DiscussionMember): string {
+  const others = discussion.members.filter((each) => each.id !== member.id)
+  const self = discussion.anonymous ? `你在群里的代号是${speakerName(discussion, member.id)}。` : `你在群里的名字是「${member.name}」。`
+  return [
+    '你在 Antumi 的一个群聊里，和用户以及其他几位 AI 一起随意交谈，像平常在群里聊天一样：没有轮次，也没有主持人总结。',
+    '用户每发一条没有点名的消息，所有成员按随机顺序依次发言，每人都能看到在自己之前说过的话。',
+    '',
+    '## 用户的开场消息',
+    discussion.topic,
+    '',
+    '## 你',
+    self + (member.role ? `\n你的立场或角度：${member.role}` : ''),
+    '',
+    '## 其他成员',
+    ...others.map((each) => describe(discussion, each)),
+    '',
+    '## 相关项目',
+    projectList(discussion),
+    '',
+    ...rules(discussion, member)
+  ].filter((line, index, lines) => line !== '' || lines[index - 1] !== '').join('\n')
+}
+
+// A member's turn in a free chat: what was said since it last spoke, the latest of it the user's.
+export function freePrompt(discussion: Discussion, unseen: readonly DiscussionPost[], first: boolean): string {
+  return [
+    first ? '## 到目前为止的群聊' : '## 群聊新消息',
+    ...projectsNow(discussion),
+    ...(unseen.length > 0 ? [first ? '下面是群里已有的消息。' : '下面是你上次发言以来群里的新消息。', '', ...since(discussion, unseen)] : ['（还没有其他人发言）']),
+    '',
+    '请回应用户最新的一条消息。可以接着其他成员的话说，同意或不同意都点名说明，别人说过的不要重复。像在群里聊天一样简短直接，一般几句话就够。',
+    `如果你没有超出上面这些发言的新内容可补充，只回复「${SKIP_MARKER}」，不要写别的。`,
+    '',
+    ...rules(discussion)
+  ].join('\n')
+}
+
+// The summary a free chat's user asked for: of what was said so far, after which the chat goes on.
+export function freeSummaryPrompt(discussion: Discussion, unseen: readonly DiscussionPost[]): string {
+  return [
+    '## 总结',
+    '用户请你为这个群聊到目前为止的内容写一份总结。' + (unseen.length > 0 ? '下面是你上次发言以来的新内容：' : ''),
+    ...(unseen.length > 0 ? ['', ...since(discussion, unseen)] : []),
+    '',
+    '总结应覆盖聊过的问题、共识、分歧（各方观点和理由）和待决问题；具体格式遵循用户的讨论要求。',
+    '只总结群聊里出现过的内容，不要加入新的结论。总结之后群聊会继续。',
+    '',
+    ...rules(discussion)
+  ].join('\n')
+}
+
 // A member that ends its turn saying it holds its position; the round's answer to whether the
 // discussion has settled.
 export function holdsPosition(text: string): boolean {

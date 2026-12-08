@@ -2,7 +2,8 @@ import { MAX_DISCUSSION_ROUNDS, type DiscussionFormat } from '@antumi/protocol'
 import { t, tr } from '../i18n'
 import { ChatPicker } from './ChatPicker'
 
-// A review counts revisions rather than rounds, and research runs in fixed steps with none to pick.
+// A review counts revisions rather than rounds; research runs in fixed steps and a free chat in
+// none, with none to pick.
 export function DiscussionRoundsPicker({ format, value, placement, disabled, onChange }: {
   format: DiscussionFormat
   value: number
@@ -10,7 +11,7 @@ export function DiscussionRoundsPicker({ format, value, placement, disabled, onC
   disabled: boolean
   onChange: (rounds: number) => void
 }) {
-  if (format === 'research') return null
+  if (format === 'research' || format === 'free') return null
   const reviewing = format === 'review'
   return (
     <span className="discussion-draft-rounds">{tr(reviewing ? 'DiscussionDraft.upToRevisions' : 'DiscussionDraft.upToSummarizeEarlyWhenPositionsRemainUnchanged', { value1: <ChatPicker

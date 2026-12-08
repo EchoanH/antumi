@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chosenFormat, defaultRounds, discussionTurns, recommendFormat } from './discussion-formats'
+import { availableFormats, chosenFormat, defaultRounds, discussionTurns, recommendFormat } from './discussion-formats'
 
 const all = ['roundtable', 'review', 'research'] as const
 
@@ -24,6 +24,16 @@ describe('discussion formats', () => {
     expect(chosenFormat('research', 'review', all)).toBe('research')
     expect(chosenFormat('review', 'roundtable', ['roundtable'])).toBe('roundtable')
     expect(chosenFormat('auto', 'research', ['roundtable'])).toBe('roundtable')
+  })
+
+  it('offers free mode only where core runs it, and never recommends it', () => {
+    expect(availableFormats({ formats: false, free: true })).toEqual(['roundtable'])
+    expect(availableFormats({ formats: true, free: false })).toEqual(['roundtable', 'review', 'research'])
+    const free = availableFormats({ formats: true, free: true })
+    expect(free).toContain('free')
+    expect(chosenFormat('free', 'roundtable', free)).toBe('free')
+    expect(chosenFormat('free', 'roundtable', all)).toBe('roundtable')
+    expect(recommendFormat('随便聊聊周末去哪儿', free).format).toBe('roundtable')
   })
 
   it('counts rounds for a round table, revisions for a review, and turns at their fewest and most', () => {

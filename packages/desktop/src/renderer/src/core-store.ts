@@ -1194,6 +1194,11 @@ export function useDiscussionFormatsSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('discussion-formats') ?? false)
 }
 
+// Whether core runs a free group chat (Discussion.format free).
+export function useDiscussionFreeSupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('discussion-free') ?? false)
+}
+
 // A core that lets members join and leave a group chat midway, and one that changes its projects.
 export function useDiscussionMembersSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('discussion-members') ?? false)
