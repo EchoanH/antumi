@@ -3,8 +3,8 @@
 .conversation-list[data-density='comfortable'] .pinned-discussion-row { --mark-rows: 2; --mark-size: 36px; }
 .pinned-discussion-row .conversation-live[data-state='running'] { color: var(--status-running); }
 
-/* A group chat's picture (DiscussionAvatar): its members' faces on a light square, two or three
-   across, each the width its row allows. */
+/* A group chat's picture (DiscussionAvatar): its members' faces in a square, two or three across,
+   each the width its row allows. */
 .discussion-avatar {
   --across: 2;
   --face-gap: 1px;
@@ -15,9 +15,6 @@
   gap: var(--face-gap);
   width: 100%;
   height: 100%;
-  padding: 1px;
-  border-radius: var(--radius-xs);
-  background: var(--fill-2);
   overflow: hidden;
 }
 .discussion-avatar[data-across='1'] { --across: 1; }
@@ -36,7 +33,7 @@
 .discussion-avatar-face > .agent-avatar { width: 100%; height: 100%; }
 /* An agent's logo keeps a margin inside its tile, as a face fills its own. */
 .discussion-avatar-face > svg { width: 72%; height: 72%; }
-.conversation-list[data-density='comfortable'] .pinned-discussion-mark .discussion-avatar { --face-gap: 2px; padding: 2px; border-radius: var(--radius-sm); }
+.conversation-list[data-density='comfortable'] .pinned-discussion-mark .discussion-avatar { --face-gap: 2px; }
 
 /* Where it stands, on the picture's corner, in the colour its list mark has; quiet when nothing goes on. */
 .pinned-discussion-status {
