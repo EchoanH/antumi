@@ -988,9 +988,10 @@ export class DiscussionService {
     const state = error === null && text ? 'done' : 'failed'
     const reason = state === 'failed' ? error ?? 'no-reply' : null
     const verdict = post.stage === 'review' && state === 'done' ? reviewVerdict(text) : null
-    // Only a turn of a free chat's pass is told it may skip.
+    // Only a turn of a free chat's pass is told it may skip, and only once another has answered.
     const free = this.db.prepare('SELECT format FROM discussions WHERE id = ?').get(post.discussionId)?.format === 'free'
-    const skipped = free && post.kind === 'rebuttal' && state === 'done' && skipsTurn(text)
+    const skipped = free && post.kind === 'rebuttal' && state === 'done' && skipsTurn(text) && this.storedPosts(post.discussionId).some((each) =>
+      each.round === post.round && each.sequence < post.sequence && each.memberId !== null && each.kind === 'rebuttal' && each.state === 'done' && !each.skipped)
     this.transaction(() => {
       if (state === 'done' && post.delivery && post.memberId) {
         const deliver = this.db.prepare('UPDATE discussion_posts SET delivered = ? WHERE id = ?')

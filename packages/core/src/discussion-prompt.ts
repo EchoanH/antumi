@@ -187,14 +187,17 @@ export function freeIntro(discussion: Discussion, member: DiscussionMember): str
 }
 
 // A member's turn in a free chat: what was said since it last spoke, the latest of it the user's.
+// The first to answer may not skip: someone has to.
 export function freePrompt(discussion: Discussion, unseen: readonly DiscussionPost[], first: boolean): string {
+  const latest = unseen.findLastIndex((post) => post.memberId === null && post.kind === 'user')
+  const answered = unseen.slice(latest + 1).some((post) => post.memberId !== null)
   return [
     first ? '## 到目前为止的群聊' : '## 群聊新消息',
     ...projectsNow(discussion),
     ...(unseen.length > 0 ? [first ? '下面是群里已有的消息。' : '下面是你上次发言以来群里的新消息。', '', ...since(discussion, unseen)] : ['（还没有其他人发言）']),
     '',
     '请回应用户最新的一条消息。可以接着其他成员的话说，同意或不同意都点名说明，别人说过的不要重复。像在群里聊天一样简短直接，一般几句话就够。',
-    `如果你没有超出上面这些发言的新内容可补充，只回复「${SKIP_MARKER}」，不要写别的。`,
+    ...(answered ? [`如果你没有超出上面这些发言的新内容可补充，只回复「${SKIP_MARKER}」，不要写别的。`] : ['你是第一个回应这条消息的成员，请直接回应。']),
     '',
     ...rules(discussion)
   ].join('\n')

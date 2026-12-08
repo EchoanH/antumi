@@ -820,17 +820,31 @@ describe('DiscussionService', () => {
     it('marks an answer that is only the skip marker as skipped, and shows it to no one', async () => {
       random = () => 0
       const echo = answer
-      answer = (member, prompt) => (member === 'Bob' ? '**[跳过]**' : echo(member, prompt))
+      answer = (member, prompt) => (member === 'Cid' ? '**[跳过]**' : echo(member, prompt))
       const discussion = await discussions.create(free())
       await until(() => quiet(discussion.id) && discussions.posts(discussion.id).length === 3)
-      const [bob, cid] = discussions.posts(discussion.id)
-      expect(bob).toMatchObject({ skipped: true, state: 'done' })
-      expect(cid).toMatchObject({ skipped: false })
-      expect(prompts(discussion, 'Cid')[0]).not.toContain('speaker="Bob"')
+      const [bob, cid, ann] = discussions.posts(discussion.id)
+      expect(bob).toMatchObject({ skipped: false })
+      expect(cid).toMatchObject({ skipped: true, state: 'done' })
+      expect(ann).toMatchObject({ skipped: false })
+      expect(prompts(discussion, 'Ann')[0]).not.toContain('speaker="Cid"')
       // A skip still introduced the member: its next turn is not given the group again.
       await discussions.post(discussion.id, 'More?')
       await until(() => quiet(discussion.id) && discussions.posts(discussion.id).length === 7)
-      expect(prompts(discussion, 'Bob')[1]).not.toContain('## 用户的开场消息')
+      expect(prompts(discussion, 'Cid')[1]).not.toContain('## 用户的开场消息')
+    })
+
+    it('has the first to answer a post answer it, never skip', async () => {
+      random = () => 0
+      const echo = answer
+      answer = (member, prompt) => (member === 'Bob' ? '[跳过]' : echo(member, prompt))
+      const discussion = await discussions.create(free())
+      await until(() => quiet(discussion.id) && discussions.posts(discussion.id).length === 3)
+      expect(prompts(discussion, 'Bob')[0]).not.toContain('只回复「[跳过]」')
+      expect(prompts(discussion, 'Bob')[0]).toContain('你是第一个回应这条消息的成员')
+      expect(prompts(discussion, 'Cid')[0]).toContain('只回复「[跳过]」')
+      // One that skips anyway is shown as what it said.
+      expect(discussions.posts(discussion.id)[0]).toMatchObject({ skipped: false, text: '[跳过]' })
     })
 
     it('has no summary, chair or pause; stop drops the rest of a pass', async () => {
