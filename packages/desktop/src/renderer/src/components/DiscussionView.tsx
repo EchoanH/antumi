@@ -42,9 +42,8 @@ const RESEARCH_ACTIONS: Partial<Record<DiscussionAction, { label: string; hint: 
   conclude: { label: t('DiscussionView.reportNow'), hint: t('DiscussionView.reportNowHint') }
 }))
 
-// A free chat's: a summary of what was said so far, after which it goes on.
+// A free chat's one action; a summary is asked of a member by name.
 const FREE_ACTIONS: Partial<Record<DiscussionAction, { label: string; hint: string }>> = localized(() => ({
-  conclude: { label: t('DiscussionView.freeSummarize'), hint: t('DiscussionView.freeSummarizeHint') },
   stop: { label: t('DiscussionView.stop'), hint: t('DiscussionView.freeStopHint') }
 }))
 
@@ -250,7 +249,7 @@ const Post = memo(function Post({ post, discussion, memberNames, topicText, topi
   if (summary && post.stage === 'final' && discussion.format === 'review') return <FinalDraft post={post} discussion={discussion} member={member} topicText={topicText} />
   // A free chat member that had nothing to add takes one faint line.
   if (free && post.skipped) return <p className="discussion-system">{t('DiscussionView.skipped', { name: member?.name ?? t('DiscussionView.removedMember') })}</p>
-  const chaired = member !== undefined && member.id === discussion.chairId && (!free || post.kind === 'summary')
+  const chaired = member !== undefined && member.id === discussion.chairId && !free
   return (
     <article className="discussion-msg" data-kind={post.kind} data-state={post.state}>
       <MemberFace member={member} letter={post.memberId ? memberLetter(discussion, post.memberId) : null} />
@@ -606,7 +605,7 @@ function DiscussionViewBody({ id }: { id: string }) {
                 <MemberChip
                   key={member.id}
                   member={member}
-                  chair={member.id === chairId}
+                  chair={member.id === chairId && !free}
                   seat={review ? (member.id === chairId ? t('DiscussionView.author') : t('DiscussionView.reviewer')) : research ? (member.id === chairId ? t('DiscussionView.chair') : t('DiscussionView.researcher')) : null}
                   onMention={archived ? null : () => composer.current?.mention(member)}
                   leaveBlocker={blocked === null || blocked === 'full' ? null : LEAVE_BLOCKER[blocked]}

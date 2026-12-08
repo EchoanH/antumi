@@ -40,7 +40,7 @@ import {
 import type { AttachmentStore } from './attachment-store'
 import { FREED_ATTACHMENT_GRACE_MS, type AttachmentSweeper } from './attachment-sweep'
 import type { ConversationService } from './conversation-service'
-import { draftPrompt, freeIntro, freePrompt, freeSummaryPrompt, holdsPosition, openingPrompt, replyPrompt, reportPrompt, researchPrompt, reviewPrompt, reviewVerdict, speakerName, revisePrompt, roundPrompt, skipsTurn, splitPrompt, summaryPrompt, topicPrompt } from './discussion-prompt'
+import { draftPrompt, freeIntro, freePrompt, holdsPosition, openingPrompt, replyPrompt, reportPrompt, researchPrompt, reviewPrompt, reviewVerdict, speakerName, revisePrompt, roundPrompt, skipsTurn, splitPrompt, summaryPrompt, topicPrompt } from './discussion-prompt'
 import { nextResearchStep, researchAssignments } from './discussion-research'
 import { nextReviewStep, reviewLastRound } from './discussion-review'
 import { Rejection } from './rejection'
@@ -354,15 +354,8 @@ export class DiscussionService {
       const blocked = checkDiscussionAction(discussion, action)
       if (blocked) throw new Rejection(`discussion-${blocked}`)
       const pending = this.storedPosts(id).filter((post) => post.state === 'pending')
-      if (discussion.format === 'free') {
-        // Either way the turns not yet begun are not taken; a summary is of what was said so far.
-        this.passes.delete(id)
-        if (action === 'conclude') {
-          this.write(id, { state: 'running', step: 'summary', round: discussion.round + 1, last_round: discussion.round + 1 })
-          await this.advance(id)
-          return this.announce(id)
-        }
-      }
+      // A stop takes none of a free chat's turns not yet begun.
+      if (discussion.format === 'free') this.passes.delete(id)
       if (stepwise(discussion.format) && action !== 'pause' && action !== 'stop') {
         await this.controlStepwise(id, action, pending.length > 0)
         return this.announce(id)
@@ -700,14 +693,13 @@ export class DiscussionService {
       this.write(id, { step: 'summary' })
       const discussion = this.get(id)
       const chair = discussion.members.find((member) => member.id === discussion.chairId) ?? discussion.members[0]!
-      if (discussion.format === 'free') return this.freeAsk(discussion, chair, 'summary', discussion.round, (said) => freeSummaryPrompt(discussion, said))
       return this.prepareAsk(discussion, chair, 'summary', discussion.round, (unseen) => summaryPrompt(discussion, unseen))
     })
     await this.sendAsks(id, [ask])
   }
 
-  // A free chat once nothing is out: the next member of the post going round, the summary asked
-  // for, or quiet until the user says more. Each turn goes out once the one before it is in.
+  // A free chat once nothing is out: the next member of the post going round, or quiet until the
+  // user says more. Each turn goes out once the one before it is in.
   private async advanceFree(id: string): Promise<void> {
     for (;;) {
       const discussion = this.get(id)
@@ -724,16 +716,6 @@ export class DiscussionService {
         this.write(id, { step: 'round', round: 1, last_round: 1 })
         this.passes.set(id, this.shuffled(discussion.members))
         continue
-      }
-      if (discussion.step === 'summary') {
-        const summary = posts.findLast((post) => post.kind === 'summary' && post.round === discussion.round)
-        if (!summary) {
-          await this.dispatchSummary(id)
-          continue
-        }
-        if (summary.state === 'failed') this.notice(id, discussion.round, '主持人没能写出总结，可以再请他总结一次。')
-        this.write(id, { state: 'paused' })
-        return
       }
       const queue = this.passes.get(id) ?? []
       let member: DiscussionMember | undefined

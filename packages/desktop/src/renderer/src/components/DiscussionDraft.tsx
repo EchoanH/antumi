@@ -330,7 +330,7 @@ export function DiscussionDraft({ from, preset = null }: { from: Discussion | nu
                       removable={members.length > MIN_DISCUSSION_MEMBERS}
                       onChange={(next) => update(index, next)}
                       onRemove={() => remove(index)}
-                      onChair={() => setChair(index)}
+                      onChair={free ? undefined : () => setChair(index)}
                     />
                   ))}
                 </ul>

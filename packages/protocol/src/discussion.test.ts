@@ -150,12 +150,9 @@ describe('a free chat', () => {
   const member = (id: string, status: 'idle' | 'working' = 'idle') => ({ id, conversationId: id, agent: 'claude' as const, model: null, effort: null, name: id, role: '', status })
   const free = { format: 'free' as const, chairId: 'a', state: 'paused' as const, step: 'round' as const, members: [member('a'), member('b'), member('c', 'working')] }
 
-  it('runs in no steps, has no rounds to pause or add, and sums up only when asked, going on after', () => {
+  it('runs in no steps, with no rounds to pause or add and no summary, only a stop', () => {
     expect(stepwise('free')).toBe(false)
-    for (const action of ['pause', 'resume', 'nextRound'] as const) expect(checkDiscussionAction({ ...free, state: 'running' }, action)).toBe('format')
-    expect(checkDiscussionAction(free, 'conclude')).toBeNull()
-    expect(checkDiscussionAction({ ...free, state: 'running' }, 'conclude')).toBeNull()
-    expect(checkDiscussionAction({ ...free, state: 'running', step: 'summary' }, 'conclude')).toBe('summing-up')
+    for (const action of ['pause', 'resume', 'nextRound', 'conclude'] as const) expect(checkDiscussionAction({ ...free, state: 'running' }, action)).toBe('format')
     expect(checkDiscussionAction({ ...free, state: 'running' }, 'stop')).toBeNull()
     expect(checkDiscussionAction(free, 'stop')).toBe('not-running')
   })

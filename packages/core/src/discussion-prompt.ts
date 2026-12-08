@@ -4,7 +4,7 @@ import { agentDescriptor, DEFAULT_DISCUSSION_REQUIREMENTS, memberLetter, type Di
 // first message it is sent only what was said since it last spoke. The rules go with every
 // message: no permission mode holds a member read-only, they do.
 
-type Members = Pick<Discussion, 'members' | 'formerMembers' | 'anonymous' | 'chairId'>
+type Members = Pick<Discussion, 'members' | 'formerMembers' | 'anonymous' | 'chairId'> & { format?: Discussion['format'] }
 
 const CLOSING_TAG = /<\/discussion-post/gi
 const HOLDS = /^立场[:：]\s*维持/
@@ -36,7 +36,8 @@ function describe(discussion: Members, member: DiscussionMember): string {
   const name = speakerName(discussion, member.id)
   const model = discussion.anonymous ? '' : `（${agentDescriptor(member.agent).label}${member.model ? ` · ${member.model}` : ''}）`
   const role = member.role ? `：${member.role}` : ''
-  const chair = member.id === discussion.chairId ? '，主持人' : ''
+  // A free chat keeps a chairId but has no chair.
+  const chair = member.id === discussion.chairId && discussion.format !== 'free' ? '，主持人' : ''
   return `- ${name}${model}${chair}${role}`
 }
 
@@ -166,7 +167,7 @@ export function freeIntro(discussion: Discussion, member: DiscussionMember): str
   const others = discussion.members.filter((each) => each.id !== member.id)
   const self = discussion.anonymous ? `你在群里的代号是${speakerName(discussion, member.id)}。` : `你在群里的名字是「${member.name}」。`
   return [
-    '你在 Antumi 的一个群聊里，和用户以及其他几位 AI 一起随意交谈，像平常在群里聊天一样：没有轮次，也没有主持人总结。',
+    '你在 Antumi 的一个群聊里，和用户以及其他几位 AI 一起随意交谈，像平常在群里聊天一样：没有轮次，也没有主持人。',
     '用户每发一条没有点名的消息，所有成员按随机顺序依次发言，每人都能看到在自己之前说过的话。',
     '',
     '## 用户的开场消息',
@@ -194,20 +195,6 @@ export function freePrompt(discussion: Discussion, unseen: readonly DiscussionPo
     '',
     '请回应用户最新的一条消息。可以接着其他成员的话说，同意或不同意都点名说明，别人说过的不要重复。像在群里聊天一样简短直接，一般几句话就够。',
     `如果你没有超出上面这些发言的新内容可补充，只回复「${SKIP_MARKER}」，不要写别的。`,
-    '',
-    ...rules(discussion)
-  ].join('\n')
-}
-
-// The summary a free chat's user asked for: of what was said so far, after which the chat goes on.
-export function freeSummaryPrompt(discussion: Discussion, unseen: readonly DiscussionPost[]): string {
-  return [
-    '## 总结',
-    '用户请你为这个群聊到目前为止的内容写一份总结。' + (unseen.length > 0 ? '下面是你上次发言以来的新内容：' : ''),
-    ...(unseen.length > 0 ? ['', ...since(discussion, unseen)] : []),
-    '',
-    '总结应覆盖聊过的问题、共识、分歧（各方观点和理由）和待决问题；具体格式遵循用户的讨论要求。',
-    '只总结群聊里出现过的内容，不要加入新的结论。总结之后群聊会继续。',
     '',
     ...rules(discussion)
   ].join('\n')

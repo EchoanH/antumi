@@ -833,30 +833,19 @@ describe('DiscussionService', () => {
       expect(prompts(discussion, 'Bob')[1]).not.toContain('## 用户的开场消息')
     })
 
-    it('sums up when asked, after the answer out, then goes on; stop drops the rest of a pass', async () => {
+    it('has no summary, chair or pause; stop drops the rest of a pass', async () => {
       random = () => 0
       holding = true
       const discussion = await discussions.create(free())
       await until(() => held.length === 1)
       await expect(discussions.control(discussion.id, 'pause')).rejects.toMatchObject({ reason: 'discussion-format' })
-      await discussions.control(discussion.id, 'conclude')
-      holding = false
-      held.shift()!()
-      await until(() => quiet(discussion.id) && discussions.posts(discussion.id).length === 2)
-      const posts = discussions.posts(discussion.id)
-      expect(speakers(discussion, posts)).toEqual(['Bob', 'Cid'])
-      expect(posts[1]).toMatchObject({ kind: 'summary', state: 'done', round: 2 })
-      expect(prompts(discussion, 'Cid')[0]).toContain('## 用户的开场消息')
-      expect(prompts(discussion, 'Cid')[0]).toContain('总结之后群聊会继续')
-
-      holding = true
-      await discussions.post(discussion.id, 'Next?')
-      await until(() => held.length === 1)
+      await expect(discussions.control(discussion.id, 'conclude')).rejects.toMatchObject({ reason: 'discussion-format' })
       await discussions.control(discussion.id, 'stop')
       holding = false
       held.shift()!()
       await until(() => quiet(discussion.id))
-      expect(discussions.posts(discussion.id).filter((post) => post.round === 3 && post.memberId)).toHaveLength(1)
+      expect(speakers(discussion, discussions.posts(discussion.id))).toEqual(['Bob'])
+      expect(prompts(discussion, 'Bob')[0]).not.toContain('，主持人')
     })
 
     it('drops the rest of a pass a restart cut short, and takes posts after', async () => {
@@ -876,7 +865,7 @@ describe('DiscussionService', () => {
       await until(() => quiet(discussion.id) && discussions.posts(discussion.id).length === 5)
     })
 
-    it('takes members in and out between answers, the chair too, whose summary then falls to the first', async () => {
+    it('takes members in and out between answers, whatever chairId it keeps', async () => {
       random = () => 0
       const discussion = await discussions.create(free())
       await until(() => quiet(discussion.id) && discussions.posts(discussion.id).length === 3)
@@ -884,9 +873,7 @@ describe('DiscussionService', () => {
       expect(discussions.posts(discussion.id).at(-1)).toMatchObject({ kind: 'notice', text: 'Dee 加入了群聊。' })
       await discussions.removeMember(discussion.id, by(discussion, 'Cid').id)
       await expect(discussions.newTopic(discussion.id, 'Other')).rejects.toMatchObject({ reason: 'discussion-format' })
-      await discussions.control(discussion.id, 'conclude')
-      await until(() => quiet(discussion.id) && discussions.posts(discussion.id).at(-1)?.kind === 'summary')
-      expect(discussions.posts(discussion.id).at(-1)?.memberId).toBe(by(discussion, 'Ann').id)
+      expect(discussions.get(discussion.id).members.map((member) => member.name)).toEqual(['Ann', 'Bob', 'Dee'])
     })
   })
 

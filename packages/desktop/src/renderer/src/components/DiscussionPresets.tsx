@@ -348,7 +348,7 @@ export function PresetEditor({
               order={{ count: members.length, onMove: (to) => moveMember(index, to) }}
               onChange={(next) => updateMember(index, next)}
               onRemove={() => removeMember(index)}
-              onChair={() => setChair(index)}
+              onChair={format === 'free' ? undefined : () => setChair(index)}
             />
           ))}
         </ul>

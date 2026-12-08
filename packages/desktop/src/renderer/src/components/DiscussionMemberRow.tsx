@@ -32,7 +32,8 @@ export function DiscussionMemberRow({ member: picked, index, agents, takenProfil
   order?: { count: number; onMove: (to: number) => void }
   onChange: (next: DiscussionMemberDraft) => void
   onRemove: () => void
-  onChair: () => void
+  // Absent where the format has no chair, as a free chat.
+  onChair?: () => void
 }) {
   const providersSupported = useDiscussionModelProvidersSupported()
   const modesSupported = useDiscussionMemberModesSupported()
@@ -129,7 +130,7 @@ export function DiscussionMemberRow({ member: picked, index, agents, takenProfil
           />
         )}
       </div>
-      <label className="discussion-draft-chair" data-tooltip={author ? t('DiscussionDraft.theAuthorWritesTheDraft') : t('DiscussionDraft.theChairSummarizesWhenTheDiscussionEnds')}>{tr(author ? 'DiscussionDraft.author' : 'DiscussionDraft.chair', { value1: <input type="radio" name={chairGroup} checked={chair} disabled={busy} onChange={onChair} /> })}</label>
+      {onChair && <label className="discussion-draft-chair" data-tooltip={author ? t('DiscussionDraft.theAuthorWritesTheDraft') : t('DiscussionDraft.theChairSummarizesWhenTheDiscussionEnds')}>{tr(author ? 'DiscussionDraft.author' : 'DiscussionDraft.chair', { value1: <input type="radio" name={chairGroup} checked={chair} disabled={busy} onChange={onChair} /> })}</label>}
       <button type="button" className="icon-button" aria-label={t('DiscussionDraft.removeMember', { value1: index + 1 })} data-tooltip={t('ChatQuoteCards.remove')} disabled={busy || !removable} onClick={onRemove}>
         <CloseIcon />
       </button>

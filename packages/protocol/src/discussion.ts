@@ -42,8 +42,8 @@ export const hasDiscussionMessage = (input: DiscussionAttachmentInput & { text: 
 // review: the chair is the author and writes a draft, the others review it each on their own, and
 // the author revises until every reviewer passes it or the revisions run out; maxRounds counts
 // revisions. research: the chair splits the topic among the others, each looks into its part on its
-// own, and the chair writes the report. free: a group chat with no rounds and no summary of its
-// own; a post that names no one is answered by every member in turn, in a fresh random order each
+// own, and the chair writes the report. free: a group chat with no rounds, chair or summary; a post
+// that names no one is answered by every member in turn, in a fresh random order each
 // time (feature discussion-free). Older cores know only the round table (feature
 // discussion-formats). A format a client does not know fails the discussion's parse, so that client
 // leaves it out rather than misreading it.
@@ -217,11 +217,10 @@ export type DiscussionActionBlocker = 'not-running' | 'not-paused' | 'summing-up
 
 // A review's nextRound is one more revision, and conclude takes the latest draft as it stands.
 // Research has no round to add: its conclude asks for the report with the findings in. A free chat
-// has no rounds to pause or add; its conclude asks the chair to sum up what was said so far, and it
-// goes on after.
+// has no rounds and no summary: the user who wants one names a member to write it.
 export function checkDiscussionAction(discussion: Pick<Discussion, 'state' | 'step'> & { format?: DiscussionFormat }, action: DiscussionAction): DiscussionActionBlocker | null {
   if (discussion.format === 'research' && action === 'nextRound') return 'format'
-  if (discussion.format === 'free' && (action === 'pause' || action === 'resume' || action === 'nextRound')) return 'format'
+  if (discussion.format === 'free' && action !== 'stop') return 'format'
   const { state, step } = discussion
   const summing = step === 'summary' && (state === 'running' || state === 'pausing')
   switch (action) {
@@ -249,8 +248,8 @@ export function checkAddDiscussionMember(discussion: Pick<Discussion, 'members'>
   return discussion.members.length >= MAX_DISCUSSION_MEMBERS ? 'full' : null
 }
 
-// The chair stays, as it is to sum up; a member answering is let finish first. A free chat's
-// summary, only ever asked for, falls to the first member once the chair has left.
+// The chair stays, as it is to sum up; a member answering is let finish first. A free chat has no
+// chair, whatever chairId it keeps.
 export function checkRemoveDiscussionMember(discussion: Pick<Discussion, 'members' | 'chairId'> & { format?: DiscussionFormat }, memberId: string): DiscussionMemberBlocker | null {
   if (stepwise(discussion.format)) return 'format'
   if (discussion.members.length <= MIN_DISCUSSION_MEMBERS) return 'too-few'

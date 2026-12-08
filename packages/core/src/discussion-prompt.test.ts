@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_DISCUSSION_REQUIREMENTS, type Discussion, type DiscussionPost } from '@antumi/protocol'
-import { draftPrompt, freeIntro, freePrompt, freeSummaryPrompt, holdsPosition, openingPrompt, replyPrompt, reportPrompt, researchPrompt, reviewPrompt, reviewVerdict, revisePrompt, roundPrompt, SKIP_MARKER, skipsTurn, speakerName, splitPrompt, summaryPrompt, topicPrompt } from './discussion-prompt'
+import { draftPrompt, freeIntro, freePrompt, holdsPosition, openingPrompt, replyPrompt, reportPrompt, researchPrompt, reviewPrompt, reviewVerdict, revisePrompt, roundPrompt, SKIP_MARKER, skipsTurn, speakerName, splitPrompt, summaryPrompt, topicPrompt } from './discussion-prompt'
 
 const ID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 
@@ -147,9 +147,6 @@ describe('discussion prompts', () => {
     expect(turn).toContain('用户说：\nRedis?')
     expect(turn).toContain('<discussion-post speaker="Bob" round="1">')
     expect(freePrompt(group, [], true)).toContain('还没有其他人发言')
-    const summary = freeSummaryPrompt(group, [])
-    expect(summary).toContain('## 总结')
-    expect(summary).toContain('总结之后群聊会继续')
   })
 
   it('reads a skip only off a reply that is the marker alone', () => {
