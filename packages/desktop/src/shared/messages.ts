@@ -139,6 +139,8 @@ export const MESSAGES = {
   "PinnedAgentSection.toReview": {"zh": "{count} 个任务待验收", "en": "{count} {count, plural, one {task} other {tasks}} to review"},
   "PinnedAgentSection.runningMany": {"zh": "{count} 处运行中", "en": "{count} running"},
   "PinnedAgentSection.items": {"zh": "「{name}」的会话", "en": "{name}’s conversations"},
+  "PinnedDiscussionSection.title": {"zh": "群聊", "en": "Group chats"},
+  "PinnedDiscussionSection.members": {"zh": "成员：{names}", "en": "Members: {names}"},
   "AgentRoutines.paused": {"zh": "已暂停", "en": "Paused"},
   "ProfileEditor.workUnderWay": {"zh": "{count} 项进行中", "en": "{count} under way"},
   "ProfileEditor.workWaiting": {"zh": "{count} 项待你处理", "en": "{count} waiting on you"},

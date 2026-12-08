@@ -1,0 +1,56 @@
+/* The 群聊 section under the agents: a group like the others, whose rows are the pinned group chats,
+   as tall as the agents' rows so their tiled faces can be told apart. */
+.conversation-list[data-density='comfortable'] .pinned-discussion-row { --mark-rows: 2; --mark-size: 36px; }
+.pinned-discussion-row .conversation-live[data-state='running'] { color: var(--status-running); }
+
+/* A group chat's picture (DiscussionAvatar): its members' faces on a light square, two or three
+   across, each the width its row allows. */
+.discussion-avatar {
+  --across: 2;
+  --face-gap: 1px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--face-gap);
+  width: 100%;
+  height: 100%;
+  padding: 1px;
+  border-radius: var(--radius-xs);
+  background: var(--fill-2);
+  overflow: hidden;
+}
+.discussion-avatar[data-across='1'] { --across: 1; }
+.discussion-avatar[data-across='3'] { --across: 3; }
+.discussion-avatar-row { display: flex; justify-content: center; gap: var(--face-gap); }
+.discussion-avatar-face {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: calc((100% - (var(--across) - 1) * var(--face-gap)) / var(--across));
+  aspect-ratio: 1;
+  border-radius: 2px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.discussion-avatar-face > .agent-avatar { width: 100%; height: 100%; }
+/* An agent's logo keeps a margin inside its tile, as a face fills its own. */
+.discussion-avatar-face > svg { width: 72%; height: 72%; }
+.conversation-list[data-density='comfortable'] .pinned-discussion-mark .discussion-avatar { --face-gap: 2px; padding: 2px; border-radius: var(--radius-sm); }
+
+/* Where it stands, on the picture's corner, in the colour its list mark has; quiet when nothing goes on. */
+.pinned-discussion-status {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--bg);
+}
+.conversation-list[data-density='comfortable'] .pinned-discussion-status { right: -3px; bottom: -3px; width: 10px; height: 10px; box-shadow: 0 0 0 2px var(--bg); }
+.pinned-discussion-status[data-tone='working'] { background: var(--status-running); }
+.pinned-discussion-status[data-tone='awaiting'] { background: var(--warning); animation: status-pulse 1.6s ease-out infinite; }
+.pinned-discussion-status[data-tone='done'] { background: var(--status-done); }
+@media (prefers-reduced-motion: reduce) { .pinned-discussion-status[data-tone='awaiting'] { animation: none; } }
+:root[data-resting] .pinned-discussion-status[data-tone='awaiting'] { animation-play-state: paused; }
