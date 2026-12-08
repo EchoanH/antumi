@@ -4442,6 +4442,7 @@ export const MESSAGES = {
     "zh": "生成提交信息",
     "en": "Generate message"
   },
+  "ConversationActions.savedAgentUnavailable": {"zh": "原会话的智能体配置暂不可用，请稍后重试。", "en": "The original conversation’s agent configuration is unavailable. Try again shortly."},
   "ConversationActions.onlyWasFoundOnThisComputerInstallAnother": {
     "zh": "这台电脑上只找到了 {value1}。装好另一个外部智能体后，在 设置 → 外部智能体 里重新检测，就可以移交了。",
     "en": "Only {value1} was found on this computer. Install another external agent and scan again in Settings → External agents to enable handoffs."
@@ -5046,6 +5047,16 @@ export const MESSAGES = {
     "en": "Creating worktree and starting {value1}…"
   },
   "ConversationDraft.investigateEnter": {"zh": "开始分析", "en": "Analyze"},
+  "ConversationDraft.permissionSettingsLoading": {"zh": "正在读取默认权限，可先手动选择权限。", "en": "Loading the default permission mode. You can choose a mode now."},
+  "ConversationDraft.permissionBackendLoading": {"zh": "正在检测本机智能体支持的权限，可先手动选择权限。", "en": "Checking which permission modes the local agent supports. You can choose a mode now."},
+  "ConversationDraft.permissionBackendFailed": {"zh": "无法检测本机智能体支持的权限。请手动选择权限或重试。", "en": "Could not detect which permission modes the local agent supports. Choose a mode or retry."},
+  "ConversationDraft.catalogFailed": {"zh": "无法读取模型列表。", "en": "Could not load the model list."},
+  "ConversationDraft.permissionCatalogFailed": {"zh": "无法读取模型列表来确认默认权限。请手动选择权限或重试。", "en": "Could not load the model list to check the default permission. Choose a mode or retry."},
+  "ConversationDraft.catalogSlow": {"zh": "正在读取模型列表，耗时比预期长。", "en": "Loading the model list is taking longer than expected."},
+  "ConversationDraft.permissionCatalogSlow": {"zh": "正在读取模型列表，耗时比预期长。也可以手动选择权限后发送。", "en": "Loading the model list is taking longer than expected. You can choose a permission mode and send now."},
+  "ConversationDraft.permissionSettingsFailed": {"zh": "无法读取默认权限。请手动选择权限或重试。", "en": "Could not load the default permission mode. Choose a mode or retry."},
+  "ConversationDraft.retryPermissionSettings": {"zh": "重试", "en": "Retry"},
+  "ConversationDraft.accountChanged": {"zh": "所选账号已移除，请确认账号后重新发送。", "en": "The selected account was removed. Confirm the account and send again."},
   "ConversationDraft.defaultPermissionFallback": {
     "zh": "默认「{requested}」暂不被 {agent} 支持，已采用「{actual}」",
     "en": "Default “{requested}” is not supported by {agent}; using “{actual}”"

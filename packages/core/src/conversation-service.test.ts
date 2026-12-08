@@ -310,6 +310,26 @@ describe('ConversationService', () => {
     } finally { lock.close() }
   })
 
+  it('reads chat history under a SQLite write lock and still saves later context updates', async () => {
+    const conversation = await service.create('claude', [])
+    const sessionId = conversation.sessionId!
+    daemon.emit(sessionId, { type: 'assistant', message: { id: 'context', model: 'claude-sonnet-5', content: [], usage: { input_tokens: 100 } } })
+    const stage = service.stages(conversation.id).at(-1)!
+    await withLimits(async (limits) => {
+      const handlers = chatRpc(limits)
+      const lock = new DatabaseSync(path.join(root, 'antumi.db'))
+      try {
+        lock.exec('BEGIN IMMEDIATE')
+        const page = await handlers['conversations.watchChat']({ id: conversation.id }, connection)
+        expect(page.items.some((item) => item.kind === 'state')).toBe(true)
+        expect(service.stageChatItems(conversation.id, stage.id).some((item) => item.kind === 'state')).toBe(true)
+        lock.exec('COMMIT')
+      } finally { lock.close() }
+    })
+    daemon.emit(sessionId, { type: 'assistant', message: { id: 'next-context', model: 'claude-sonnet-5', content: [], usage: { input_tokens: 200 } } })
+    expect(service.get(conversation.id).context).toMatchObject({ used: 200 })
+  })
+
   it('publishes context changes to the list without waiting for activity to change', async () => {
     const events: ConversationEvent[] = []
     service = serve((event) => events.push(event))

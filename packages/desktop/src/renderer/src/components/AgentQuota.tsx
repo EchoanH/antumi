@@ -1,6 +1,8 @@
 import { t } from '../i18n'
 import {
   AGENT_KINDS,
+  accountUsage,
+  accountsSupported,
   agentAdvice,
   quotaVerdict,
   rankAgents,
@@ -111,9 +113,11 @@ function spaced(label: string): string {
 
 // Asked before starting an agent whose quota is used up: it would stall at once. Only a nudge; the
 // user may know better (a reset about to land, a credit to spend).
-export async function confirmQuota(agent: AgentKind, model?: string | null): Promise<boolean> {
+export async function confirmQuota(agent: AgentKind, model?: string | null, account?: string | null): Promise<boolean> {
+  const { rpc, accounts, accountUsage: readings, usage } = useCore.getState()
+  if (!rpc || (rpc.features.includes('agent-accounts') && accountsSupported(agent) && !accounts)) return true
   const now = Date.now()
-  const verdict = verdictOf(agent, now, model)
+  const verdict = quotaVerdict(account ? accountUsage(readings, agent, account) : usage?.[agent], now, model)
   if (verdict.state !== 'exhausted' || !verdict.window) {
     return true
   }

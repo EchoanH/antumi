@@ -170,6 +170,12 @@ describe('pathShortener', () => {
 })
 
 describe('timeline', () => {
+  it('keeps each stage in source order when stages are interleaved in the input', () => {
+    const items = [text('unknown-1', '', 'unknown'), text('b1', '', 'b'), text('a1', '', 'a'), text('unknown-2', '', 'unknown'), text('b2', '', 'b'), text('a2', '', 'a')]
+    const entries = timeline([stage('a', 1), stage('b', 2)], items)
+    expect(entries.flatMap((entry) => entry.kind === 'item' ? [entry.item.id] : [])).toEqual(['a1', 'a2', 'b1', 'b2', 'unknown-1', 'unknown-2'])
+  })
+
   it('lays each stage out as its items, and one that began after the list was read last', () => {
     const entries = timeline([stage('chat-stage', 1)], [text('a', 'reply'), text('late', 'next stage', 'unknown-stage')])
     expect(entries.map((entry) => (entry.kind === 'stage' ? `stage:${entry.stage.id}` : `item:${entry.item.id}`)))
@@ -497,6 +503,15 @@ describe('finalReplies', () => {
 })
 
 describe('thoughtDurations', () => {
+  it('ignores state and other stages, and does not skip a next item with an earlier timestamp', () => {
+    const thought = (id: string, at: number, stageId = 's'): ChatItem => ({ id, stageId, revision: 1, at, kind: 'reasoning', text: '', streaming: false })
+    const state = ChatItem.parse({ id: 'state', kind: 'state', stageId: 's', revision: 1, at: 2,
+      permissionMode: null, permissionModes: [], model: null, models: [], effort: null,
+      context: null, todos: [], activity: null, queued: null })
+    const items = [thought('first', 1), state, thought('other', 5, 'other'), thought('second', 10), thought('backward', 9), { ...text('reply', '', 's'), at: 15 }]
+    expect(thoughtDurations(items)).toEqual(new Map([['s/first', 9], ['s/backward', 6]]))
+  })
+
   it('times a finished thought until the next thing in its stage, and not one still going', () => {
     const at = (id: string, kind: 'reasoning' | 'assistant', when: number, streaming = false, stageId = 's'): ChatItem =>
       ({ id, stageId, revision: 1, at: when, kind, text: 'x', streaming })

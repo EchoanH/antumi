@@ -3273,7 +3273,6 @@ export class ConversationService {
     const conversation = this.store.get(id)
     const stage = conversation ? this.store.stages(id).find((each) => each.id === stageId) : undefined
     const items = conversation && stage ? this.chats.items(this.chatStage(conversation, stage)) : []
-    this.rememberContext(id, items)
     return items
   }
 
@@ -3833,14 +3832,12 @@ export class ConversationService {
       const items = this.chats.items(this.chatStage(conversation, stages[index]!))
       const at = items.findIndex((item) => item.id === beforeItem)
       if (at < 0) throw new Rejection('chat-item-not-found', `no chat item ${beforeItem} in stage ${before}`)
-      this.rememberContext(id, items)
       pages.push(items.slice(0, at))
       count = at
     }
     while (index > 0 && (pages.length === 0 || count < most)) {
       index--
       const items = this.chats.items(this.chatStage(conversation, stages[index]!))
-      this.rememberContext(id, items)
       pages.unshift(items)
       count += items.length
     }
@@ -4108,6 +4105,7 @@ export class ConversationService {
     for (const stage of this.store.missingContextStages()) {
       try {
         const items = this.stageChatItems(stage.conversationId, stage.id)
+        this.rememberContext(stage.conversationId, items)
         if (!items.some((item) => item.kind === 'state')) this.store.setStageContext(stage.id, null)
       } catch (error) {
         console.error(`[antumi-core] restoring context of stage ${stage.id} failed`, error)
