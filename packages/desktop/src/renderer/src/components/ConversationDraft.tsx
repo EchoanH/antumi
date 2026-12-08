@@ -467,8 +467,8 @@ export function ConversationDraft() {
       <div className="terminal-body">
         <div className="chat-view" data-width={width} {...typeface}>
           <div className="chat-list chat-draft">
+            {!profile && <DraftModeSwitch mode="single" carry={toGroup} blocked={groupBlocked} disabled={busy} />}
             <div className="chat-draft-start" data-investigation={Boolean(issue) || undefined}>
-              {!profile && <DraftModeSwitch mode="single" carry={toGroup} blocked={groupBlocked} disabled={busy} />}
               {issue && (
                 <section className="chat-draft-source" aria-label={t('ConversationDraft.investigationContext')}>
                   <div className="chat-draft-source-meta">

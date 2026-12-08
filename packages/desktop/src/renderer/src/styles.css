@@ -9578,8 +9578,12 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .chat-plan .chat-request-title > .chat-translate { margin-left: auto; font-weight: 400; }
 
 /* A new conversation before its first message: the agent in the middle, the projects above the
-   input they go with. */
-.chat-draft { justify-content: center; }
+   input they go with. The single/group switch keeps one place atop both pages, whatever is under
+   it, and a scrollbar on the taller one does not nudge it; the rest centres in what is left, and
+   scrolls from its top when taller (auto margins). */
+.chat-draft { justify-content: flex-start; scrollbar-gutter: stable; }
+.chat-draft > .chat-draft-mode { align-self: center; margin: 24px 0; }
+.chat-draft > .chat-draft-start { margin-block: auto; }
 
 .chat-draft-start {
   display: flex;
@@ -9593,7 +9597,6 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .chat-draft-profile { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 520px; }
 .chat-draft-profile > .agent-avatar { width: 48px; height: 48px; }
 .chat-draft-profile-description { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.chat-draft:has(> .chat-draft-start[data-investigation]) { justify-content: safe center; }
 .chat-draft-start[data-investigation] { width: 100%; gap: 24px; }
 .chat-draft-source { position: relative; display: flex; flex-direction: column; align-items: center; gap: 12px; width: min(100%, 704px); min-width: 0; padding: 0 32px 8px; }
 .chat-draft-source-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; max-width: 100%; color: var(--text-muted); font-size: var(--chat-font-small); }

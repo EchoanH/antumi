@@ -1,10 +1,8 @@
 /* The new group chat page (DiscussionDraft): formats and members as cards, how it goes as a strip
-   of steps with the members' faces, and the settings as pills under it. Taller than the pane, it
-   scrolls from its top rather than being cut off by the centring. */
-.chat-draft:has(> .discussion-draft-start) { justify-content: safe center; }
+   of steps with the members' faces, and the settings as pills under it. */
 .chat-draft-start.discussion-draft-start { gap: 20px; }
 
-.discussion-draft-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
+.discussion-draft-section-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
 .discussion-draft-presets { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
 .discussion-draft-presets-label { color: var(--text-3); font-size: 12px; }
 .discussion-draft-chip {

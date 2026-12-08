@@ -259,6 +259,47 @@ export function DiscussionDraft({ from, preset = null }: { from: Discussion | nu
     selectDiscussion(created.id)
   }
   const startLabel = [t('DiscussionDraft.startDiscussion'), sendKey].filter(Boolean).join(' · ')
+  // Saved presets, beside the formats they set, so the mode switch above stays where it is on both pages.
+  const presetRow = presetsSupported && (
+    <div className="discussion-draft-presets" role="group" aria-label={t('DiscussionDraft.presetLabel')}>
+      {sortedPresets.length > 0 && <span className="discussion-draft-presets-label">{t('DiscussionDraft.presetStart')}</span>}
+      {presetChips.map((item) => {
+        const applied = item.id === appliedPreset?.id
+        return (
+          <button
+            key={item.id}
+            type="button"
+            className="discussion-draft-chip"
+            aria-pressed={applied}
+            disabled={busy}
+            data-tooltip={item.description || t('DiscussionPresets.metaSummary', { count: item.members.length, format: DISCUSSION_FORMATS[item.format].label })}
+            onClick={() => selectPreset(applied ? '' : item.id)}
+          >
+            {item.name}
+          </button>
+        )
+      })}
+      {morePresets.length > 0 && (
+        <ChatPicker
+          label={t('DiscussionDraft.presetLabel')}
+          value={null}
+          placeholder={t('DiscussionDraft.presetMore')}
+          placement="below"
+          align="end"
+          disabled={busy}
+          options={morePresets.map((item) => ({
+            value: item.id,
+            label: item.name,
+            description: item.description || t('DiscussionPresets.metaSummary', { count: item.members.length, format: DISCUSSION_FORMATS[item.format].label })
+          }))}
+          onChange={selectPreset}
+        />
+      )}
+      <button type="button" className="discussion-draft-chip" data-dashed="" disabled={busy} onClick={openDiscussionPresets}>
+        {t('DiscussionDraft.managePresets')}
+      </button>
+    </div>
+  )
   return (
     <section className="detail terminal-view conversation-view" aria-label={t('DiscussionDraft.newGroupChat')}>
       <header className="detail-header conversation-header">
@@ -270,56 +311,18 @@ export function DiscussionDraft({ from, preset = null }: { from: Discussion | nu
       <div className="terminal-body">
         <div className="chat-view" data-width={width} {...typeface}>
           <div className="chat-list chat-draft">
+            <DraftModeSwitch mode="group" carry={toSingle} disabled={busy} />
             <div className="chat-draft-start discussion-draft-start">
-              <div className="discussion-draft-top">
-                <DraftModeSwitch mode="group" carry={toSingle} disabled={busy} />
-                {presetsSupported && (
-                  <div className="discussion-draft-presets" role="group" aria-label={t('DiscussionDraft.presetLabel')}>
-                    {sortedPresets.length > 0 && <span className="discussion-draft-presets-label">{t('DiscussionDraft.presetStart')}</span>}
-                    {presetChips.map((item) => {
-                      const applied = item.id === appliedPreset?.id
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          className="discussion-draft-chip"
-                          aria-pressed={applied}
-                          disabled={busy}
-                          data-tooltip={item.description || t('DiscussionPresets.metaSummary', { count: item.members.length, format: DISCUSSION_FORMATS[item.format].label })}
-                          onClick={() => selectPreset(applied ? '' : item.id)}
-                        >
-                          {item.name}
-                        </button>
-                      )
-                    })}
-                    {morePresets.length > 0 && (
-                      <ChatPicker
-                        label={t('DiscussionDraft.presetLabel')}
-                        value={null}
-                        placeholder={t('DiscussionDraft.presetMore')}
-                        placement="below"
-                        align="end"
-                        disabled={busy}
-                        options={morePresets.map((item) => ({
-                          value: item.id,
-                          label: item.name,
-                          description: item.description || t('DiscussionPresets.metaSummary', { count: item.members.length, format: DISCUSSION_FORMATS[item.format].label })
-                        }))}
-                        onChange={selectPreset}
-                      />
-                    )}
-                    <button type="button" className="discussion-draft-chip" data-dashed="" disabled={busy} onClick={openDiscussionPresets}>
-                      {t('DiscussionDraft.managePresets')}
-                    </button>
-                  </div>
-                )}
-              </div>
+              {!formatsSupported && presetRow}
               {appliedPreset
                 ? <p className="discussion-draft-from">{t('DiscussionDraft.presetApplied', { name: appliedPreset.name })}</p>
                 : from && <p className="discussion-draft-from">{tr('DiscussionDraft.reuseMembersProjectsAndSettingsFromEachMember', { value1: from.title })}</p>}
               {formatsSupported && (
                 <section className="discussion-draft-section">
-                  <h3 className="discussion-draft-section-label">{t('discussionFormats.label')}</h3>
+                  <div className="discussion-draft-section-head">
+                    <h3 className="discussion-draft-section-label">{t('discussionFormats.label')}</h3>
+                    {presetRow}
+                  </div>
                   <DiscussionFormatCards
                     choices={['auto', ...available]}
                     value={choice}
@@ -429,7 +432,7 @@ export function DiscussionDraft({ from, preset = null }: { from: Discussion | nu
               <VoiceErrorNotice voice={voice} />
               <div className="chat-options">
                 {attachments.picker}
-                <span className="discussion-draft-readonly" data-tooltip={t('DiscussionDraft.membersReadOnlyHint')}>{t('DiscussionDraft.membersReadOnly')}</span>
+                <span className="discussion-draft-readonly" data-tooltip={t('DiscussionDraft.membersReadOnlyHint')} data-tooltip-side="top">{t('DiscussionDraft.membersReadOnly')}</span>
                 <span className="chat-dock-spacer" />
                 <VoiceInputButton voice={voice} />
                 <button type="button" className="button primary discussion-draft-start" data-tooltip={startLabel} data-tooltip-side="top-end" disabled={!canStart} onClick={() => void start()}>
