@@ -81,12 +81,16 @@ export function antigravityProviderCommand(launch: AgentLaunch): AgentCommand {
 
 type Prepare = { stage: AgentStage; launch: AgentLaunch; requireCli(): Promise<{ path: string; supportsBypass: boolean }> }
 
+export function antigravityProviderHome(sessionsRoot: string, conversationId: string, route: { providerId: string; baseUrl: string }): string {
+  const key = createHash('sha256').update(JSON.stringify([route.providerId, route.baseUrl])).digest('hex')
+  return path.join(sessionsRoot, conversationId, 'antigravity-provider', key)
+}
+
 export async function prepareAntigravityProvider({ stage, launch, requireCli }: Prepare) {
   const provider = requireProvider(launch)
   const cli = await requireCli()
   if (bypass(launch) && !cli.supportsBypass) throw new Rejection('chat-option-invalid', '当前 agy 不支持全部放行，请升级 agy 或切换权限模式')
-  const route = createHash('sha256').update(JSON.stringify([provider.providerId, provider.endpoint.baseUrl])).digest('hex')
-  const home = path.join(stage.sessionsRoot, stage.conversationId, 'antigravity-provider', route)
+  const home = antigravityProviderHome(stage.sessionsRoot, stage.conversationId, { providerId: provider.providerId, baseUrl: provider.endpoint.baseUrl })
   await mkdir(home, { recursive: true, mode: 0o700 })
   return {
     args: ['--agy', cli.path, '--', 'acp', '--stdio', '--gemini-dir', home, '--app-data-dir', AGY_CLI_APP_DATA_DIR, ...(bypass(launch) ? ['--dangerously-skip-permissions'] : [])],

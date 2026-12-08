@@ -1,6 +1,7 @@
 import { stripAnsi } from './ansi-text'
+import { existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { agentDescriptor, ANTUMI_REQUEST_PREFIX, isAntumiRequest, type AgentKind, type ChatReference, type ChatImage, type ChatItem, type ChatOption, type ChatQueued, type ChatTurnActivity, type Conversation, type ConversationDoing, type ConversationRequest, type FileRewind } from '@antumi/protocol'
+import { agentDescriptor, ANTUMI_REQUEST_PREFIX, isAntumiRequest, type AgentKind, type ChatReference, type ChatImage, type ChatItem, type ChatModelRequest, type ChatOption, type ChatQueued, type ChatTurnActivity, type Conversation, type ConversationDoing, type ConversationRequest, type FileRewind } from '@antumi/protocol'
 import type { AttachmentStore } from './attachment-store'
 import { NO_FILES_TO_REWIND, type ChatAnswer, type ChatDriver, type ChatImageFile, type ChatOutgoing, type ChatRecord, type ChatStageOptions, type StageMessage } from './chat-driver'
 import { ChatLog, type LoggedRecord } from './chat-log'
@@ -9,6 +10,7 @@ import { canRestoreChatQueueEntry, chatDeliveryStatus } from './chat-delivery-st
 import { clip, turnReply } from './chat-items'
 import type { AntumiAsk, AntumiResolution } from './antumi-requests'
 import { adapterOf } from './agents'
+import type { AgentAdapter, TurnRequestContext } from './agents/agent-adapter'
 import type { SessionHost } from './daemon-client'
 import { LineFramer } from './line-framer'
 import { Rejection } from './rejection'
@@ -30,7 +32,16 @@ export const STEER_TIMING = { settleMs: 3000, answerMs: 30_000 }
 
 // ended: the stage is over in the store (its agent is gone), not merely not taken over yet.
 // cutAt: what it showed from then on was taken back by an edit (ConversationStage.rewoundAt).
-export type ChatStage = { conversationId: string; stageId: string; agent: AgentKind; options: ChatStageOptions; ended?: boolean; cutAt?: number | null }
+export type ChatStage = {
+  conversationId: string
+  stageId: string
+  agent: AgentKind
+  options: ChatStageOptions
+  ended?: boolean
+  cutAt?: number | null
+  accountHome?: string
+  route?: { providerId: string; baseUrl: string } | null
+}
 
 // Where a chat stage's news goes: to the clients watching it, and into the conversation's records.
 export type ChatSink = {
@@ -110,6 +121,9 @@ type Live = ChatStage & {
   steerSettleUntil: number
   // Whether such a message was still unsettled, as last told to the sink.
   steering: boolean
+  // Opaque per-stage cursor and serial chain for async Adapter.turnRequests enrichment.
+  turnMetricsCursor: unknown
+  turnMetricsQueue: Promise<void>
 }
 
 // Where the raw traffic goes, for the user to debug with; it records nothing while switched off.
@@ -149,6 +163,27 @@ function doingOf(driver: ChatDriver): ConversationDoing | null {
 
 function asksOf(driver: ChatDriver): OpenRequest[] {
   return driver.asking?.() ?? []
+}
+
+function needsTokenEnrichment(requests: readonly ChatModelRequest[]): boolean {
+  return requests.some((request) =>
+    request.outputTokens === null
+    && request.firstTextAt !== null
+    && request.streamEndedAt !== null
+    && request.streamEndedAt > request.firstTextAt
+  )
+}
+
+function requestsChanged(before: readonly ChatModelRequest[], after: readonly ChatModelRequest[]): boolean {
+  if (before.length !== after.length) return true
+  return before.some((req, index) => {
+    const next = after[index]
+    return !next
+      || req.startedAt !== next.startedAt
+      || req.firstTextAt !== next.firstTextAt
+      || req.streamEndedAt !== next.streamEndedAt
+      || req.outputTokens !== next.outputTokens
+  })
 }
 
 // Drives the chat-mode agents core has running: feeds each one's output to its driver, sends what
@@ -232,7 +267,9 @@ export class ChatHost {
       steers,
       steered: false,
       steerSettleUntil: 0,
-      steering: false
+      steering: false,
+      turnMetricsCursor: undefined,
+      turnMetricsQueue: Promise.resolve()
     }
     this.lives.set(sessionId, live)
     this.history.delete(stage.stageId)
@@ -687,11 +724,55 @@ export class ChatHost {
   }
 
   private appendTurnRequests(live: Live, at: number, records: LoggedRecord[]): void {
+    const enrich = adapterOf(live.agent).turnRequests
+    const providerSessionId = enrich ? live.driver.providerSessionId() : null
     for (const entry of live.driver.takeTurnRequests?.() ?? []) {
       const record: LoggedRecord = { dir: 'requests', at, turn: entry.turn, requests: entry.requests }
       records.push(record)
       live.driver.apply(record)
+      if (enrich && providerSessionId && needsTokenEnrichment(entry.requests)) {
+        const turnItem = live.driver.items.get(entry.turn)
+        const turn = turnItem?.kind === 'turn' ? turnItem : null
+        this.enqueueTurnEnrichment(live, enrich, {
+          sessionsRoot: this.sessionsRoot,
+          conversationId: live.conversationId,
+          backend: live.options.backend,
+          accountHome: live.accountHome,
+          route: live.route,
+          providerSessionId,
+          turnStartedAt: turn && turn.durationMs !== null ? turn.at - turn.durationMs : null,
+          turnEndedAt: turn?.at ?? at,
+          turnState: turn?.state ?? 'completed',
+          requests: entry.requests
+        }, entry.turn, at)
+      }
     }
+  }
+
+  private enqueueTurnEnrichment(
+    live: Live,
+    enrich: NonNullable<AgentAdapter['turnRequests']>,
+    base: Omit<TurnRequestContext, 'cursor'>,
+    turnId: string,
+    at: number
+  ): void {
+    live.turnMetricsQueue = live.turnMetricsQueue
+      .then(async () => {
+        const result = await enrich({ ...base, cursor: live.turnMetricsCursor })
+        if (!result) return
+        if (result.cursor !== undefined) live.turnMetricsCursor = result.cursor
+        if (!requestsChanged(base.requests, result.requests) || !existsSync(live.log.file)) return
+        const record: LoggedRecord = { dir: 'requests', at, turn: turnId, requests: result.requests }
+        live.log.append([record])
+        if (this.lives.get(live.sessionId) === live || this.history.get(live.stageId) === live.driver) {
+          live.driver.apply(record)
+          const changed = live.driver.items.drain().items.filter((item) => item.id === turnId)
+          if (changed.length) this.sink.items(live.conversationId, changed)
+        } else {
+          this.history.delete(live.stageId)
+        }
+      })
+      .catch(() => { /* Keep driver-collected requests when local session storage is unavailable. */ })
   }
 
   // Antumi's own question to the user, put to the running stage as an approval: logged first like

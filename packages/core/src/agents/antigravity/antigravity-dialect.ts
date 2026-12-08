@@ -60,6 +60,7 @@ export const antigravityDialect: AcpDialect = {
   modes: { ask: 'default', acceptEdits: 'auto_edit', bypass: 'yolo' },
   readOnlyMode: 'ask',
   authMethod: 'oauth-personal',
+  outputIncludesThought: true,
   normalizePath: normalizeAntigravityPath,
   // Keep command and file cards readable across managed-acp's input and title wrappers.
   toolInput: (rawInput, context) => rawInput === undefined ? undefined : commandInput(rawInput) ?? fileInput(rawInput, context.locations) ?? rawInput,
@@ -79,6 +80,7 @@ export const antigravityAgyCliDialect: AcpDialect = {
   steer: { method: 'session/prompt', key: 'prompt', mode: 'takeover', outcome: () => null },
   preferResume: true,
   authMethod: 'oauth-personal',
+  outputIncludesThought: true,
   isSessionLostError: (message) => /conversation not found|invalid session|session.*not found|does not exist|failed to read session/i.test(message),
   createTodos: () => new AntigravityTodos(),
   formQuestions: true,

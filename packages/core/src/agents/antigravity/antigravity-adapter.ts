@@ -15,6 +15,7 @@ import { AntigravityBackend, AntigravityRuntimeMode, ANTIGRAVITY_STRIPPED_ENV, a
 import { syncForAntigravityBackendSwitch } from './antigravity-credentials'
 import { Rejection } from '../../rejection'
 import { antigravityProviderCommand, prepareAntigravityProvider, antigravityProviderModels, antigravityProviderOptions, matchAntigravityProviderModel } from './antigravity-provider'
+import { readAntigravityTurnRequests } from './antigravity-turn-metrics'
 
 const CATALOG_TIMEOUT_MS = 60_000
 
@@ -143,6 +144,7 @@ export const antigravity: AgentAdapter = {
   },
   turns: { serialized: true, stopAfterCancel: { cancelGraceMs: 3000, termGraceMs: 2000 }, retryByRestart: true, denialAsMessage: true },
   optionsFromState: true,
+  turnRequests: readAntigravityTurnRequests,
   // Both backends list its Flash models as gemini-<version>-flash, the agy CLI adding effort suffixes.
   driverQuick: {
     models: [/-flash$/, /flash/],

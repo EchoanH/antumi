@@ -93,6 +93,8 @@ export interface AcpDialect {
   modeUpdate?(text: string): string | null
   // Some providers include cache reads in inputTokens rather than reporting them separately.
   readonly inputIncludesCache?: boolean
+  // Some providers include thought tokens in outputTokens rather than reporting them separately.
+  readonly outputIncludesThought?: boolean
   // Extensions Antumi asks for in initialize (clientCapabilities._meta).
   readonly clientMeta?: Record<string, unknown>
   // A runtime extension that must be present before a session is opened.

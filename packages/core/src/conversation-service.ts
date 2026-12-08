@@ -2473,12 +2473,15 @@ export class ConversationService {
       const offered = startModes(stage.agent, onProvider.find((each) => remembered.preferred.model ? each.id === remembered.preferred.model : each.isDefault), stage.backend, true)
       if (!offered.includes('auto')) permissionMode = unattendedPermission(stage.agent, 'acceptEdits', offered) ?? fallbackMode ?? 'ask'
     }
+    const accountHome = !stage.route && stage.account ? this.accounts?.home?.(stage.agent, stage.account) : undefined
     return {
       conversationId: conversation.id,
       stageId: stage.id,
       agent: stage.agent,
       ended: stage.endedAt != null,
       cutAt: stage.rewoundAt ?? null,
+      ...(accountHome ? { accountHome } : {}),
+      ...(stage.route ? { route: { providerId: stage.route.providerId, baseUrl: stage.route.baseUrl } } : {}),
       options: {
         ...(stage.backend ? { backend: stage.backend } : {}),
         ...(locked ? { lockdown: true } : {}),

@@ -1,4 +1,4 @@
-import type { AgentAuthentication, AgentCliInstallation, AgentKind, ChatCatalog, ChatModel, ChatPermissionMode, EnvironmentCheck, FileRewind, KnowledgeBase } from '@antumi/protocol'
+import type { AgentAuthentication, AgentCliInstallation, AgentKind, ChatCatalog, ChatModel, ChatModelRequest, ChatPermissionMode, ChatTurnState, EnvironmentCheck, FileRewind, KnowledgeBase } from '@antumi/protocol'
 import type { AccountAuthCommand, AgentCommand, AgentMcpServer, McpServer } from '../agent-command'
 import type { ChatDriver, ChatPreferences, ChatStageOptions } from '../chat-driver'
 import type { ResetCreditUse, UsageSource } from '../usage-source'
@@ -141,6 +141,27 @@ export type SessionRewind = {
 export type AgentStage = { sessionsRoot: string; conversationId: string; stageId: string; planOnly: boolean }
 // leadingArgs go before the command's own (the script a runtime runs), args after them.
 type PreparedLaunch = { command?: string; leadingArgs?: readonly string[]; args?: readonly string[]; env?: Record<string, string>; unsetEnv?: readonly string[] }
+
+// Context passed when enriching a finished turn's request metrics from agent-local storage.
+export type TurnRequestContext = {
+  sessionsRoot: string
+  conversationId: string
+  backend?: string | null
+  accountHome?: string
+  route?: { providerId: string; baseUrl: string } | null
+  providerSessionId: string
+  turnStartedAt: number | null
+  turnEndedAt: number
+  turnState: ChatTurnState
+  requests: readonly ChatModelRequest[]
+  // Opaque per-stage cursor returned by the previous enrichment call.
+  cursor: unknown
+}
+
+export type TurnRequestResult = {
+  requests: ChatModelRequest[]
+  cursor?: unknown
+}
 
 // Everything core knows of one agent beyond its descriptor: how to start it, speak to it, find it
 // and read its limits. Core asks the adapter rather than the agent's name, so an agent is added by
@@ -313,6 +334,9 @@ export interface AgentAdapter {
   // can be removed after (cleanup), so it never shows among the user's conversations. models: its
   // cheap models, as quickModels; such a request runs on one of them or the user's pick, never on
   // the agent's default.
+  // Enriches a finished turn's request metrics asynchronously from agent-local session storage
+  // when the wire protocol lacks per-request breakdowns. Returning null keeps the driver's own metrics.
+  turnRequests?(context: TurnRequestContext): Promise<TurnRequestResult | null> | TurnRequestResult | null
   readonly driverQuick?: {
     readonly models: readonly RegExp[]
     cleanup(sessionId: string, options: { backend?: string | null; home?: string }): Promise<void>

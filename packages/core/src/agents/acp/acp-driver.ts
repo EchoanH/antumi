@@ -13,7 +13,7 @@ import { withoutCost } from '../../model-metering'
 import semver from 'semver'
 import { ACP_LITERAL_PROMPT, commandStartMode, type AcpDialect, type AcpSteer, type AcpTodos } from './acp-dialect'
 import { PLAN_RUN, PLAN_SAVED, planContinue } from '../../plan-replies'
-import { createRequestDraft, finalizeRequestDraft, recordVisibleText, separateOutputTokens, type RequestDraft } from '../../turn-requests'
+import { createRequestDraft, finalizeRequestDraft, recordVisibleText, separateOutputTokens, visibleOutputTokens, type RequestDraft } from '../../turn-requests'
 import { AcpConfig, AcpConfigs, AcpOptionValue, valuesOf } from './acp-schema'
 
 // ACP lists a server's env as name and value pairs.
@@ -730,28 +730,18 @@ export class AcpDriver implements ChatDriver {
     this.closeTurnRequest()
     const segment = turn.requests.slice(turn.segmentStartIndex)
     turn.segmentStartIndex = turn.requests.length
+    const resolveOutput = (outputTokens: number | null | undefined, thoughtTokens: number | null | undefined, req: RequestDraft) =>
+      this.dialect.outputIncludesThought
+        ? visibleOutputTokens({ totalOutput: outputTokens, thinkingTokens: thoughtTokens, hadThinking: req.hadThinking, hadToolCall: req.hadToolCall })
+        : separateOutputTokens({ replyOutput: outputTokens, thoughtTokens, hadThinking: req.hadThinking, hadToolCall: req.hadToolCall })
     if (segment.length === 1) {
       const req = segment[0]
       const tokens = this.responseTokens(rawResult)
-      if (req) {
-        req.outputTokens = separateOutputTokens({
-          replyOutput: tokens?.outputTokens,
-          thoughtTokens: tokens?.thoughtTokens,
-          hadThinking: req.hadThinking,
-          hadToolCall: req.hadToolCall
-        })
-      }
+      if (req) req.outputTokens = resolveOutput(tokens?.outputTokens, tokens?.thoughtTokens, req)
     } else if (segment.length > 1) {
       const req = segment.at(-1)
       const last = this.dialect.lastRequestTokens?.(rawResult)
-      if (req && last) {
-        req.outputTokens = separateOutputTokens({
-          replyOutput: last.outputTokens,
-          thoughtTokens: last.thoughtTokens,
-          hadThinking: req.hadThinking,
-          hadToolCall: req.hadToolCall
-        })
-      }
+      if (req && last) req.outputTokens = resolveOutput(last.outputTokens, last.thoughtTokens, req)
     }
   }
 
@@ -1736,7 +1726,7 @@ export class AcpDriver implements ChatDriver {
     const cacheRead = tokens.cachedReadTokens ?? null
     const cacheWrite = tokens.cachedWriteTokens ?? null
     const input = tokens.inputTokens + (this.dialect.inputIncludesCache ? 0 : (cacheRead ?? 0) + (cacheWrite ?? 0))
-    const output = tokens.outputTokens + (tokens.thoughtTokens ?? 0)
+    const output = tokens.outputTokens + (this.dialect.outputIncludesThought ? 0 : (tokens.thoughtTokens ?? 0))
     const model = this.config.find((entry) => entry.category === 'model')?.currentValue ?? null
     return {
       usage: { input, output },

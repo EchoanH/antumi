@@ -1,9 +1,9 @@
-export type ProtoField = { field: number; value: number | Uint8Array }
+export type ProtoField = { field: number; wire: 0 | 1 | 2 | 5; value: number | Uint8Array }
 
 // Only the wire format is shared; field numbers remain with the provider's reader.
-export function protoFields(data: Uint8Array): ProtoField[] {
-  const fields: ProtoField[] = []
+export function* protoFieldIter(data: Uint8Array, maxFields = 1_000_000): Generator<ProtoField> {
   let offset = 0
+  let count = 0
   const varint = (): number => {
     let value = 0n
     for (let shift = 0n; shift < 70n && offset < data.length; shift += 7n) {
@@ -17,16 +17,19 @@ export function protoFields(data: Uint8Array): ProtoField[] {
     const tag = varint()
     const field = Math.floor(tag / 8)
     const wire = tag % 8
-    if (!field || fields.length > 1_000_000) throw new Error('invalid protobuf field')
-    if (wire === 0) fields.push({ field, value: varint() })
+    if (!field || ++count > maxFields) throw new Error('invalid protobuf field')
+    if (wire === 0) yield { field, wire: 0, value: varint() }
     else if (wire === 1 || wire === 2 || wire === 5) {
       const length = wire === 2 ? varint() : wire === 1 ? 8 : 4
       if (!Number.isSafeInteger(length) || length < 0 || offset + length > data.length) throw new Error('truncated protobuf field')
-      fields.push({ field, value: data.subarray(offset, offset + length) })
+      yield { field, wire, value: data.subarray(offset, offset + length) }
       offset += length
     } else throw new Error('unsupported protobuf wire type')
   }
-  return fields
+}
+
+export function protoFields(data: Uint8Array, maxFields = 1_000_000): ProtoField[] {
+  return [...protoFieldIter(data, maxFields)]
 }
 export const protoBytes = (data: Uint8Array, field: number): Uint8Array | null => {
   const value = protoFields(data).find((each) => each.field === field)?.value
