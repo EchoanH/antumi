@@ -232,6 +232,14 @@ export function bridgeUrl(address: string): string {
   return /:\d+$/.test(address) ? `ws://${address}` : `ws://${address}:${BRIDGE_DEFAULT_PORT}`
 }
 
+// The order phones are given a computer's bridges in: nodes first, its own bridge last. A phone
+// gives each address a head start over the next, so the home bridge, which every computer needs
+// for control, carries phones only when no node answers.
+export const BRIDGE_PHONE_URLS_MAX = 4
+export function bridgesForPhones<T>(home: T, nodes: readonly T[]): T[] {
+  return [...nodes.slice(0, BRIDGE_PHONE_URLS_MAX - 1), home]
+}
+
 export function bridgePhoneUrl(address: string, id: string): string {
   return `${bridgeUrl(address)}${bridgePaths.phone(id)}`
 }

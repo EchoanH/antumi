@@ -344,22 +344,23 @@ describe('the phone link', () => {
         return typeof grant === 'object' && grant !== null && 'pass' in grant && grant.pass === pass ? true : undefined
       })
       const phone = generateKeyPair()
-      const urls = [bridgePhoneUrl(homeAddress, id), bridgePhoneUrl(nodeAddress, id)]
+      // Nodes come first, so phones go to them while they answer and spare the home bridge.
+      const urls = [bridgePhoneUrl(nodeAddress, id), bridgePhoneUrl(homeAddress, id)]
       const { connection, computerKey } = await pair(phone, 'operate', (code) => {
         expect(code.bridges).toEqual(urls)
-        return code.bridges?.slice(0, 1) ?? []
+        return code.bridges?.slice(1) ?? []
       })
       expect(connection.welcome.bridges).toEqual(urls)
       connection.close()
       await home.stop()
-      const again = await connectMobile({ urls: [urls[1]!], mode: 'connect', staticKey: phone, computerKey, hello: { name: 'Pixel', platform: 'android', app: 'test' } })
+      const again = await connectMobile({ urls: [urls[0]!], mode: 'connect', staticKey: phone, computerKey, hello: { name: 'Pixel', platform: 'android', app: 'test' } })
       open.push(again)
       expect(await again.call('conversations.interrupt', { id: '00000000-0000-4000-8000-000000000000' })).toEqual({ ok: true })
       // Switched off, phones are given the bridge alone and the node lets the computer go.
       await mobile.setBridgeNodes(false)
       expect(mobile.status().bridge).toMatchObject({ nodesEnabled: false, nodes: [{ address: nodeAddress, state: 'off' }] })
       await until(() => (node.online(id) ? undefined : true))
-      expect(decodePairingCode((await mobile.beginPairing()).uri)?.bridges).toEqual(urls.slice(0, 1))
+      expect(decodePairingCode((await mobile.beginPairing()).uri)?.bridges).toEqual(urls.slice(1))
     } finally {
       await home.stop()
       await node.stop()

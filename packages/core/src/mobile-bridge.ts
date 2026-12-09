@@ -6,7 +6,7 @@ import { z } from 'zod'
 import type { MobileBridge as MobileBridgeStatus, MobileBridgeNode, MobileBridgeState } from '@antumi/protocol'
 import type { BridgeCredentials } from './bridge-link'
 import { usableNodes, type BridgeGrant, type BridgeNodeState } from './bridge-nodes'
-import { bridgeKeyId, bridgePhoneUrl, type BridgeNode } from './bridge-protocol'
+import { bridgeKeyId, bridgePhoneUrl, bridgesForPhones, type BridgeNode } from './bridge-protocol'
 import type { GatewayBridge } from './gateway'
 
 // The bridge on the user's own server, as core keeps it (docs/MOBILE.md): its address, and this
@@ -36,7 +36,6 @@ const StoredBridge = z.object({
   nodes: z.boolean().optional().catch(undefined)
 })
 
-const MAX_PHONE_URLS = 4
 
 export type BridgeStatusExtras = { draining?: boolean; label?: string }
 
@@ -81,12 +80,12 @@ export class MobileBridgeSettings {
     return this.nodesEnabled
   }
 
-  // What phones are given to reach this computer: the bridge, then the nodes it grants.
+  // What phones are given to reach this computer: the nodes the bridge grants, then the bridge.
   phoneUrls(): string[] {
     const config = this.config
     if (!config) return []
     const nodes = this.nodesEnabled ? this.grantedNodes(config) : []
-    return [config.address, ...nodes.map((node) => node.address)].slice(0, MAX_PHONE_URLS).map((address) => bridgePhoneUrl(address, config.id))
+    return bridgesForPhones(config.address, nodes.map((node) => node.address)).map((address) => bridgePhoneUrl(address, config.id))
   }
 
   status(): MobileBridgeStatus | null {

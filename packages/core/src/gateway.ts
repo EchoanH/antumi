@@ -15,7 +15,7 @@ import {
 import { MobileLink, NoiseError, NoiseHandshake, mobileDeviceId, pairingConfirmationCode, type NoiseKeyPair } from '@antumi/protocol/mobile'
 import { BridgeLink, type BridgeLinkState } from './bridge-link'
 import { BridgeNodes, type BridgeGrant, type BridgeNodeState } from './bridge-nodes'
-import { bridgePhoneUrl } from './bridge-protocol'
+import { bridgePhoneUrl, bridgesForPhones } from './bridge-protocol'
 
 // The phone link's listener (docs/MOBILE.md): it owns the port phones reach, runs the Noise
 // handshake and pairing, and carries each paired phone's JSON-RPC to core over a loopback
@@ -402,7 +402,7 @@ export class Gateway {
       mobile: {
         type: 'welcome', deviceId: device.id, access: device.access, computer: this.options.computerName,
         serverVersion: hello.serverVersion, features: hello.features ?? [], ...(hello.home ? { home: hello.home } : {}), hosts: this.hosts,
-        bridges: this.toBridge ? [bridgePhoneUrl(this.toBridge.config.address, this.toBridge.config.id), ...this.nodes.phoneUrls()].slice(0, 4) : []
+        bridges: this.toBridge ? bridgesForPhones(bridgePhoneUrl(this.toBridge.config.address, this.toBridge.config.id), this.nodes.phoneUrls()) : []
       }
     }))
 

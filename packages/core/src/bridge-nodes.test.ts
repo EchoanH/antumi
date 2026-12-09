@@ -4,7 +4,7 @@ import { BridgeAdmission } from './bridge-admission'
 import type { BridgeGrant, BridgeNodeState } from './bridge-nodes'
 import { usableNodes } from './bridge-nodes'
 import { signPass } from './bridge-pass'
-import { base64url, bridgeKeyId, bridgePhoneUrl } from './bridge-protocol'
+import { base64url, bridgeKeyId, bridgePhoneUrl, bridgesForPhones } from './bridge-protocol'
 import { BridgeServer } from './bridge-server'
 import { bridgeIdentity } from './fake-bridge-computer'
 import { until } from './fake-connection'
@@ -135,5 +135,7 @@ describe('the nodes a bridge grants', () => {
     expect(usableNodes({ pass: 'p', exp: 1, nodes }, 'home', 1)).toEqual([])
     expect(usableNodes(null, 'home', 1)).toEqual([])
     expect(bridgePhoneUrl('a:1', 'x')).toBe('ws://a:1/v1/phone/x')
+    expect(bridgesForPhones('home', ['a', 'b', 'c', 'd'])).toEqual(['a', 'b', 'c', 'home'])
+    expect(bridgesForPhones('home', [])).toEqual(['home'])
   })
 })

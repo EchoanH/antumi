@@ -92,15 +92,15 @@ describe('the bridge identity', () => {
     const nodes = ['n1.example.com:7830', 'n2.example.com', 'n3.example.com:9000', 'n4.example.com'].map((address) => ({ address }))
     const later = Date.now() + 3_600_000
 
-    it('gives phones the bridge, then up to 3 nodes, while the grant lasts and nodes are on', async () => {
+    it('gives phones up to 3 nodes, then the bridge, while the grant lasts and nodes are on', async () => {
       let now = Date.now()
       const settings = new MobileBridgeSettings(dir, () => now)
       await settings.configure('relay.example.com')
       const { id } = settings.gatewayConfig()!
       await settings.setGrant({ pass: 'p.q', exp: later, nodes: [{ address: 'relay.example.com:7830' }, ...nodes] })
       expect(settings.phoneUrls()).toEqual([
-        `ws://relay.example.com:7830/v1/phone/${id}`, `ws://n1.example.com:7830/v1/phone/${id}`,
-        `ws://n2.example.com:7830/v1/phone/${id}`, `ws://n3.example.com:9000/v1/phone/${id}`
+        `ws://n1.example.com:7830/v1/phone/${id}`, `ws://n2.example.com:7830/v1/phone/${id}`,
+        `ws://n3.example.com:9000/v1/phone/${id}`, `ws://relay.example.com:7830/v1/phone/${id}`
       ])
       expect(settings.status()?.nodes).toEqual(nodes.slice(0, 3).map((node) => ({ ...node, state: 'off' })))
       settings.setNodeStates([{ address: 'n2.example.com', state: 'failed', error: 'pass-expired' }])
