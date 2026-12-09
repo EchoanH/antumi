@@ -1,5 +1,5 @@
-import { t, tr } from '../i18n'
-import { createContext, useContext, useState, type ReactNode } from 'react'
+import { t, tr, useLocale } from '../i18n'
+import { createContext, memo, useContext, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
@@ -240,21 +240,44 @@ function SettledDiagram({ source, code }: { source: string; code: ReactNode }) {
   return useContext(ChatSettled) ? <ChatDiagram source={source} code={code} /> : <div className="chat-code"><div className="chat-code-header"><span className="chat-code-language">mermaid</span></div>{code}</div>
 }
 
+const transformWindowsUrl = (url: string) => urlTransform(url, true)
+const transformPosixUrl = (url: string) => urlTransform(url, false)
+
+type ChatMarkdownProps = {
+  text: string
+  highlight?: boolean
+  runnable?: boolean
+  visualization?: VisualizationScope
+}
+
+function sameVisualization(a: VisualizationScope | undefined, b: VisualizationScope | undefined): boolean {
+  return a === b || (a !== undefined && b !== undefined && a.conversationId === b.conversationId && a.stageId === b.stageId)
+}
+
+function sameChatMarkdownProps(prev: ChatMarkdownProps, next: ChatMarkdownProps): boolean {
+  return prev.text === next.text
+    && prev.highlight === next.highlight
+    && prev.runnable === next.runnable
+    && sameVisualization(prev.visualization, next.visualization)
+}
+
 // A reply still streaming is left uncoloured: it would be highlighted again at every delta.
 // runnable: its shell blocks may be run in the conversation's terminal (see ChatRunScope).
-export function ChatMarkdown({ text, highlight = true, runnable = false, visualization }: { text: string; highlight?: boolean; runnable?: boolean; visualization?: VisualizationScope }) {
+export const ChatMarkdown = memo(function ChatMarkdown({ text, highlight = true, runnable = false, visualization }: ChatMarkdownProps) {
+  useLocale((state) => state.locale)
   const theme = usePreferences((state) => state.markdownTheme)
   const packs = usePreferences((state) => state.markdownThemePacks)
   const windowsPaths = useCore((state) => state.rpc?.home?.windows) ?? (globalThis.window?.antumi?.platform === 'win32')
+  const transform = windowsPaths ? transformWindowsUrl : transformPosixUrl
   return (
     <MarkdownSurface theme={theme} packs={packs}>
       <ChatRunnable.Provider value={runnable}>
         <ChatSettled.Provider value={highlight}>
           {(visualization ? codexVisualizations(text, !highlight) : [{ kind: 'markdown' as const, text }]).map((part, index) => part.kind === 'visualization' && visualization
             ? <ChatVisualization key={`${index}:${part.reference.path}`} scope={visualization} reference={part.reference} />
-            : part.kind === 'markdown' ? <Markdown key={index} remarkPlugins={chatRemarkPlugins} rehypePlugins={highlight ? rehypePlugins : streamingRehypePlugins} components={components} urlTransform={(url) => urlTransform(url, windowsPaths)}>{part.text}</Markdown> : null)}
+            : part.kind === 'markdown' ? <Markdown key={index} remarkPlugins={chatRemarkPlugins} rehypePlugins={highlight ? rehypePlugins : streamingRehypePlugins} components={components} urlTransform={transform}>{part.text}</Markdown> : null)}
         </ChatSettled.Provider>
       </ChatRunnable.Provider>
     </MarkdownSurface>
   )
-}
+}, sameChatMarkdownProps)

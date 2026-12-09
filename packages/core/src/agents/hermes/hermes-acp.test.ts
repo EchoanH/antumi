@@ -29,18 +29,28 @@ function opened(extra: Partial<ChatStageOptions> = {}) {
 }
 
 describe('Hermes ACP', () => {
-  it('authenticates with the configured runtime, opens a session, and maps its three edit-approval modes', () => {
+  it('opens a session without authenticating, and maps its three edit-approval modes', () => {
     const driver = new AcpDriver(hermesDialect, 'stage', options)
     expect(due(driver)).toEqual([{ jsonrpc: '2.0', id: 'hermes-init', method: 'initialize', params: { protocolVersion: 1, clientInfo: { name: 'antumi', version: '1' }, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } } }])
     receive(driver, { id: 'hermes-init', result: init })
-    expect(due(driver)).toMatchObject([{ id: 'hermes-auth', method: 'authenticate', params: { methodId: 'custom' } }])
-    receive(driver, { id: 'hermes-auth', result: null })
     expect(due(driver)).toMatchObject([{ id: 'hermes-session', method: 'session/new', params: { cwd: '/work', mcpServers: [] } }])
     receive(driver, { id: 'hermes-session', result: openedResult })
     expect(driver.ready()).toBe(true)
     expect(items(driver, 'state').at(-1)).toMatchObject({ permissionMode: 'ask', permissionModes: ['ask', 'acceptEdits', 'auto'] })
-    expect(driver.setOption('permissionMode', 'acceptEdits')).toEqual([{ jsonrpc: '2.0', id: 'hermes-config-4', method: 'session/set_mode', params: { sessionId: expect.any(String), modeId: 'accept_edits' } }])
+    expect(driver.setOption('permissionMode', 'acceptEdits')).toEqual([{ jsonrpc: '2.0', id: 'hermes-config-3', method: 'session/set_mode', params: { sessionId: expect.any(String), modeId: 'accept_edits' } }])
     expect(() => driver.setOption('permissionMode', 'plan')).toThrow()
+  })
+
+  it('opens a session whichever provider its auth method is named after', () => {
+    const driver = new AcpDriver(hermesDialect, 'stage', options)
+    due(driver)
+    const authMethods = [
+      { id: 'deepseek', name: 'deepseek runtime credentials', description: 'Authenticate Hermes using the currently configured deepseek runtime credentials.' },
+      { id: 'hermes-setup', name: 'Configure Hermes provider', type: 'terminal', args: ['--setup'], description: "Open Hermes' interactive model/provider setup in a terminal." }
+    ]
+    receive(driver, { id: 'hermes-init', result: { ...z.looseObject({}).parse(init), authMethods } })
+    expect(driver.failure()).toBeNull()
+    expect(due(driver)).toMatchObject([{ id: 'hermes-session', method: 'session/new' }])
   })
 
   it('keeps the session modes through its edit-policy config updates, and follows another surface', () => {

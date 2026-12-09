@@ -5,7 +5,7 @@ import { chatReferencesIn, parseQuotes, type ChatItem, type ChatReference } from
 import { isAgentCallDelivery } from './agent-calls'
 import { NO_DELIVERIES, useChatDeliveries, withChatDeliveries, type ChatDelivery } from './chat-deliveries'
 import { readMentionedText, type Mention, type MentionedText } from './chat-mentions'
-import { saidText, useChat } from './chat-state'
+import { chatPageCursor, olderChatParams, saidText, useChat } from './chat-state'
 import { perform } from './core-store'
 
 export type HistoryDirection = 'up' | 'down'
@@ -261,9 +261,9 @@ export function useComposerHistory({ conversationId, input, draft, disabled }: {
       while (beforeRef.current && stillHere() && !requested.has(beforeRef.current)) {
         const before = beforeRef.current
         requested.add(before)
-        const page = await perform((rpc) => rpc.call('conversations.chatItems', { id: conversationId, before }))
+        const page = await perform((rpc) => rpc.call('conversations.chatItems', { id: conversationId, ...olderChatParams(before) }))
         if (!page || !stillHere()) return
-        beforeRef.current = page.before
+        beforeRef.current = chatPageCursor(page)
         const older = composerHistoryEntries(page.items)
         if (oldest && older[0] && sameMentionedText(oldest, older[0])) older.shift()
         if (older.length === 0) continue

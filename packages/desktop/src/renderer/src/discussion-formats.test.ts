@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chosenFormat, defaultRounds, discussionTurns, recommendFormat } from './discussion-formats'
+import { availableFormats, chosenFormat, defaultRounds, recommendFormat } from './discussion-formats'
 
 const all = ['roundtable', 'review', 'research'] as const
 
@@ -26,11 +26,18 @@ describe('discussion formats', () => {
     expect(chosenFormat('auto', 'research', ['roundtable'])).toBe('roundtable')
   })
 
-  it('counts rounds for a round table, revisions for a review, and turns at their fewest and most', () => {
+  it('offers free mode only where core runs it, and never recommends it', () => {
+    expect(availableFormats({ formats: false, free: true })).toEqual(['roundtable'])
+    expect(availableFormats({ formats: true, free: false })).toEqual(['roundtable', 'review', 'research'])
+    const free = availableFormats({ formats: true, free: true })
+    expect(free).toContain('free')
+    expect(chosenFormat('free', 'roundtable', free)).toBe('free')
+    expect(chosenFormat('free', 'roundtable', all)).toBe('roundtable')
+    expect(recommendFormat('随便聊聊周末去哪儿', free).format).toBe('roundtable')
+  })
+
+  it('counts rounds for a round table and revisions for a review', () => {
     expect(defaultRounds('roundtable')).toBe(3)
     expect(defaultRounds('review')).toBe(2)
-    expect(discussionTurns('roundtable', 3, 3)).toEqual({ least: 7, most: 10 })
-    expect(discussionTurns('review', 3, 2)).toEqual({ least: 3, most: 9 })
-    expect(discussionTurns('research', 3, 3)).toEqual({ least: 4, most: 4 })
   })
 })

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_DISCUSSION_REQUIREMENTS, type Discussion, type DiscussionPost } from '@antumi/protocol'
-import { draftPrompt, holdsPosition, openingPrompt, replyPrompt, reportPrompt, researchPrompt, reviewPrompt, reviewVerdict, revisePrompt, roundPrompt, speakerName, splitPrompt, summaryPrompt, topicPrompt } from './discussion-prompt'
+import { draftPrompt, freeIntro, freePrompt, holdsPosition, openingPrompt, replyPrompt, reportPrompt, researchPrompt, reviewPrompt, reviewVerdict, revisePrompt, roundPrompt, SKIP_MARKER, skipsTurn, speakerName, splitPrompt, summaryPrompt, topicPrompt } from './discussion-prompt'
 
 const ID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 
@@ -15,7 +15,7 @@ const discussion = (anonymous: boolean): Discussion => ({
 
 const post = (memberId: string | null, text: string): DiscussionPost => ({
   id: ID(20), discussionId: ID(1), sequence: 1, round: 1, memberId, kind: memberId ? 'opening' : 'user', text, mentions: [],
-  topic: false, state: 'done', error: null, stage: null, version: null, verdict: null, createdAt: 0, updatedAt: 0
+  topic: false, state: 'done', skipped: false, error: null, stage: null, version: null, verdict: null, createdAt: 0, updatedAt: 0
 })
 
 describe('discussion prompts', () => {
@@ -131,5 +131,32 @@ describe('discussion prompts', () => {
     const notice = { ...post(null, '计票结果'), kind: 'summary' as const }
     expect(roundPrompt(discussion(false), 2, [notice])).toContain('Antumi 记录：')
     expect(roundPrompt(discussion(false), 2, [post(null, 'hi')])).toContain('用户说：')
+  })
+
+  it('tells a free chat member it is a casual group, to answer the latest user message briefly, and how to skip', () => {
+    const group: Discussion = { ...discussion(false), format: 'free' }
+    const intro = freeIntro(group, group.members[0]!)
+    expect(intro).toContain('群聊')
+    expect(intro).toContain('没有轮次')
+    expect(intro).toContain('## 用户的开场消息\nPick a cache')
+    expect(intro).toContain('- Bob（Codex）')
+    expect(intro).toContain('这是只读讨论')
+    const turn = freePrompt(group, [post(null, 'Redis?'), post(ID(3), 'Yes, Redis.')], false)
+    expect(turn).toContain('请回应用户最新的一条消息')
+    expect(turn).toContain(`只回复「${SKIP_MARKER}」`)
+    const opening = freePrompt(group, [post(null, 'Redis?')], false)
+    expect(opening).not.toContain(SKIP_MARKER)
+    expect(opening).toContain('你是第一个回应这条消息的成员')
+    expect(turn).toContain('用户说：\nRedis?')
+    expect(turn).toContain('<discussion-post speaker="Bob" round="1">')
+    expect(freePrompt(group, [], true)).toContain('还没有其他人发言')
+  })
+
+  it('reads a skip only off a reply that is the marker alone', () => {
+    expect(skipsTurn(SKIP_MARKER)).toBe(true)
+    expect(skipsTurn('  **【跳过】**\n')).toBe(true)
+    expect(skipsTurn('跳过。')).toBe(true)
+    expect(skipsTurn('跳过 Redis，用内存缓存就行。')).toBe(false)
+    expect(skipsTurn('我同意 Bob。[跳过]')).toBe(false)
   })
 })

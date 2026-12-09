@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { rpcMethods } from './rpc'
-import { DEFAULT_DISCUSSION_REQUIREMENTS, DiscussionCreate, DiscussionMember, MAX_DISCUSSION_REQUIREMENTS, checkAddDiscussionMember, checkDiscussionAction, checkEditDiscussionProjects, checkArchiveDiscussion, checkNewDiscussionTopic, checkRemoveDiscussionMember, checkDiscussionMention, currentTopic, memberLetter, reviewRound, reviewSteps } from './discussion'
+import { DEFAULT_DISCUSSION_REQUIREMENTS, DiscussionCreate, DiscussionMember, DiscussionPost, stepwise, MAX_DISCUSSION_REQUIREMENTS, checkAddDiscussionMember, checkDiscussionAction, checkEditDiscussionProjects, checkArchiveDiscussion, checkNewDiscussionTopic, checkRemoveDiscussionMember, checkDiscussionMention, currentTopic, memberLetter, reviewRound, reviewSteps } from './discussion'
 
 describe('discussion requirements', () => {
   const create = { topic: 'Compare caches', projectPaths: [], members: [{ agent: 'claude', name: 'Ann' }, { agent: 'codex', name: 'Bob' }], chair: 0 }
@@ -143,5 +143,32 @@ describe('a review', () => {
     expect(checkDiscussionMention({ ...discussion, state: 'done' })).toBeNull()
     expect(checkDiscussionMention({ ...discussion, format: 'roundtable' })).toBeNull()
     expect(checkArchiveDiscussion({ ...discussion, state: 'done' })).toBeNull()
+  })
+})
+
+describe('a free chat', () => {
+  const member = (id: string, status: 'idle' | 'working' = 'idle') => ({ id, conversationId: id, agent: 'claude' as const, model: null, effort: null, name: id, role: '', status })
+  const free = { format: 'free' as const, chairId: 'a', state: 'paused' as const, step: 'round' as const, members: [member('a'), member('b'), member('c', 'working')] }
+
+  it('runs in no steps, with no rounds to pause or add and no summary, only a stop', () => {
+    expect(stepwise('free')).toBe(false)
+    for (const action of ['pause', 'resume', 'nextRound', 'conclude'] as const) expect(checkDiscussionAction({ ...free, state: 'running' }, action)).toBe('format')
+    expect(checkDiscussionAction({ ...free, state: 'running' }, 'stop')).toBeNull()
+    expect(checkDiscussionAction(free, 'stop')).toBe('not-running')
+  })
+
+  it('takes members in and out while they are idle, the chair too, and every post is already new', () => {
+    expect(checkAddDiscussionMember(free)).toBeNull()
+    expect(checkRemoveDiscussionMember(free, 'a')).toBeNull()
+    expect(checkRemoveDiscussionMember(free, 'c')).toBe('busy')
+    expect(checkNewDiscussionTopic(free)).toBe('format')
+    expect(checkDiscussionMention({ ...free, state: 'running' })).toBeNull()
+  })
+
+  it('reads a post from an older core as not skipped', () => {
+    const id = crypto.randomUUID()
+    const post = { id, discussionId: id, sequence: 1, round: 1, memberId: id, kind: 'rebuttal', text: 'hi', mentions: [], state: 'done', error: null, createdAt: 0, updatedAt: 0 }
+    expect(DiscussionPost.parse(post).skipped).toBe(false)
+    expect(DiscussionPost.parse({ ...post, skipped: true }).skipped).toBe(true)
   })
 })

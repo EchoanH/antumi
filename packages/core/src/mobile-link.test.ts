@@ -1,11 +1,16 @@
-import { mkdtempSync, rmSync, statSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AgentCall, PROTOCOL_VERSION, RpcError, base64Url, coreUrl, decodePairingCode, rpcSchemas, type MobilePairingCode, type MobileStatus, type RpcMethod } from '@antumi/protocol'
 import { connectMobile, generateKeyPair, keyPairFromPrivate, MAX_FRAME_BYTES, MobileConnectError, type MobileConnection, type NoiseKeyPair } from '@antumi/protocol/mobile'
+import { BridgeAdmission } from './bridge-admission'
+import { signPass } from './bridge-pass'
+import { base64url, bridgePhoneUrl } from './bridge-protocol'
 import { BridgeServer } from './bridge-server'
+import { bridgeIdentity, bridgeInvitation } from './fake-bridge-computer'
+import { bridgePublicKey } from './mobile-bridge'
 import { Gateway, isPrivateAddress } from './gateway'
 import type { GatewayLauncher } from './mobile-service'
 import { MobileService } from './mobile-service'
@@ -79,7 +84,9 @@ function inProcess(onPort: (port: number) => void): GatewayLauncher {
             port: 0, host: '127.0.0.1', coreUrl: config.coreUrl, computerName: config.computerName,
             staticKey: keyPairFromPrivate(base64Url.decode(config.privateKey)),
             onPairing: (pairing) => onMessage({ type: 'paired', ...pairing }),
-            onBridge: (state) => onMessage({ type: 'bridge', ...state })
+            onBridge: (state) => onMessage({ type: 'bridge', ...state }),
+            onGrant: (grant) => onMessage({ type: 'bridgeGrant', grant }),
+            onNodes: (nodes) => onMessage({ type: 'bridgeNodes', nodes })
           })
           void gateway.start().then((port) => {
             onPort(port)
@@ -91,10 +98,21 @@ function inProcess(onPort: (port: number) => void): GatewayLauncher {
         else if (message.type === 'answer') gateway?.answerPairing(message.pairingId, message.answer)
         else if (message.type === 'bridge') gateway?.setBridge(message.bridge)
         else if (message.type === 'bridgeArm') gateway?.armBridge(message.session, message.round, message.letters)
+        else if (message.type === 'bridgeGrant') gateway?.setGrant(message.grant)
+        else if (message.type === 'bridgeNodes') gateway?.setNodesEnabled(message.enabled)
         else gateway?.revoke(message.deviceId)
       },
       stop: () => void gateway?.stop().then(onExit)
     }
+  }
+}
+
+// bridge.json as it stands, or undefined while it is being rewritten.
+function stored(file: string): Record<string, unknown> | undefined {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    return undefined
   }
 }
 
@@ -256,6 +274,120 @@ describe('the phone link', () => {
       expect(await connection.call('conversations.interrupt', { id: '00000000-0000-4000-8000-000000000000' })).toEqual({ ok: true })
       expect(await connection.call('projects.recent', {})).toEqual(BIG)
     } finally {
+      await bridge.stop()
+    }
+  })
+
+  it('spends an invitation the first time the bridge lets this computer in, and serves a phone through it', async () => {
+    const issuer = bridgeIdentity()
+    const admission = new BridgeAdmission({ config: { mode: 'token', issuers: [{ key: issuer.key, invites: true }] } })
+    const bridge = new BridgeServer({ port: 0, host: '127.0.0.1', admission })
+    const bridgePort = await bridge.start()
+    try {
+      const token = bridgeInvitation(issuer, 'Studio')
+      await mobile.setBridge(`127.0.0.1:${bridgePort}`, { token })
+      await until(() => (mobile.status().bridge?.state === 'connected' ? true : undefined))
+      expect(mobile.status().bridge).toMatchObject({ address: `127.0.0.1:${bridgePort}`, label: 'Studio' })
+      const file = path.join(dir, 'mobile', 'bridge.json')
+      await until(() => (stored(file) && stored(file)?.token === undefined ? true : undefined))
+      const { connection } = await pair(generateKeyPair(), 'operate', (code) => code.bridges ?? [])
+      expect(connection.url).toContain(`ws://127.0.0.1:${bridgePort}/v1/phone/`)
+      expect(await connection.call('conversations.interrupt', { id: '00000000-0000-4000-8000-000000000000' })).toEqual({ ok: true })
+    } finally {
+      await bridge.stop()
+    }
+  })
+
+  it('joins a code-mode bridge with its code, keeps the code only until then, and stops on a wrong one', async () => {
+    const admission = new BridgeAdmission({ config: { mode: 'token' } })
+    const code = admission.generateCode()
+    admission.setMode('code')
+    const bridge = new BridgeServer({ port: 0, host: '127.0.0.1', admission })
+    const address = `127.0.0.1:${await bridge.start()}`
+    const file = path.join(dir, 'mobile', 'bridge.json')
+    try {
+      await mobile.setBridge(address, { code: 'w'.repeat(43) })
+      await until(() => (mobile.status().bridge?.state === 'failed' ? true : undefined))
+      expect(mobile.status().bridge?.error).toBe('code-invalid')
+      // Kept: the user may yet be told the right one.
+      expect(await until(() => stored(file))).toMatchObject({ code: 'w'.repeat(43) })
+      await mobile.setBridge(address, { code })
+      await until(() => (mobile.status().bridge?.state === 'connected' ? true : undefined))
+      await until(() => (stored(file) && stored(file)?.code === undefined ? true : undefined))
+      expect(JSON.stringify(stored(file))).not.toContain(code)
+      expect([...admission.records.values()]).toMatchObject([{ source: 'code' }])
+      const { connection } = await pair(generateKeyPair(), 'operate', (pairing) => pairing.bridges ?? [])
+      expect(await connection.call('conversations.interrupt', { id: '00000000-0000-4000-8000-000000000000' })).toEqual({ ok: true })
+    } finally {
+      await bridge.stop()
+    }
+  })
+
+  it('serves a phone through a node its bridge grants, while the bridge itself is down', async () => {
+    const issuer = bridgeIdentity()
+    const home = new BridgeServer({ port: 0, host: '127.0.0.1' })
+    const node = new BridgeServer({ port: 0, host: '127.0.0.1', admission: new BridgeAdmission({ config: { mode: 'token', issuers: [{ key: issuer.key }] } }) })
+    const homeAddress = `127.0.0.1:${await home.start()}`
+    const nodeAddress = `127.0.0.1:${await node.start()}`
+    try {
+      await mobile.setBridge(homeAddress)
+      await until(() => (mobile.status().bridge?.state === 'connected' ? true : undefined))
+      const file = path.join(dir, 'mobile', 'bridge.json')
+      const { id, key } = JSON.parse(readFileSync(file, 'utf8'))
+      const at = Math.floor(Date.now() / 1000)
+      const pass = signPass({ key: base64url(bridgePublicKey(key)), name: 'u-abcdef', iat: at, exp: at + 3600 }, issuer.privateKey)
+      home.grant(id, { pass, exp: Date.now() + 3_600_000, nodes: [{ address: nodeAddress, name: 'Tokyo' }] })
+      expect(await until(() => (mobile.status().bridge?.nodes?.[0]?.state === 'connected' ? mobile.status().bridge : undefined)))
+        .toMatchObject({ nodesEnabled: true, nodes: [{ address: nodeAddress, name: 'Tokyo', state: 'connected' }] })
+      await until(() => {
+        const grant = stored(file)?.grant
+        return typeof grant === 'object' && grant !== null && 'pass' in grant && grant.pass === pass ? true : undefined
+      })
+      const phone = generateKeyPair()
+      // Nodes come first, so phones go to them while they answer and spare the home bridge.
+      const urls = [bridgePhoneUrl(nodeAddress, id), bridgePhoneUrl(homeAddress, id)]
+      const { connection, computerKey } = await pair(phone, 'operate', (code) => {
+        expect(code.bridges).toEqual(urls)
+        return code.bridges?.slice(1) ?? []
+      })
+      expect(connection.welcome.bridges).toEqual(urls)
+      connection.close()
+      await home.stop()
+      const again = await connectMobile({ urls: [urls[0]!], mode: 'connect', staticKey: phone, computerKey, hello: { name: 'Pixel', platform: 'android', app: 'test' } })
+      open.push(again)
+      expect(await again.call('conversations.interrupt', { id: '00000000-0000-4000-8000-000000000000' })).toEqual({ ok: true })
+      // Switched off, phones are given the bridge alone and the node lets the computer go.
+      await mobile.setBridgeNodes(false)
+      expect(mobile.status().bridge).toMatchObject({ nodesEnabled: false, nodes: [{ address: nodeAddress, state: 'off' }] })
+      await until(() => (node.online(id) ? undefined : true))
+      expect(decodePairingCode((await mobile.beginPairing()).uri)?.bridges).toEqual(urls.slice(1))
+    } finally {
+      await home.stop()
+      await node.stop()
+    }
+  })
+
+  it('takes the id its key gives when a version 2 bridge never knew its id from before keys', async () => {
+    const bridge = new BridgeServer({ port: 0, host: '127.0.0.1' })
+    const bridgePort = await bridge.start()
+    const legacyDir = path.join(dir, 'legacy')
+    mkdirSync(legacyDir)
+    const legacy = { address: `127.0.0.1:${bridgePort}`, id: 'AAAAAAAAAAAAAAAAAAAAAA', secret: 'a'.repeat(43) }
+    writeFileSync(path.join(legacyDir, 'bridge.json'), JSON.stringify(legacy))
+    const other = new MobileService(store, {
+      dir: legacyDir, connections: () => server.connections, changed: () => {}, launch: inProcess(() => {}),
+      computerName: 'Studio', addresses: async () => ['127.0.0.1']
+    })
+    try {
+      await other.start(coreUrl({ port: server.port, token: 'test-token' }))
+      await other.setEnabled(true)
+      await until(() => (other.status().bridge?.state === 'connected' ? true : undefined))
+      const stored = JSON.parse(readFileSync(path.join(legacyDir, 'bridge.json'), 'utf8'))
+      expect(stored).toMatchObject({ address: legacy.address, secret: legacy.secret })
+      expect(stored.id).not.toBe(legacy.id)
+      expect(bridge.admission.state().records[stored.id]).toMatchObject({ source: 'open' })
+    } finally {
+      other.stop()
       await bridge.stop()
     }
   })

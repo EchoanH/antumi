@@ -14,7 +14,7 @@ import { ProviderPicker } from './ProviderPicker'
 
 const ROLE_HINTS = localized(() => ([t('DiscussionDraft.supporter'), t('DiscussionDraft.opponent'), t('DiscussionDraft.focusOnSecurityAndRisk'), t('DiscussionDraft.focusOnPerformanceAndCost'), t('DiscussionDraft.critic')]))
 
-// One member of a group chat being set up, in a new group chat or a saved config.
+// One member of a group chat being set up, as a row of a saved config.
 export function DiscussionMemberRow({ member: picked, index, agents, takenProfiles, chair, chairGroup, author, busy, removable, order, onChange, onRemove, onChair }: {
   member: DiscussionMemberDraft
   index: number
@@ -32,22 +32,11 @@ export function DiscussionMemberRow({ member: picked, index, agents, takenProfil
   order?: { count: number; onMove: (to: number) => void }
   onChange: (next: DiscussionMemberDraft) => void
   onRemove: () => void
-  onChair: () => void
+  // Absent where the format has no chair, as a free chat.
+  onChair?: () => void
 }) {
-  const providersSupported = useDiscussionModelProvidersSupported()
-  const modesSupported = useDiscussionMemberModesSupported()
-  const profilesSupported = useDiscussionProfilesSupported()
-  const providers = useCore((state) => state.modelProviders)
   const profiles = useCore((state) => state.agentProfiles)
-  // A saved agent's member shows the agent as it is now, which is how it joins.
   const member = memberAsJoining(picked, profiles)
-  const profile = member.profileId ? profiles[member.profileId] : undefined
-  const unavailable = memberProfileUnavailable(member, profiles)
-  // A saved config can name an agent this machine no longer has.
-  const memberAgents = agents.includes(member.agent) ? agents : [member.agent, ...agents]
-  const provider = providersSupported ? providerFor(providers, member.modelProvider, member.agent) : null
-  const catalog = useAgentCatalog(member.agent, true, provider, providersSupported ? member.modelProvider : undefined)
-  const { model } = resolveModel(catalog, { model: member.model, effort: member.effort })
   const shownName = member.name ?? defaultMemberName(member.agent, member.model ?? null)
   const letter = <span className="discussion-draft-index">{String.fromCharCode(65 + index)}</span>
   return (
@@ -65,6 +54,42 @@ export function DiscussionMemberRow({ member: picked, index, agents, takenProfil
           </span>
         </span>
       ) : letter}
+      <DiscussionMemberFields member={picked} index={index} agents={agents} takenProfiles={takenProfiles} busy={busy} onChange={onChange} />
+      {onChair && <label className="discussion-draft-chair" data-tooltip={author ? t('DiscussionDraft.theAuthorWritesTheDraft') : t('DiscussionDraft.theChairSummarizesWhenTheDiscussionEnds')}>{tr(author ? 'DiscussionDraft.author' : 'DiscussionDraft.chair', { value1: <input type="radio" name={chairGroup} checked={chair} disabled={busy} onChange={onChair} /> })}</label>}
+      <button type="button" className="icon-button" aria-label={t('DiscussionDraft.removeMember', { value1: index + 1 })} data-tooltip={t('ChatQuoteCards.remove')} disabled={busy || !removable} onClick={onRemove}>
+        <CloseIcon />
+      </button>
+    </li>
+  )
+}
+
+// What a member is and how it speaks: the agent or saved agent it is, where it runs, its permission
+// mode, then its name and stance. In a saved config's row, and in the new page's member editor.
+export function DiscussionMemberFields({ member: picked, index, agents, takenProfiles, busy, onChange }: {
+  member: DiscussionMemberDraft
+  index: number
+  agents: readonly AgentKind[]
+  takenProfiles: readonly string[]
+  busy: boolean
+  onChange: (next: DiscussionMemberDraft) => void
+}) {
+  const providersSupported = useDiscussionModelProvidersSupported()
+  const modesSupported = useDiscussionMemberModesSupported()
+  const profilesSupported = useDiscussionProfilesSupported()
+  const providers = useCore((state) => state.modelProviders)
+  const profiles = useCore((state) => state.agentProfiles)
+  // A saved agent's member shows the agent as it is now, which is how it joins.
+  const member = memberAsJoining(picked, profiles)
+  const profile = member.profileId ? profiles[member.profileId] : undefined
+  const unavailable = memberProfileUnavailable(member, profiles)
+  // A saved config can name an agent this machine no longer has.
+  const memberAgents = agents.includes(member.agent) ? agents : [member.agent, ...agents]
+  const provider = providersSupported ? providerFor(providers, member.modelProvider, member.agent) : null
+  const catalog = useAgentCatalog(member.agent, true, provider, providersSupported ? member.modelProvider : undefined)
+  const { model } = resolveModel(catalog, { model: member.model, effort: member.effort })
+  const shownName = member.name ?? defaultMemberName(member.agent, member.model ?? null)
+  return (
+    <>
       <div className="discussion-draft-config">
         {profilesSupported && (
           <DiscussionProfilePicker
@@ -129,10 +154,6 @@ export function DiscussionMemberRow({ member: picked, index, agents, takenProfil
           />
         )}
       </div>
-      <label className="discussion-draft-chair" data-tooltip={author ? t('DiscussionDraft.theAuthorWritesTheDraft') : t('DiscussionDraft.theChairSummarizesWhenTheDiscussionEnds')}>{tr(author ? 'DiscussionDraft.author' : 'DiscussionDraft.chair', { value1: <input type="radio" name={chairGroup} checked={chair} disabled={busy} onChange={onChair} /> })}</label>
-      <button type="button" className="icon-button" aria-label={t('DiscussionDraft.removeMember', { value1: index + 1 })} data-tooltip={t('ChatQuoteCards.remove')} disabled={busy || !removable} onClick={onRemove}>
-        <CloseIcon />
-      </button>
       <div className="discussion-draft-voice">
         {/* The name is what @ picks the member by: the @ says so where no head row does. */}
         <label className="discussion-draft-name" data-tooltip={member.profileId ? t('DiscussionDraft.nameFromAgent') : t('DiscussionDraft.nameForMentions')}>
@@ -158,6 +179,6 @@ export function DiscussionMemberRow({ member: picked, index, agents, takenProfil
         />
       </div>
       {unavailable && <p className="discussion-draft-error discussion-draft-member-issue">{t('DiscussionDraft.profileUnavailableNote', { name: profile?.name ?? picked.name ?? '' })}</p>}
-    </li>
+    </>
   )
 }

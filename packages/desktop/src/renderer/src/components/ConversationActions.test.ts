@@ -7,7 +7,7 @@ import { conversationDraftKey, openConversationDraft, useCore } from '../core-st
 import { composerDraft, EMPTY_DRAFT, saveComposerDraft } from '../composer-drafts'
 import { useInitialMessages } from '../initial-messages'
 import { resetDismissedPetFailures, useDismissedPetFailures } from '../pet-dismissed-failures'
-import { continueConversation, ConversationContextMenu, newConversationFrom, sendToNewConversation } from './ConversationActions'
+import { continueConversation, ConversationContextMenu, copyConversationId, newConversationFrom, sendToNewConversation } from './ConversationActions'
 import { ConversationDraft } from './ConversationDraft'
 import { ConversationView } from './ConversationView'
 
@@ -340,6 +340,13 @@ describe('send to a new conversation', () => {
     expect(await okAttempt).toEqual(restarted)
     expect([...useDismissedPetFailures.getState().keys]).toEqual([`crash:${crashed.id}:55:1`, 'work:wf-55'])
     expect(useDismissedPetFailures.getState().keys.has('work:wf-99')).toBe(false)
+  })
+
+  it('copies the conversation id to the clipboard', () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { userAgent: 'Mac', platform: 'MacIntel', clipboard: { writeText } })
+    copyConversationId(source.id)
+    expect(writeText).toHaveBeenCalledWith(source.id)
   })
 
 })

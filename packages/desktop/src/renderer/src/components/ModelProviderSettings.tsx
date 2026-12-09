@@ -7,7 +7,7 @@ import {
   AGENT_KINDS, MODEL_PROVIDER_PRESETS, MODEL_PROVIDER_PRESET_IDS, agentDescriptor, newApiQuotaText, newApiUsageUrl, providerUrlProblem, providerWireFor, sameModels,
   type AgentKind, type GeminiAuth, type GeminiProxy, type ModelProvider, type ModelProviderInput, type ModelProviderModels, type ProviderSmallJobs, type ModelProviderPreset, type ModelProviderPresetId, type ModelProviderProbe, type ProviderModel, type ProviderWire
 } from '@antumi/protocol'
-import { perform, setSettingsOpen, useAccountsSupported, useCore } from '../core-store'
+import { perform, refreshModelProviderQuota, setSettingsOpen, useAccountsSupported, useCore } from '../core-store'
 import { agentLabel } from '../labels'
 import { formatTokens, pickedIds } from '../provider-model-limits'
 import { blankRow, modelsOfRows, rowOf, rowProblems, withListedRows, withPastedRows, type ModelRow, type RowProblem } from '../provider-model-rows'
@@ -15,7 +15,7 @@ import { formatProviderHeaders, parseProviderHeaders } from '../provider-headers
 import { Segmented } from './SettingsControls'
 import { ProviderMark } from './ProviderMark'
 import { SettingsEmptyState } from './SettingsEmptyState'
-import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon, CloudIcon, PlusIcon } from './icons'
+import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon, CloudIcon, PlusIcon, RefreshIcon } from './icons'
 
 type Draft = {
   id: string | null
@@ -569,7 +569,15 @@ function ProbeResult({ probe }: { probe: ModelProviderProbe | 'running' }) {
   )
 }
 
-function ProviderRow({ provider, probe, onProbe, onEdit }: { provider: ModelProvider; probe: ModelProviderProbe | 'running' | undefined; onProbe: () => void; onEdit: () => void }) {
+// Only custom providers with New API monitoring enabled support on-demand quota refresh on cores advertising it.
+export function canRefreshProviderQuota(provider: Pick<ModelProvider, 'preset' | 'newApiThreshold'>, supported: boolean): boolean {
+  return supported && provider.preset === 'custom' && provider.newApiThreshold != null
+}
+
+function ProviderRow({ provider, probe, canRefreshQuota, refreshingQuota, onProbe, onRefreshQuota, onEdit }: {
+  provider: ModelProvider; probe: ModelProviderProbe | 'running' | undefined; canRefreshQuota: boolean; refreshingQuota: boolean
+  onProbe: () => void; onRefreshQuota: () => void; onEdit: () => void
+}) {
   const [removing, setRemoving] = useState(false)
   const [busy, setBusy] = useState(false)
   const preset = provider.preset === 'custom' ? null : provider.preset
@@ -599,6 +607,21 @@ function ProviderRow({ provider, probe, onProbe, onEdit }: { provider: ModelProv
       {probe && <ProbeResult probe={probe} />}
       <div className="plugin-actions">
         <button type="button" className="button" disabled={busy || probe === 'running' || !provider.hasKey} onClick={onProbe}>{t('McpSettingsSection.testConnection')}</button>
+        {canRefreshQuota && (
+          <button
+            type="button"
+            className="button provider-quota-refresh"
+            data-loading={refreshingQuota || undefined}
+            aria-busy={refreshingQuota || undefined}
+            aria-label={t(refreshingQuota ? 'ModelProviderSettings.refreshingQuotaAria' : 'ModelProviderSettings.refreshQuotaAria', { value1: provider.name })}
+            title={t('ModelProviderSettings.refreshQuotaTitle')}
+            disabled={busy || refreshingQuota || !provider.hasKey}
+            onClick={onRefreshQuota}
+          >
+            <RefreshIcon />
+            {refreshingQuota ? t('ModelProviderSettings.refreshingQuota') : t('ModelProviderSettings.refreshQuota')}
+          </button>
+        )}
         <button type="button" className="button" disabled={busy} onClick={onEdit}>{t('chatTools.edit')}</button>
         {removing ? (
           <>
@@ -620,6 +643,8 @@ export function ModelProviderSettings() {
   const [draft, setDraft] = useState<Draft | null>(null)
   const [importing, setImporting] = useState(false)
   const canImport = useCore((s) => s.rpc?.features.includes('cc-switch-import') ?? false)
+  const canRefreshQuota = useCore((s) => s.rpc?.features.includes('new-api-quota-refresh') ?? false)
+  const refreshingQuotas = useCore((s) => s.refreshingProviderQuotas)
   const accountsSupported = useAccountsSupported()
   const probes = useProviderProbes((state) => state.probes)
 
@@ -650,7 +675,18 @@ export function ModelProviderSettings() {
         <div className="provider-account-alternative"><h3>{t('SettingsPage.providerAccountAlternative')}</h3><p>{t('SettingsPage.providerAccountHint')}</p>{accountsSupported && <button type="button" className="link-button" onClick={() => setSettingsOpen(true, 'accounts')}>{t('AgentAccounts.manage')}<ChevronRightIcon /></button>}</div>
       </> : <>
         <div className="settings-section-toolbar"><p>{t('ModelProviderSettings.intro')}</p><button type="button" className="button primary" onClick={() => setDraft(draftOfPreset(MODEL_PROVIDER_PRESET_IDS[0]))}><PlusIcon />{t('ModelProviderSettings.add')}</button></div>
-        {providers.map((provider) => <ProviderRow key={provider.id} provider={provider} probe={probes[provider.id]?.revision === provider.revision ? probes[provider.id]?.result : undefined} onProbe={() => void probeProvider(provider.id)} onEdit={() => setDraft(draftOf(provider))} />)}
+        {providers.map((provider) => (
+          <ProviderRow
+            key={provider.id}
+            provider={provider}
+            probe={probes[provider.id]?.revision === provider.revision ? probes[provider.id]?.result : undefined}
+            canRefreshQuota={canRefreshProviderQuota(provider, canRefreshQuota)}
+            refreshingQuota={refreshingQuotas.includes(provider.id)}
+            onProbe={() => void probeProvider(provider.id)}
+            onRefreshQuota={() => void refreshModelProviderQuota(provider.id)}
+            onEdit={() => setDraft(draftOf(provider))}
+          />
+        ))}
       </>}
     </div>
   )

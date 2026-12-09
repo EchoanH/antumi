@@ -61,7 +61,11 @@ export function useDiscussionMentionMenu({ text, setText, members, input }: {
   const query = found?.query ?? null
   useEffect(() => setHighlight(0), [query])
 
-  const track = (element: HTMLTextAreaElement) => setCaret(element.selectionStart)
+  const track = (element: HTMLTextAreaElement) => {
+    // Avoid caret-only re-renders while no @ mention query is active or present in the input.
+    if (found === null && !element.value.includes('@')) return
+    setCaret(element.selectionStart)
+  }
   const pick = (choice: Choice) => {
     if (!found) return
     const inserted = `@${choice === EVERYONE ? t('discussions.everyone').toLowerCase() : choice.name} `

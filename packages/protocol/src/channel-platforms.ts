@@ -47,7 +47,8 @@ const SLACK_MANIFEST = JSON.stringify({
 }, null, 2)
 
 // Pasted into 权限管理 → 批量导入/导出权限. Images are read through im:message:readonly, the
-// narrowest scope the message resource API takes; the company's name and key need tenant:tenant:readonly.
+// narrowest scope the message resource API takes; tenant:tenant:readonly only names the
+// company: an app a company will not grant it connects anyway, learning the key from an event.
 const FEISHU_SCOPES = JSON.stringify({
   scopes: {
     tenant: ['im:message.group_at_msg:readonly', 'im:message.p2p_msg:readonly', 'im:message:send_as_bot', 'im:message.reactions:write_only', 'im:message:readonly', 'tenant:tenant:readonly'],

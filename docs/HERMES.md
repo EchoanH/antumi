@@ -26,6 +26,6 @@ Hermes 没有规划模式和全部放行模式：危险命令与敏感路径的�
 
 ## 参考与验证
 
-- 测过的 CLI：Hermes Agent 0.23.5（Linux x64）。协议为 ACP v1 标准握手：`initialize`（`loadSession: true`、`sessionCapabilities: {fork, list, resume}`）→ `authenticate`（methodId `custom`）→ `session/new`。
+- 测过的 CLI：Hermes Agent 0.23.5（Linux x64）。协议为 ACP v1 标准握手：`initialize`（`loadSession: true`、`sessionCapabilities: {fork, list, resume}`）→ `session/new`。Hermes 的 `authMethods` 是以当前服务商命名的一项（如 `custom`、`deepseek`）和终端配置入口 `hermes-setup`，`session/new` 不要求先认证，所以 Antumi 不发 `authenticate`。
 - fixture（`packages/core/src/agents/hermes/fixtures/`）用真实 `hermes acp` 进程经 `AcpDriver` 录制，见 `hermes-recordings.md`；本机路径与用户名已替换。
 - 录制脚本为 `hermes-record.test.ts`，默认跳过，`RUN_HERMES_RECORD=1` 时真跑。

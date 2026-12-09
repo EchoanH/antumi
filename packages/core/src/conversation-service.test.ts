@@ -310,6 +310,26 @@ describe('ConversationService', () => {
     } finally { lock.close() }
   })
 
+  it('reads chat history under a SQLite write lock and still saves later context updates', async () => {
+    const conversation = await service.create('claude', [])
+    const sessionId = conversation.sessionId!
+    daemon.emit(sessionId, { type: 'assistant', message: { id: 'context', model: 'claude-sonnet-5', content: [], usage: { input_tokens: 100 } } })
+    const stage = service.stages(conversation.id).at(-1)!
+    await withLimits(async (limits) => {
+      const handlers = chatRpc(limits)
+      const lock = new DatabaseSync(path.join(root, 'antumi.db'))
+      try {
+        lock.exec('BEGIN IMMEDIATE')
+        const page = await handlers['conversations.watchChat']({ id: conversation.id }, connection)
+        expect(page.items.some((item) => item.kind === 'state')).toBe(true)
+        expect(service.stageChatItems(conversation.id, stage.id).some((item) => item.kind === 'state')).toBe(true)
+        lock.exec('COMMIT')
+      } finally { lock.close() }
+    })
+    daemon.emit(sessionId, { type: 'assistant', message: { id: 'next-context', model: 'claude-sonnet-5', content: [], usage: { input_tokens: 200 } } })
+    expect(service.get(conversation.id).context).toMatchObject({ used: 200 })
+  })
+
   it('publishes context changes to the list without waiting for activity to change', async () => {
     const events: ConversationEvent[] = []
     service = serve((event) => events.push(event))
@@ -899,6 +919,45 @@ describe('ConversationService', () => {
       const desktop = await rpc['conversations.watchChat'](params, connection)
       expect(desktop.before).toBeNull()
       expect(ids(desktop.items)).toEqual(['old-oversized', 'old-tail', 'recent-a', 'recent-b', 'recent-tail'])
+    })
+  })
+
+  it('pages through a stage a limit cut short, from where it was cut', async () => {
+    await withLimits(async (limits) => {
+      const chat = await service.create('claude', [], false, { deferStart: true })
+      const state = ChatItem.parse({
+        id: 'state', stageId: '', revision: 0, at: 0, kind: 'state',
+        permissionMode: 'default', permissionModes: ['default'],
+        model: null, models: [], effort: null, context: null, todos: [], activity: null, queued: null
+      })
+      const importStage = (ids: string[]) => {
+        service.importStage(chat.id, 'claude', null, {
+          entries: [
+            { at: 0, item: state },
+            ...ids.map((id, at) => ({ at: at + 1, item: { id, stageId: '', revision: 0, at: at + 1, kind: 'assistant' as const, text: id, streaming: false } }))
+          ],
+          messages: []
+        })
+        return service.stages(chat.id).at(-1)!.id
+      }
+      const old = importStage(['o1', 'o2', 'o3'])
+      const latest = importStage(['l1', 'l2', 'l3', 'l4', 'l5'])
+      const rpc = chatRpc(limits)
+      const ids = (items: ChatItem[]) => items.filter((item) => item.kind !== 'state').map((item) => item.id)
+
+      const first = await rpc['conversations.watchChat']({ id: chat.id, limit: 2 }, connection)
+      expect(ids(first.items)).toEqual(['l4', 'l5'])
+      expect(first).toMatchObject({ truncated: true, resume: { stage: latest, item: 'l4' } })
+
+      // The rest of the stage cut short, then the stage before it.
+      const second = await rpc['conversations.chatItems']({ id: chat.id, before: latest, beforeItem: 'l4', limit: 5 }, connection)
+      expect(ids(second.items)).toEqual(['o3', 'l1', 'l2', 'l3'])
+      expect(second).toMatchObject({ before: null, truncated: true, resume: { stage: old, item: 'o3' } })
+
+      const last = await rpc['conversations.chatItems']({ id: chat.id, before: old, beforeItem: 'o3' }, connection)
+      expect(ids(last.items)).toEqual(['o1', 'o2'])
+      expect(last).toMatchObject({ before: null })
+      expect(last.resume).toBeUndefined()
     })
   })
 

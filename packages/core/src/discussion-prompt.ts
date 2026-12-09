@@ -4,7 +4,7 @@ import { agentDescriptor, DEFAULT_DISCUSSION_REQUIREMENTS, memberLetter, type Di
 // first message it is sent only what was said since it last spoke. The rules go with every
 // message: no permission mode holds a member read-only, they do.
 
-type Members = Pick<Discussion, 'members' | 'formerMembers' | 'anonymous' | 'chairId'>
+type Members = Pick<Discussion, 'members' | 'formerMembers' | 'anonymous' | 'chairId'> & { format?: Discussion['format'] }
 
 const CLOSING_TAG = /<\/discussion-post/gi
 const HOLDS = /^立场[:：]\s*维持/
@@ -36,7 +36,8 @@ function describe(discussion: Members, member: DiscussionMember): string {
   const name = speakerName(discussion, member.id)
   const model = discussion.anonymous ? '' : `（${agentDescriptor(member.agent).label}${member.model ? ` · ${member.model}` : ''}）`
   const role = member.role ? `：${member.role}` : ''
-  const chair = member.id === discussion.chairId ? '，主持人' : ''
+  // A free chat keeps a chairId but has no chair.
+  const chair = member.id === discussion.chairId && discussion.format !== 'free' ? '，主持人' : ''
   return `- ${name}${model}${chair}${role}`
 }
 
@@ -148,6 +149,55 @@ export function replyPrompt(discussion: Discussion, ask: DiscussionPost, unseen:
     ...(others.length > 0 ? ['', '你上次发言以来的其他新内容：', '', ...since(discussion, others)] : []),
     '',
     '请直接回答用户。',
+    '',
+    ...rules(discussion)
+  ].join('\n')
+}
+
+// What a member of a free chat answers with, alone, when it has nothing to add.
+export const SKIP_MARKER = '[跳过]'
+
+// Whether a reply is the skip marker and nothing else, give or take brackets and Markdown.
+export function skipsTurn(text: string): boolean {
+  return /^[[【［]?跳过[\]】］]?$/.test(text.replace(/[*_`#>\s。.]/g, ''))
+}
+
+// A free chat member's first message: who is in the group, and how it goes. Then freePrompt.
+export function freeIntro(discussion: Discussion, member: DiscussionMember): string {
+  const others = discussion.members.filter((each) => each.id !== member.id)
+  const self = discussion.anonymous ? `你在群里的代号是${speakerName(discussion, member.id)}。` : `你在群里的名字是「${member.name}」。`
+  return [
+    '你在 Antumi 的一个群聊里，和用户以及其他几位 AI 一起随意交谈，像平常在群里聊天一样：没有轮次，也没有主持人。',
+    '用户每发一条没有点名的消息，所有成员按随机顺序依次发言，每人都能看到在自己之前说过的话。',
+    '',
+    '## 用户的开场消息',
+    discussion.topic,
+    '',
+    '## 你',
+    self + (member.role ? `\n你的立场或角度：${member.role}` : ''),
+    '',
+    '## 其他成员',
+    ...others.map((each) => describe(discussion, each)),
+    '',
+    '## 相关项目',
+    projectList(discussion),
+    '',
+    ...rules(discussion, member)
+  ].filter((line, index, lines) => line !== '' || lines[index - 1] !== '').join('\n')
+}
+
+// A member's turn in a free chat: what was said since it last spoke, the latest of it the user's.
+// The first to answer may not skip: someone has to.
+export function freePrompt(discussion: Discussion, unseen: readonly DiscussionPost[], first: boolean): string {
+  const latest = unseen.findLastIndex((post) => post.memberId === null && post.kind === 'user')
+  const answered = unseen.slice(latest + 1).some((post) => post.memberId !== null)
+  return [
+    first ? '## 到目前为止的群聊' : '## 群聊新消息',
+    ...projectsNow(discussion),
+    ...(unseen.length > 0 ? [first ? '下面是群里已有的消息。' : '下面是你上次发言以来群里的新消息。', '', ...since(discussion, unseen)] : ['（还没有其他人发言）']),
+    '',
+    '请回应用户最新的一条消息。可以接着其他成员的话说，同意或不同意都点名说明，别人说过的不要重复。像在群里聊天一样简短直接，一般几句话就够。',
+    ...(answered ? [`如果你没有超出上面这些发言的新内容可补充，只回复「${SKIP_MARKER}」，不要写别的。`] : ['你是第一个回应这条消息的成员，请直接回应。']),
     '',
     ...rules(discussion)
   ].join('\n')

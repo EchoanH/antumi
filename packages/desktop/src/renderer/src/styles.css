@@ -9578,8 +9578,12 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .chat-plan .chat-request-title > .chat-translate { margin-left: auto; font-weight: 400; }
 
 /* A new conversation before its first message: the agent in the middle, the projects above the
-   input they go with. */
-.chat-draft { justify-content: center; }
+   input they go with. The single/group switch keeps one place atop both pages, whatever is under
+   it, and a scrollbar on the taller one does not nudge it; the rest centres in what is left, and
+   scrolls from its top when taller (auto margins). */
+.chat-draft { justify-content: flex-start; scrollbar-gutter: stable; }
+.chat-draft > .chat-draft-mode { align-self: center; margin: 24px 0; }
+.chat-draft > .chat-draft-start { margin-block: auto; }
 
 .chat-draft-start {
   display: flex;
@@ -9593,7 +9597,6 @@ div.inspector-empty > p { margin: 0 0 8px; }
 .chat-draft-profile { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 520px; }
 .chat-draft-profile > .agent-avatar { width: 48px; height: 48px; }
 .chat-draft-profile-description { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.chat-draft:has(> .chat-draft-start[data-investigation]) { justify-content: safe center; }
 .chat-draft-start[data-investigation] { width: 100%; gap: 24px; }
 .chat-draft-source { position: relative; display: flex; flex-direction: column; align-items: center; gap: 12px; width: min(100%, 704px); min-width: 0; padding: 0 32px 8px; }
 .chat-draft-source-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; max-width: 100%; color: var(--text-muted); font-size: var(--chat-font-small); }
@@ -11603,22 +11606,11 @@ button.island-compact:focus-visible { outline: 2px solid var(--focus); outline-o
 .discussion-summary-actions { display: inline-flex; align-items: center; gap: 16px; }
 
 /* The new page set to a group chat: the members and options take the middle, left-aligned, as wide
-   as a form; the switch and the hint stay centred as on one agent's page. */
+   as a form; the hint stays centred as on one agent's page. The rest is in discussion-draft.css. */
 .chat-draft-start.discussion-draft-start { align-items: stretch; width: min(100%, var(--page-form)); margin: 0 auto; text-align: left; }
-.discussion-draft-start > .chat-draft-mode,
 .discussion-draft-start > .chat-draft-hint { align-self: center; text-align: center; }
 .discussion-draft-start p { margin: 0; }
-.discussion-draft-preset { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; }
-.discussion-draft-format { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; }
-.discussion-draft-format-label { color: var(--text-muted); font-size: 13px; }
-.discussion-draft-format-flow { font-size: 12px; }
 .discussion-draft-judging { display: inline-block; margin-left: 6px; color: var(--text-3); white-space: nowrap; }
-.discussion-draft-format-flow b { font-weight: 500; color: var(--text-muted); }
-.discussion-draft-settings { border-radius: var(--radius-lg); background: var(--fill); }
-.discussion-draft-settings-toggle { display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 12px; border: 0; background: none; color: var(--text-muted); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
-.discussion-draft-settings-toggle svg { width: 12px; height: 12px; transform: rotate(-90deg); transition: transform 0.15s; }
-.discussion-draft-settings[data-open] .discussion-draft-settings-toggle svg { transform: none; }
-.discussion-draft-settings-body { display: flex; flex-direction: column; gap: 12px; padding: 0 12px 12px; }
 .discussion-draft-readonly { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--fill-2); color: var(--text-muted); font-size: 12px; }
 .button.discussion-draft-start { display: inline-flex; align-items: center; gap: 6px; }
 .button.discussion-draft-start svg { width: 14px; height: 14px; }
@@ -11684,11 +11676,7 @@ button.island-compact:focus-visible { outline: 2px solid var(--focus); outline-o
 .segmented.discussion-send-mode button[aria-disabled='true']:hover { color: var(--text-muted); }
 .segmented.discussion-send-mode button[aria-checked='true']:last-child { color: var(--accent); font-weight: 600; }
 .discussion-draft-from { padding: 8px 12px; border-radius: var(--radius); background: var(--accent-bg); font-size: 12px; }
-.discussion-draft-options { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; }
-.discussion-draft-options label { display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); }
 .discussion-draft-rounds { display: inline-flex; align-items: center; gap: 2px; }
-.discussion-draft-start input[type='radio'],
-.discussion-draft-start input[type='checkbox'] { accent-color: var(--accent); }
 
 /* Squad configuration and task work reuse the workspace's surfaces and rhythm. */
 .task-executor-picker, .squad-member-nav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

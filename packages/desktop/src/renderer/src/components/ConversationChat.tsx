@@ -9,7 +9,7 @@ import { Fragment, createContext, useCallback, useContext, useEffect, useId, use
 import { agentDescriptor, CODEX_IMAGE_GENERATION, cursorProviderError, isBrowserTool, isLocked, isPlanApproval, isPreviewTool, chatReferencesIn, parseHandoffMessage, scheduledRunIn, toolImagePath, type AgentKind, type ChatItem, type Conversation, type ConversationStage } from '@antumi/protocol'
 import { ChatBrowserTabs, firstBrowserCall, shouldOpenBrowser, useWatchBrowserTabs } from '../browser-state'
 import { ChatBrowserCard, ChatBrowserRun, ChatShotCard } from './ChatBrowserCard'
-import { chatBlocks, disclosuresOfTools, finalReplies, itemKey, pathShortener, prependChatPage, previousTodos, saidText, stageAgents, thoughtDurations, timeline, useChat, type ChatBlock, type TimelineEntry, type TurnAgent, type TurnFile } from '../chat-state'
+import { chatBlocks, chatPageCursor, olderChatParams, disclosuresOfTools, finalReplies, itemKey, pathShortener, prependChatPage, previousTodos, saidText, stageAgents, thoughtDurations, timeline, useChat, type ChatBlock, type TimelineEntry, type TurnAgent, type TurnFile } from '../chat-state'
 import { DelegationRequests } from './AgentRequests'
 import { TaskCallCard, TaskReviews } from './TaskCalls'
 import { useTaskCalls } from '../task-calls'
@@ -88,6 +88,8 @@ const PINNED_SLACK = 48
 const AWAY_SLACK = 240
 // A message this close under the top edge already counts as the one in view.
 const IN_VIEW_SLACK = 8
+// Scrolled back to within this many pixels of the top, older messages load before the user gets there.
+const OLDER_SLACK = 600
 
 // What a turn sent and received, when the agent counted: "↑ 42k ↓ 6.8k".
 function tokensText(item: Extract<ChatItem, { kind: 'turn' }>): string {
@@ -866,6 +868,10 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
     seekFound(findRequest.query, findRequest.target)
   }, [findRequest, variant, id, findOpened, seekFound])
   const olderRequest = useRef<{ id: string; promise: Promise<ChatHistoryResult> } | null>(null)
+  // Where the view stood, from the bottom, before an older page went in above it.
+  const keptFromBottom = useRef<number | null>(null)
+  // A page back that failed is not asked again by scrolling; the button still asks.
+  const olderFailedAt = useRef<string | null>(null)
   const [away, setAway] = useState(false)
   // Every block shown so far, so one that arrives while the chat is open can enter with a motion;
   // older history loaded on request is simply there.
@@ -1063,6 +1069,15 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
     if (element && !find.open && pinned.current) element.scrollTop = element.scrollHeight
   }, [entries, turnState, find.open])
 
+  // Older messages go in above what is in view, which stays where it was.
+  useLayoutEffect(() => {
+    const element = list.current
+    const kept = keptFromBottom.current
+    if (!element || kept === null) return
+    keptFromBottom.current = null
+    element.scrollTop = element.scrollHeight - kept
+  }, [entries])
+
   // A request docking below makes the list shorter; one pinned to the end stays there.
   useEffect(() => {
     const element = list.current
@@ -1121,11 +1136,16 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
     const load = async (): Promise<ChatHistoryResult> => {
       const before = useChat.getState()[id]?.before
       if (!before) return 'done'
-      const older = await perform((connection) => connection.call('conversations.chatItems', { id, before }))
+      const older = await perform((connection) => connection.call('conversations.chatItems', { id, ...olderChatParams(before) }))
       if (!useChat.getState()[id]) return 'done'
-      if (!older || older.before === before) return 'failed'
+      if (!older || chatPageCursor(older) === before) {
+        olderFailedAt.current = before
+        return 'failed'
+      }
       pinned.current = false
       olderLoaded.current = true
+      const element = list.current
+      if (element) keptFromBottom.current = element.scrollHeight - element.scrollTop
       prependChatPage(id, older)
       return 'loaded'
     }
@@ -1267,6 +1287,8 @@ export function ConversationChat({ conversation, surface, onHandoff, variant = '
           const below = element.scrollHeight - element.scrollTop - element.clientHeight
           pinned.current = !find.open && below < PINNED_SLACK
           setAway(below > AWAY_SLACK)
+          const before = useChat.getState()[id]?.before
+          if (before && element.scrollTop < OLDER_SLACK && olderFailedAt.current !== before) void loadOlder()
         }}
       >
         {page?.before && <button type="button" className="link-button chat-older" onClick={() => void loadOlder()}>{t('ConversationChat.loadEarlierMessages')}</button>}

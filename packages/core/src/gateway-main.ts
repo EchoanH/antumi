@@ -28,7 +28,9 @@ process.on('message', (raw) => {
       coreUrl: config.coreUrl,
       computerName: config.computerName,
       onPairing: (pairing) => send({ type: 'paired', ...pairing }),
-      onBridge: (state) => send({ type: 'bridge', ...state })
+      onBridge: (state) => send({ type: 'bridge', ...state }),
+      onGrant: (grant) => send({ type: 'bridgeGrant', grant }),
+      onNodes: (nodes) => send({ type: 'bridgeNodes', nodes })
     })
     gateway.start().then((port) => send({ type: 'listening', port }), (error: unknown) => {
       const inUse = error instanceof Error && 'code' in error && error.code === 'EADDRINUSE'
@@ -41,6 +43,8 @@ process.on('message', (raw) => {
   else if (message.type === 'hosts') gateway?.setHosts(message.hosts)
   else if (message.type === 'bridge') gateway?.setBridge(message.bridge)
   else if (message.type === 'bridgeArm') gateway?.armBridge(message.session, message.round, message.letters)
+  else if (message.type === 'bridgeGrant') gateway?.setGrant(message.grant)
+  else if (message.type === 'bridgeNodes') gateway?.setNodesEnabled(message.enabled)
   else gateway?.revoke(message.deviceId)
 })
 

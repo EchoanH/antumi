@@ -21,9 +21,49 @@ export const EMPTY_DISCUSSION_DRAFT: DiscussionComposerDraft = {
 }
 
 const STORAGE_KEY = 'antumi.discussion-composer-drafts'
+const PERSIST_DELAY_MS = 250
+
+let persistTimer: ReturnType<typeof setTimeout> | null = null
 
 function hasDraftContent(draft: DiscussionComposerDraft): boolean {
   return draft.text !== '' || draft.asTopic || draft.images.length > 0 || draft.files.length > 0
+}
+
+function sameAttachmentList<T>(a: readonly T[], b: readonly T[]): boolean {
+  return a === b || (a.length === 0 && b.length === 0)
+}
+
+function writeStorage(drafts: ReadonlyMap<string, DiscussionComposerDraft>): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(drafts)))
+  } catch {
+    // Keep the in-memory copy when storage is unavailable or full.
+  }
+}
+
+export function flushDiscussionComposerDrafts(): void {
+  if (persistTimer === null) return
+  clearTimeout(persistTimer)
+  persistTimer = null
+  writeStorage(useDiscussionComposer.getState().drafts)
+}
+
+function schedulePersist(): void {
+  if (persistTimer !== null) clearTimeout(persistTimer)
+  persistTimer = setTimeout(() => {
+    persistTimer = null
+    writeStorage(useDiscussionComposer.getState().drafts)
+  }, PERSIST_DELAY_MS)
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', flushDiscussionComposerDrafts)
+  window.addEventListener('beforeunload', flushDiscussionComposerDrafts)
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushDiscussionComposerDrafts()
+  })
 }
 
 function load(): Map<string, DiscussionComposerDraft> {
@@ -59,15 +99,31 @@ export function discussionComposerDraft(id: string): DiscussionComposerDraft {
 }
 
 export function saveDiscussionComposerDraft(id: string, draft: DiscussionComposerDraft): void {
-  const drafts = new Map(useDiscussionComposer.getState().drafts)
-  if (hasDraftContent(draft)) drafts.set(id, draft)
-  else if (!drafts.delete(id)) return
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(drafts)))
-  } catch {
-    // Keep the in-memory copy when storage is unavailable or full.
+  const previousDrafts = useDiscussionComposer.getState().drafts
+  const previous = previousDrafts.get(id) ?? EMPTY_DISCUSSION_DRAFT
+  const kept = hasDraftContent(draft)
+  if (kept && previousDrafts.has(id) && draft.text === previous.text && draft.asTopic === previous.asTopic
+    && sameAttachmentList(draft.images, previous.images) && sameAttachmentList(draft.files, previous.files)) {
+    return
   }
+  const drafts = new Map(previousDrafts)
+  if (kept) drafts.set(id, draft)
+  else if (!drafts.delete(id)) return
   useDiscussionComposer.setState({ drafts })
+  // Debounce text-only edits so typing does not serialize every group draft on each keystroke.
+  const textOnly = kept
+    && draft.asTopic === previous.asTopic
+    && sameAttachmentList(draft.images, previous.images)
+    && sameAttachmentList(draft.files, previous.files)
+  if (textOnly) {
+    schedulePersist()
+    return
+  }
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer)
+    persistTimer = null
+  }
+  writeStorage(drafts)
 }
 
 // A request stays in flight when its composer unmounts.

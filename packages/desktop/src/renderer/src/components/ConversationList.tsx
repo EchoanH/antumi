@@ -26,6 +26,8 @@ import { beginHandoff, ConversationContextMenu, newConversation, newConversation
 import { ConversationMark } from './ConversationStatus'
 import { PinnedAgentSection } from './PinnedAgentSection'
 import { arrangePinnedAgents } from '../pinned-agent-items'
+import { arrangePinnedDiscussions } from '../pinned-discussion-items'
+import { PinnedDiscussionSection } from './PinnedDiscussionSection'
 import { pinnedAgents } from '../pinned-agents'
 import { agentHome, useAgentHomeSupported } from '../agent-home'
 import { ConversationGroupActivity } from './ConversationGroupActivity'
@@ -434,7 +436,10 @@ export function ConversationList() {
     const home = homesSupported ? agentHome(profile, conversations) : null
     return home ? [[profile.id, home] as const] : []
   }))
-  const arranged = arrangePinnedAgents(free, { agents, homes, sort: sortBy, kinds, showArchived, query: needle, found })
+  // Pinned group chats have a section of their own, under the agents.
+  const pinnedDiscussions = arrangePinnedDiscussions(free, { sort: sortBy, query: needle, found })
+  const arranged = arrangePinnedAgents(pinnedDiscussions.rest, { agents, homes, sort: sortBy, kinds, showArchived, query: needle, found })
+  const sectioned = arranged.agents.length > 0 || pinnedDiscussions.discussions.length > 0
   // Archived ones are out of the list unless asked for in the view menu, then in a group of their
   // own at the end; a search finds them either way.
   const all = arranged.rest.filter((item) => !itemArchived(item))
@@ -500,7 +505,7 @@ export function ConversationList() {
   const agentEntries = searching ? arranged.agents : arranged.agents.map((entry) => ({ ...entry, items: pinnedAgentRows(entry.items, current) }))
   const agentFamilies = new Map(agentEntries.map((entry) => [entry.profile.id, pinnedAgentFamilies(entry.items, { sort: sortBy, searching })]))
   const agentRowCount = [...agentFamilies.values()].reduce((count, families) => count + families.filter((family) => !itemArchived(family.item)).length, 0)
-  const rowCount = groups.reduce((count, group) => count + group.families.length, agentRowCount)
+  const rowCount = groups.reduce((count, group) => count + group.families.length, agentRowCount + pinnedDiscussions.discussions.length)
   const archived = searching ? archivedAll.filter(found) : showArchived ? archivedAll : []
   // A family (a row with what came from it) stays folded until the user opens it.
   const expandedFamilies = usePreferences((p) => p.expandedConversationFamilies)
@@ -785,8 +790,9 @@ export function ConversationList() {
       <div id="sidebar-conversations" className="sidebar-section-content">
       <PinnedAgentSection agents={agentEntries} homes={homes} searching={searching} current={section === 'conversations' ? selected : null} now={now}
         rows={(entry) => (agentFamilies.get(entry.profile.id) ?? []).flatMap((family) => familyRows(family, 'none', true))} />
-      {free.length === 0 || (!searching && visible.length === 0 && archivedAll.length === 0) ? arranged.agents.length > 0 ? null : <p className="task-list-empty">{kinds === 'discussions' ? t('ConversationList.noGroupChatsYet') : kinds === 'tasks' ? t('ConversationList.noStartedTasksYet') : t('ConversationList.noConversationsYetClickAtTheTopRight')}</p> :
-        visible.length === 0 && archived.length === 0 ? arranged.agents.length > 0 ? null : hits && <p className="task-list-empty">{tr('ConversationList.noConversationsMatch', { needle: needle })}</p> :
+      <PinnedDiscussionSection discussions={pinnedDiscussions.discussions} searching={searching} current={section === 'discussions' ? selectedDiscussion : null} now={now} />
+      {free.length === 0 || (!searching && visible.length === 0 && archivedAll.length === 0) ? sectioned ? null : <p className="task-list-empty">{kinds === 'discussions' ? t('ConversationList.noGroupChatsYet') : kinds === 'tasks' ? t('ConversationList.noStartedTasksYet') : t('ConversationList.noConversationsYetClickAtTheTopRight')}</p> :
+        visible.length === 0 && archived.length === 0 ? sectioned ? null : hits && <p className="task-list-empty">{tr('ConversationList.noConversationsMatch', { needle: needle })}</p> :
         groups.map((group) => {
           if (group.label === null) return <ul key={group.key}>{group.families.map((family) => row(family.item, 'none', { origin: family.origin }))}</ul>
           const mark = groupMark(group, groupBy)

@@ -14,7 +14,7 @@ export async function removeDiscussion(discussion: Discussion): Promise<void> {
 }
 
 // A dot for where it stands: someone at work, someone waiting on the user, or quiet.
-function discussionTone(discussion: Discussion): { tone: 'awaiting' | 'working' | 'done' | 'idle'; label: string } {
+export function discussionTone(discussion: Discussion): { tone: 'awaiting' | 'working' | 'done' | 'idle'; label: string } {
   if (discussion.members.some((member) => member.status === 'awaiting')) return { tone: 'awaiting', label: t('SidebarDiscussions.aMemberNeedsYourApproval') }
   if (discussion.members.some((member) => member.status === 'working')) return { tone: 'working', label: t('SidebarDiscussions.aMemberIsSpeaking') }
   return { tone: discussion.state === 'done' ? 'done' : 'idle', label: discussionProgress(discussion) }

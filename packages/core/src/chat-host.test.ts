@@ -1009,6 +1009,16 @@ describe('ChatHost', () => {
     queueMicrotask(() => daemon.exit(sessionId, 1))
     await expect(opening).rejects.toMatchObject({ reason: 'chat-start-failed', message: 'ERROR Invalid API key' })
   })
+
+  it('fails a start the agent refused while running with its reason, not the lines it logged', async () => {
+    const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
+    daemon.answerInit = false
+    const { sessionId } = await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: '/work/repo', env: {} })
+    daemon.sessions.get(sessionId)!.stderr = '[INFO] plugins: registered browser provider\n'.repeat(5)
+    const opening = host.open(STAGE, sessionId, 0, true)
+    host.handleData(sessionId, 0, `${JSON.stringify({ type: 'control_response', response: { subtype: 'error', request_id: 'antumi-init', error: 'not signed in' } })}\n`)
+    await expect(opening).rejects.toMatchObject({ reason: 'chat-start-failed', message: 'not signed in' })
+  })
   it('shows the agent a message\'s images and keeps only their names in the log', async () => {
     const recorded = recordingSink()
     const { host, sessionId } = await started(recorded.sink)

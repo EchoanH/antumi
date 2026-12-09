@@ -32,7 +32,7 @@ import { findBookmarkSources, htmlBookmarks, readBookmarkSource, type BookmarkPl
 import { defaultBrowserHomepage } from './browser/browser-homepage'
 import { installedApps, openWith, type InstalledApp } from './open-with'
 import { AppUpdater, InstallBlocked } from './app-update'
-import { bundleOf, leftovers, stageFromDmg, swapBlocked, swapInto } from './app-bundle-swap'
+import { bundleOf, leftovers, relaunchBundle, stageFromDmg, swapBlocked, swapInto } from './app-bundle-swap'
 import { appImageBlocked, replaceAppImage } from './app-image-swap'
 import { VisualizationPages } from './visualization-pages'
 import { AgentPreviewPages } from './agent-preview-pages'
@@ -1205,7 +1205,13 @@ const updater = app.isPackaged || updateApi ? new AppUpdater({
     await swapInto(bundle, staged)
     // The daemon and core outlive the app (backend.ts): agents keep running, and the new version
     // takes core over when it starts.
-    app.relaunch()
+    try {
+      await relaunchBundle(bundle)
+    } catch (error) {
+      // The old bundle is already renamed: better a relaunch with the wrong attribution than none.
+      console.error('[antumi] could not relaunch through LaunchServices', error)
+      app.relaunch()
+    }
     app.quit()
   },
   publish: (state) => mainWindow?.webContents.send('antumi:update', state)

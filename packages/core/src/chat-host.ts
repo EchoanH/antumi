@@ -1163,7 +1163,7 @@ export class ChatHost {
     }
     const failure = live.driver.failure()
     if (failure && live.started) {
-      live.started.reject(this.startFailure(live, failure))
+      live.started.reject(this.startFailure(live, failure, false))
       live.started = null
     }
   }
@@ -1181,9 +1181,10 @@ export class ChatHost {
     const records: LoggedRecord[] = [exitRecord]
     this.appendTurnRequests(live, at, records)
     live.log.append(records)
-    this.flush(live)
+    // Before flush, which would fail the start as if the agent were still running.
     live.started?.reject(this.startFailure(live, live.driver.failure() ?? 'exited'))
     live.started = null
+    this.flush(live)
     this.lives.delete(live.sessionId)
     this.clearSilence(live)
     this.remember(live.stageId, live.driver)
@@ -1193,9 +1194,9 @@ export class ChatHost {
   }
 
   // chat-session-lost: the start can be tried again as a new session (ConversationService.start).
-  private startFailure(live: Live, failure: string): Rejection {
+  private startFailure(live: Live, failure: string, exited = true): Rejection {
     const lost = live.driver.sessionLost?.() ?? false
-    return this.withSnapshot(live, new Rejection(lost ? 'chat-session-lost' : 'chat-start-failed', lost ? failure : this.failureText(live, failure)))
+    return this.withSnapshot(live, new Rejection(lost ? 'chat-session-lost' : 'chat-start-failed', lost ? failure : this.failureText(live, failure, exited)))
   }
 
   private withSnapshot(live: Live, rejection: Rejection): Rejection {
@@ -1217,10 +1218,12 @@ export class ChatHost {
     return live ? this.snapshot(live) : null
   }
 
-  private failureText(live: Live, failure: string): string {
+  private failureText(live: Live, failure: string, exited: boolean): string {
     const stderr = stripAnsi(live.stderr)
     const explained = live.driver.explainFailure?.(stderr)
     if (explained) return explained
+    // Still running, the agent was stopped by what the driver saw; its stderr is only what it logged.
+    if (!exited) return failure
     const tail = stderr.trim().split('\n').slice(-5).join('\n')
     return tail || failure
   }

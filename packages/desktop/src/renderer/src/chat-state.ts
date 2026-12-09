@@ -7,10 +7,32 @@ import { isBackgroundCommand, keepsInView } from './background-work'
 import { browserOperation } from './browser-activity'
 import { agentDescriptor, appendChatText, chatItemKey, mergeChatItems, prependChatItems, replaceChatStage, parseHandoffMessage, withoutMessageNotes, type AgentCall, type SquadCall, type TaskCall, type AgentKind, type ChatDiff, type ChatItem, type ChatQuestion, type ChatTodo, type ConversationStage, browserToolKind, isPlanApproval, isPreviewTool, previewRequest, toolImagePath, CODEX_IMAGE_GENERATION, terminalToolKind, todoToolKind } from '@antumi/protocol'
 import { isMemoryTool } from './memory-tool-presentation'
+import type { RpcConnection } from '@antumi/protocol'
 
 // A conversation's chat items as this window holds them, in the order core first saw them;
-// `before` pages further back, null when nothing older is left.
+// `before` pages further back (olderChatParams), null when nothing older is left.
 export type ChatPage = { items: ChatItem[]; before: string | null }
+// A page as core sends it: one cut short says where its stage goes on.
+type ReceivedPage = { items: ChatItem[]; before: string | null; resume?: { stage: string; item: string } }
+
+// A long chat opens on its newest items and fills in as the user scrolls back: rendering a
+// thousand at once is most of what opening it costs.
+const FIRST_PAGE_ITEMS = 300
+
+export function watchChatParams(rpc: Pick<RpcConnection, 'features'>, id: string): { id: string; limit?: number } {
+  return rpc.features.includes('chat-page-resume') ? { id, limit: FIRST_PAGE_ITEMS } : { id }
+}
+
+// Where paging back goes on: the rest of a stage cut short, else the stage before. One string, so
+// whatever asks whether there is more keeps reading `before`. A stage id is a uuid, without '/'.
+export function chatPageCursor(page: ReceivedPage): string | null {
+  return page.resume ? `${page.resume.stage}/${page.resume.item}` : page.before
+}
+
+export function olderChatParams(cursor: string): { before: string; beforeItem?: string } {
+  const slash = cursor.indexOf('/')
+  return slash < 0 ? { before: cursor } : { before: cursor.slice(0, slash), beforeItem: cursor.slice(slash + 1) }
+}
 
 // Only conversations a view is watching are here; core sends updates for those alone.
 export const useChat = create<Record<string, ChatPage>>()(() => ({}))
@@ -84,18 +106,18 @@ function scheduleFlush(): void {
   if (typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(run)
 }
 
-export function setChatPage(conversationId: string, page: ChatPage): void {
+export function setChatPage(conversationId: string, page: ReceivedPage): void {
   flushChatDeltas()
-  useChat.setState({ [conversationId]: page })
+  useChat.setState({ [conversationId]: { items: page.items, before: chatPageCursor(page) } })
 }
 
 // An older page goes in front; anything it shares with what is shown keeps the newer copy.
-export function prependChatPage(conversationId: string, page: ChatPage): void {
+export function prependChatPage(conversationId: string, page: ReceivedPage): void {
   flushChatDeltas()
   useChat.setState((state) => {
     const current = state[conversationId]
     if (!current) return {}
-    return { [conversationId]: { items: prependChatItems(current.items, page.items), before: page.before } }
+    return { [conversationId]: { items: prependChatItems(current.items, page.items), before: chatPageCursor(page) } }
   })
 }
 
@@ -157,7 +179,15 @@ export function timeline(stages: readonly ConversationStage[], items: readonly C
   const entries: TimelineEntry[] = []
   const known = new Set(stages.map((stage) => stage.id))
   // A stage's state item feeds the composer; it is not something that happened.
-  const flow = items.filter((item) => item.kind !== 'state')
+  const byStage = new Map<string, ChatItem[]>()
+  const unknown: ChatItem[] = []
+  for (const item of items) {
+    if (item.kind === 'state') continue
+    if (!known.has(item.stageId)) unknown.push(item)
+    const group = byStage.get(item.stageId)
+    if (group) group.push(item)
+    else byStage.set(item.stageId, [item])
+  }
   let previous: ConversationStage | null = null
   for (const stage of stages) {
     // An idle agent goes and the next message starts it again: no divider for that, only where the
@@ -167,10 +197,10 @@ export function timeline(stages: readonly ConversationStage[], items: readonly C
     const restarted = previous !== null && !redone && previous.agent === stage.agent && Boolean(previous.planOnly) === Boolean(stage.planOnly)
     if (!restarted) entries.push({ kind: 'stage', stage })
     previous = stage
-    flow.filter((item) => item.stageId === stage.id).forEach((item) => entries.push({ kind: 'item', item }))
+    byStage.get(stage.id)?.forEach((item) => entries.push({ kind: 'item', item }))
   }
   // A stage that began after the list was read.
-  flow.filter((item) => !known.has(item.stageId)).forEach((item) => entries.push({ kind: 'item', item }))
+  unknown.forEach((item) => entries.push({ kind: 'item', item }))
   return entries
 }
 
@@ -206,11 +236,16 @@ export function previousTodos(items: readonly ChatItem[]): Map<string, ChatTodo[
 // How long each finished thought took: from when it began to when the next thing in its stage did.
 export function thoughtDurations(items: readonly ChatItem[]): Map<string, number> {
   const durations = new Map<string, number>()
-  items.forEach((item, index) => {
-    if (item.kind !== 'reasoning' || item.streaming) return
-    const next = items.slice(index + 1).find((each) => each.stageId === item.stageId && each.kind !== 'state')
-    if (next && next.at >= item.at) durations.set(itemKey(item), next.at - item.at)
-  })
+  const nextByStage = new Map<string, ChatItem>()
+  for (let index = items.length - 1; index >= 0; index--) {
+    const item = items[index]!
+    if (item.kind === 'state') continue
+    const next = nextByStage.get(item.stageId)
+    if (item.kind === 'reasoning' && !item.streaming && next && next.at >= item.at) {
+      durations.set(itemKey(item), next.at - item.at)
+    }
+    nextByStage.set(item.stageId, item)
+  }
   return durations
 }
 

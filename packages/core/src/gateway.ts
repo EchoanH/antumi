@@ -14,7 +14,8 @@ import {
 } from '@antumi/protocol'
 import { MobileLink, NoiseError, NoiseHandshake, mobileDeviceId, pairingConfirmationCode, type NoiseKeyPair } from '@antumi/protocol/mobile'
 import { BridgeLink, type BridgeLinkState } from './bridge-link'
-import { bridgePhoneUrl } from './bridge-protocol'
+import { BridgeNodes, type BridgeGrant, type BridgeNodeState } from './bridge-nodes'
+import { bridgePhoneUrl, bridgesForPhones } from './bridge-protocol'
 
 // The phone link's listener (docs/MOBILE.md): it owns the port phones reach, runs the Noise
 // handshake and pairing, and carries each paired phone's JSON-RPC to core over a loopback
@@ -31,7 +32,9 @@ const SEND_HIGH_WATER = 4 * 1024 * 1024
 export type GatewayDevice = { id: string; publicKey: string; access: MobileAccess }
 export type GatewayPairing = { id: string; psk: string; expiresAt: number }
 export type PairingAnswer = { deviceId: string; access: MobileAccess } | { rejected: string }
-export type GatewayBridge = { address: string; id: string; secret: string }
+// `key` is the Ed25519 private key that signs the hello (PKCS8 DER, base64); `token` and `code`, an
+// invitation or the bridge's shared code, until the bridge has let this computer in with it.
+export type GatewayBridge = { address: string; id: string; secret: string; key: string; token?: string; code?: string }
 
 export type GatewayOptions = {
   port: number
@@ -43,6 +46,9 @@ export type GatewayOptions = {
   onPairing(pairing: { pairingId: string; publicKey: string; hello: Hello; code: string }): void
   onSeen?(deviceId: string): void
   onBridge?(state: BridgeLinkState): void
+  // The home bridge's latest grant, for core to keep; null when withdrawn.
+  onGrant?(grant: BridgeGrant | null): void
+  onNodes?(nodes: BridgeNodeState[]): void
   // Bound for tests; any interface otherwise.
   host?: string
   now?: () => number
@@ -83,10 +89,16 @@ export class Gateway {
   private timer: NodeJS.Timeout | null = null
   private hosts: string[] = []
   private toBridge: { config: GatewayBridge; link: BridgeLink } | null = null
+  private readonly nodes: BridgeNodes
   private readonly now: () => number
 
   constructor(private readonly options: GatewayOptions) {
     this.now = options.now ?? Date.now
+    this.nodes = new BridgeNodes({
+      onSocket: (socket, from, address) => this.admit(socket, `bridge:${address} ${from}`),
+      onStates: (states) => this.options.onNodes?.(states),
+      now: this.now
+    })
   }
 
   async start(): Promise<number> {
@@ -113,6 +125,7 @@ export class Gateway {
     if (this.timer) clearInterval(this.timer)
     this.toBridge?.link.stop()
     this.toBridge = null
+    this.nodes.stop()
     this.sessions.forEach((session) => session.close('shutdown'))
     await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()))
     this.server = null
@@ -144,20 +157,43 @@ export class Gateway {
 
   // Keeps a link open to the bridge, whose phones come in like those on the port.
   setBridge(config: GatewayBridge | null): void {
+    // Nodes exist only beside a home bridge, but do not wait for it to be up.
+    this.nodes.setIdentity(config)
     const current = this.toBridge?.config
-    const same = current && config && current.address === config.address && current.id === config.id && current.secret === config.secret
-    if (same) return
+    const same = current && config && current.address === config.address && current.id === config.id &&
+      current.secret === config.secret && current.key === config.key
+    // A used token or code dropped changes nothing; a new one, or a link the bridge refused for good, starts again.
+    if (same && this.toBridge && !this.toBridge.link.halted && (config.token === undefined || config.token === current.token) &&
+      (config.code === undefined || config.code === current.code)) {
+      this.toBridge.config = config
+      return
+    }
     this.toBridge?.link.stop()
     this.toBridge = null
     if (!config) return
     const link = new BridgeLink({
       ...config,
       // Its own failure limits per phone: the bridge's address is every phone's.
-      onSocket: (socket, from) => this.admit(socket, `bridge:${from}`),
-      onState: (state) => this.options.onBridge?.(state)
+      onSocket: (socket, from) => this.admit(socket, `bridge:${config.address} ${from}`),
+      onState: (state) => this.options.onBridge?.(state),
+      onGrant: ({ pass, exp, nodes }) => {
+        // No nodes, or nothing to show them, withdraws it.
+        const grant = nodes.length && pass !== undefined && exp !== undefined ? { pass, exp, nodes } : null
+        this.nodes.setGrant(grant)
+        this.options.onGrant?.(grant)
+      }
     })
     this.toBridge = { config, link }
     link.start()
+  }
+
+  // The grant core kept, at start or when it drops it.
+  setGrant(grant: BridgeGrant | null): void {
+    this.nodes.setGrant(grant)
+  }
+
+  setNodesEnabled(enabled: boolean): void {
+    this.nodes.setEnabled(enabled)
   }
 
   revoke(deviceId: string): void {
@@ -366,7 +402,7 @@ export class Gateway {
       mobile: {
         type: 'welcome', deviceId: device.id, access: device.access, computer: this.options.computerName,
         serverVersion: hello.serverVersion, features: hello.features ?? [], ...(hello.home ? { home: hello.home } : {}), hosts: this.hosts,
-        bridges: this.toBridge ? [bridgePhoneUrl(this.toBridge.config.address, this.toBridge.config.id)] : []
+        bridges: this.toBridge ? bridgesForPhones(bridgePhoneUrl(this.toBridge.config.address, this.toBridge.config.id), this.nodes.phoneUrls()) : []
       }
     }))
 

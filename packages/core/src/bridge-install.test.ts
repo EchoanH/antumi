@@ -19,4 +19,17 @@ describe('the bridge\'s install script', () => {
     expect(script).toContain('DynamicUser=yes')
     expect(script).toMatch(/^bash <<'ANTUMI_BRIDGE'\n[\s\S]*\nANTUMI_BRIDGE\n$/)
   })
+
+  it('serves the admin socket to root and the bridge\'s group, and installs the command for it, keeping the data', () => {
+    const script = bridgeInstallScript(Buffer.from('x'))
+    expect(script).toContain('getent group antumi-bridge-admin >/dev/null 2>&1 || groupadd --system antumi-bridge-admin')
+    expect(script).toContain('--admin-group antumi-bridge-admin')
+    for (const line of ['RuntimeDirectory=antumi-bridge', 'RuntimeDirectoryMode=0711', 'SupplementaryGroups=antumi-bridge-admin', 'StateDirectory=antumi-bridge']) {
+      expect(script.split('\n')).toContain(line)
+    }
+    expect(script).toContain('exec $(command -v node) /opt/antumi-bridge/bridge-server.mjs --admin /run/antumi-bridge/admin.sock "\\$@"')
+    expect(script).toContain('mv /usr/local/bin/antumi-bridge.partial /usr/local/bin/antumi-bridge')
+    // An upgrade never clears what the bridge knows.
+    expect(script).not.toMatch(/rm -rf? [^\n]*\/var\/lib\/antumi-bridge/)
+  })
 })

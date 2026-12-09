@@ -1,31 +1,27 @@
-import { useShortcutHint } from '../keyboard-shortcuts'
-import { localized, t, tr } from '../i18n'
+import { localized, t, tr, useLocale } from '../i18n'
 import { useChatTypeface } from '../chat-typeface'
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type SetStateAction } from 'react'
-import { checkDiscussionAction, checkDiscussionMention, checkEditDiscussionProjects, checkNewDiscussionTopic, checkRemoveDiscussionMember, currentTopic, MAX_DETAILS_LENGTH, memberLetter, researchRound, researchSteps, reviewRound, reviewSteps, stepwise, type ReviewStep, type Discussion, type DiscussionAction, type DiscussionMember, type DiscussionPost } from '@antumi/protocol'
-import { openDiscussionDraft, openDiscussionDraftWith, openOverview, openSaveDiscussionPreset, perform, selectDiscussion, selectTask, useCore, useDiscussionFormatsSupported, useDiscussionMembersSupported, useDiscussionPresetsSupported, useDiscussionProjectsSupported, useDiscussionTopicsSupported } from '../core-store'
-import { archiveDiscussion, controlDiscussion, discussionProgress, EVERYONE, loadDiscussionPosts, newDiscussionTopic, removeDiscussionMember, setDiscussionProjects, MEMBER_STATUS_LABEL, mentionedMembers, postToDiscussion, renameDiscussion, useDiscussionPosts } from '../discussions'
-import { discussionComposerDraft, EMPTY_DISCUSSION_DRAFT, saveDiscussionComposerDraft, sendDiscussionDraft, uploadDiscussionDraft, useDiscussionComposer, type DiscussionComposerDraft } from '../discussion-composer-drafts'
-import { agentLabel, messageTime, reasonText } from '../labels'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { checkDiscussionAction, checkEditDiscussionProjects, checkRemoveDiscussionMember, currentTopic, MAX_DETAILS_LENGTH, memberLetter, researchRound, researchSteps, reviewRound, reviewSteps, stepwise, type ChatImage, type Discussion, type DiscussionAction, type DiscussionMember, type DiscussionPost, type DiscussionTextFile, type ReviewStep } from '@antumi/protocol'
+import { openDiscussionDraft, openDiscussionDraftWith, openOverview, openSaveDiscussionPreset, perform, selectTask, useCore, useDiscussionFormatsSupported, useDiscussionMembersSupported, useDiscussionPresetsSupported, useDiscussionProjectsSupported } from '../core-store'
+import { archiveDiscussion, controlDiscussion, discussionProgress, EVERYONE, loadDiscussionPosts, removeDiscussionMember, setDiscussionProjects, MEMBER_STATUS_LABEL, renameDiscussion, useDiscussionPosts } from '../discussions'
+import { useDiscussionComposer } from '../discussion-composer-drafts'
+import { messageTime, reasonText } from '../labels'
 import { setPreference, usePreferences } from '../preferences'
 import { ChatMarkdown } from './ChatMarkdown'
-import { sendsMessage } from './ChatComposer'
+import { DiscussionComposer, type DiscussionComposerHandle } from './DiscussionComposer'
 import { DiscussionDot } from './DiscussionActions'
 import { DiscussionRequests, openMember } from './AgentRequests'
-import { CloseIcon, EnterIcon, PlayIcon, StopIcon } from './icons'
+import { CloseIcon, PlayIcon, StopIcon } from './icons'
 import { DiscussionMemberMark } from './DiscussionMemberMark'
 import { ProjectPicker, projectNames } from './ProjectPicker'
 import { Spinner } from './Spinner'
 import { TitleEditor } from './TitleEditor'
-import { useDiscussionMentionMenu } from './DiscussionMentions'
 import { AddMemberButton } from './DiscussionMemberForm'
 import { ArchivedBar } from './ArchivedBar'
 import { CopyButton } from './CopyButton'
 import { ChatFind, useChatFindState } from './ChatFind'
-import { DiscussionAttachments, useDiscussionAttachments } from './DiscussionAttachments'
+import { DiscussionAttachments } from './DiscussionAttachments'
 import { askConfirm } from '../confirm-dialog'
-import { useVoiceInput } from '../voice/use-voice-input'
-import { VoiceErrorNotice, VoiceInputButton, VoicePreviewBar } from './VoiceInputButton'
 
 const ACTIONS: Array<{ action: DiscussionAction; label: string; hint: string }> = localized(() => ([
   { action: 'pause', label: t('DiscussionView.pause'), hint: t('DiscussionView.pauseAfterThisRoundFinishes') },
@@ -46,6 +42,11 @@ const RESEARCH_ACTIONS: Partial<Record<DiscussionAction, { label: string; hint: 
   conclude: { label: t('DiscussionView.reportNow'), hint: t('DiscussionView.reportNowHint') }
 }))
 
+// A free chat's one action; a summary is asked of a member by name.
+const FREE_ACTIONS: Partial<Record<DiscussionAction, { label: string; hint: string }>> = localized(() => ({
+  stop: { label: t('DiscussionView.stop'), hint: t('DiscussionView.freeStopHint') }
+}))
+
 const RESEARCH_STAGE: Record<'split' | 'research' | 'report', string> = localized(() => ({
   split: t('DiscussionView.researchSplit'),
   research: t('DiscussionView.researchResearch'),
@@ -59,17 +60,9 @@ const STAGE_LABEL: Record<'draft' | 'review' | 'revise' | 'final', (version: num
   final: (version: number) => t('DiscussionView.stageFinal', { version })
 }))
 
-// What the composer's next send is: more on the topic now discussed, or a new one.
-const SEND_MODES = localized(() => ([
-  { topic: false, label: t('DiscussionView.continueDiscussion'), hint: t('DiscussionView.addThoughtsOrQuestionsToTheCurrentTopic') },
-  { topic: true, label: t('DiscussionView.newTopic'), hint: t('DiscussionView.startANewTopicWithIndependentAnswersDiscussion') }
-] as const))
-
 const KIND_LABEL: Partial<Record<DiscussionPost['kind'], string>> = localized(() => ({ opening: t('DiscussionView.independentAnswer'), rebuttal: t('DiscussionView.response'), reply: t('DiscussionView.answerToYou'), summary: t('DiscussionView.summary') }))
 
-
-// What a summary sums up: the topic it closes, and in how many of that topic's rounds.
-type Topic = { text: string; rounds: number }
+const EMPTY_NAMES: readonly string[] = []
 
 // The summary as a task's details, for the conclusion to be carried out.
 async function taskFromSummary(discussion: Discussion, topic: string, summary: DiscussionPost): Promise<void> {
@@ -157,8 +150,9 @@ function MemberFace({ member, letter }: { member: DiscussionMember | undefined; 
   )
 }
 
-// chair: what to call the chair here, author in a review; null for anyone else.
-function PostHead({ post, member, chair, left }: { post: DiscussionPost; member: DiscussionMember | undefined; chair: string | null; left: boolean }) {
+// chair: what to call the chair here, author in a review; null for anyone else. A free chat's posts
+// are all answers, so only one to the user's @ says what it is.
+function PostHead({ post, member, chair, left, free = false }: { post: DiscussionPost; member: DiscussionMember | undefined; chair: string | null; left: boolean; free?: boolean }) {
   return (
     <div className="discussion-msg-head">
       <span className="discussion-msg-name">{member ? member.name : t('DiscussionView.removedMember')}</span>
@@ -166,7 +160,7 @@ function PostHead({ post, member, chair, left }: { post: DiscussionPost; member:
       {chair && <span className="discussion-tag" data-chair="">{chair}</span>}
       {post.stage === 'split' || post.stage === 'research' ? <span className="discussion-tag">{RESEARCH_STAGE[post.stage]}</span>
         : post.stage && post.stage !== 'final' ? <span className="discussion-tag">{STAGE_LABEL[post.stage](post.version ?? 1)}</span>
-        : KIND_LABEL[post.kind] && post.kind !== 'summary' && <span className="discussion-tag">{KIND_LABEL[post.kind]}</span>}
+        : KIND_LABEL[post.kind] && post.kind !== 'summary' && !(free && post.kind === 'rebuttal') && <span className="discussion-tag">{KIND_LABEL[post.kind]}</span>}
       {member?.model && <span>{member.model}</span>}
       <span className="discussion-msg-time">{messageTime(post.createdAt)}</span>
     </div>
@@ -180,22 +174,29 @@ function MentionedText({ text, names }: { text: string; names: readonly string[]
   return <>{text.split(pattern).map((part, index) => (tags.includes(part) ? <span key={index} className="discussion-at">{part}</span> : part))}</>
 }
 
-function UserPost({ text, names = [], markdown = false, attachments }: {
-  text: string; names?: readonly string[]; markdown?: boolean; attachments?: React.ComponentProps<typeof DiscussionAttachments>
+const UserPost = memo(function UserPost({ text, names = EMPTY_NAMES, markdown = false, discussionId, postId, images, files }: {
+  text: string
+  names?: readonly string[]
+  markdown?: boolean
+  discussionId?: string
+  postId?: string
+  images?: readonly ChatImage[]
+  files?: readonly DiscussionTextFile[]
 }) {
+  useLocale((state) => state.locale)
   return (
     <div className="discussion-msg" data-mine="">
       <span className="discussion-face discussion-face-me" aria-hidden="true">{t('DiscussionView.me')}</span>
       <div className="discussion-msg-body">
         <div className="discussion-bubble">
           {text && (markdown ? <ChatMarkdown text={text} /> : <MentionedText text={text} names={names} />)}
-          {attachments && <DiscussionAttachments {...attachments} />}
+          {discussionId && postId && <DiscussionAttachments id={discussionId} postId={postId} images={images} files={files} />}
         </div>
         <PostActions text={text} />
       </div>
     </div>
   )
-}
+})
 
 // A post that failed: the reason as the app words it, and what the agent said, where core kept it.
 function FailedPost({ error }: { error: string | null }) {
@@ -218,21 +219,42 @@ function PendingPost({ member }: { member: DiscussionMember | undefined }) {
 
 // One post, as a chat app lays a group out: a member's on the left, its face beside a bubble under
 // its name; the user's on the right; Antumi's own notes in the middle; the summary as a card.
-function Post({ post, discussion, topic, question }: { post: DiscussionPost; discussion: Discussion; topic: Topic; question?: DiscussionPost }) {
+const Post = memo(function Post({ post, discussion, memberNames, topicText, topicRounds, question }: {
+  post: DiscussionPost
+  discussion: Discussion
+  memberNames: readonly string[]
+  topicText: string
+  topicRounds: number
+  question?: DiscussionPost
+}) {
+  useLocale((state) => state.locale)
   if (post.kind === 'notice') return <p className="discussion-system">{post.text}</p>
   if (post.kind === 'user') {
-    return <UserPost text={post.text} attachments={{ ...post, id: discussion.id, postId: post.id }} names={discussion.members.map((member) => member.name)} />
+    return (
+      <UserPost
+        text={post.text}
+        names={memberNames}
+        discussionId={discussion.id}
+        postId={post.id}
+        images={post.images}
+        files={post.files}
+      />
+    )
   }
   // A member that has left still answers for what it said, under its name and letter.
   const current = discussion.members.find((each) => each.id === post.memberId)
   const member = current ?? discussion.formerMembers.find((each) => each.id === post.memberId)
   const summary = post.kind === 'summary' && post.state === 'done'
-  if (summary && post.stage === 'final' && discussion.format === 'review') return <FinalDraft post={post} discussion={discussion} member={member} topic={topic} />
+  const free = discussion.format === 'free'
+  if (summary && post.stage === 'final' && discussion.format === 'review') return <FinalDraft post={post} discussion={discussion} member={member} topicText={topicText} />
+  // A free chat member that had nothing to add takes one faint line.
+  if (free && post.skipped) return <p className="discussion-system">{t('DiscussionView.skipped', { name: member?.name ?? t('DiscussionView.removedMember') })}</p>
+  const chaired = member !== undefined && member.id === discussion.chairId && !free
   return (
     <article className="discussion-msg" data-kind={post.kind} data-state={post.state}>
       <MemberFace member={member} letter={post.memberId ? memberLetter(discussion, post.memberId) : null} />
       <div className="discussion-msg-body">
-        <PostHead post={post} member={member} chair={member !== undefined && member.id === discussion.chairId ? (discussion.format === 'review' ? t('DiscussionView.author') : t('DiscussionView.chair')) : null} left={member !== undefined && current === undefined} />
+        <PostHead post={post} member={member} chair={chaired ? (discussion.format === 'review' ? t('DiscussionView.author') : t('DiscussionView.chair')) : null} left={member !== undefined && current === undefined} free={free} />
         {summary ? (
           <div className="discussion-bubble discussion-summary">
             <div className="discussion-summary-head">{discussion.format === 'research' ? t('DiscussionView.researchReportTitle') : t('DiscussionView.discussionSummary')}</div>
@@ -240,10 +262,10 @@ function Post({ post, discussion, topic, question }: { post: DiscussionPost; dis
             <div className="discussion-summary-foot">
               {discussion.format === 'research'
                 ? <button type="button" className="link-button" onClick={() => openDiscussionDraftWith(discussion, t('DiscussionView.discussThisReportTopic', { text: post.text }), 'roundtable')}>{t('DiscussionView.discussThisReport')}</button>
-                : <span>{tr('DiscussionView.membersRounds', { value1: discussion.members.length, value2: topic.rounds })}</span>}
+                : free ? <span /> : <span>{tr('DiscussionView.membersRounds', { value1: discussion.members.length, value2: topicRounds })}</span>}
               <span className="discussion-summary-actions">
                 <DraftFromThis discussion={discussion} text={post.text} />
-                <button type="button" className="link-button" onClick={() => void taskFromSummary(discussion, topic.text, post)}>{t('DiscussionView.createTaskFromConclusions')}</button>
+                <button type="button" className="link-button" onClick={() => void taskFromSummary(discussion, topicText, post)}>{t('DiscussionView.createTaskFromConclusions')}</button>
               </span>
             </div>
           </div>
@@ -267,7 +289,7 @@ function Post({ post, discussion, topic, question }: { post: DiscussionPost; dis
       </div>
     </article>
   )
-}
+})
 
 // From a conclusion or a report to a document: the same members draft it in a review, where core
 // runs one.
@@ -281,7 +303,7 @@ function ReviewVerdict({ verdict, label }: { verdict: 'pass' | 'change'; label?:
 }
 
 // A review's end: the author's latest draft, whether every reviewer passed it, and what to do with it.
-function FinalDraft({ post, discussion, member, topic }: { post: DiscussionPost; discussion: Discussion; member: DiscussionMember | undefined; topic: Topic }) {
+function FinalDraft({ post, discussion, member, topicText }: { post: DiscussionPost; discussion: Discussion; member: DiscussionMember | undefined; topicText: string }) {
   const version = post.version ?? 1
   const reviewers = discussion.members.filter((each) => each.id !== discussion.chairId).length
   return (
@@ -298,7 +320,7 @@ function FinalDraft({ post, discussion, member, topic }: { post: DiscussionPost;
           <div className="discussion-summary-body"><ChatMarkdown text={post.text} /></div>
           <div className="discussion-summary-foot">
             <button type="button" className="link-button" onClick={() => openDiscussionDraftWith(discussion, t('DiscussionView.discussThisDraftTopic', { text: post.text }), 'roundtable')}>{t('DiscussionView.discussThisDraft')}</button>
-            <button type="button" className="link-button" onClick={() => void taskFromSummary(discussion, topic.text, post)}>{t('DiscussionView.createTaskFromDraft')}</button>
+            <button type="button" className="link-button" onClick={() => void taskFromSummary(discussion, topicText, post)}>{t('DiscussionView.createTaskFromDraft')}</button>
           </div>
         </div>
         <PostActions text={post.text} />
@@ -308,7 +330,8 @@ function FinalDraft({ post, discussion, member, topic }: { post: DiscussionPost;
 }
 
 // A review's steps, from the first draft to the final one, with where it stands now.
-function ReviewProgress({ discussion, posts }: { discussion: Discussion; posts: readonly DiscussionPost[] }) {
+const ReviewProgress = memo(function ReviewProgress({ discussion, posts }: { discussion: Discussion; posts: readonly DiscussionPost[] }) {
+  useLocale((state) => state.locale)
   const steps = reviewSteps(discussion, posts)
   const label = (step: ReviewStep) => step.stage === 'final' ? (step.version > 0 ? STAGE_LABEL.final(step.version) : t('DiscussionView.stageFinalTodo')) : STAGE_LABEL[step.stage](step.version)
   return (
@@ -323,10 +346,11 @@ function ReviewProgress({ discussion, posts }: { discussion: Discussion; posts: 
       ))}
     </ol>
   )
-}
+})
 
 // Research's three steps with how far each got.
-function ResearchProgress({ discussion, posts }: { discussion: Discussion; posts: readonly DiscussionPost[] }) {
+const ResearchProgress = memo(function ResearchProgress({ discussion, posts }: { discussion: Discussion; posts: readonly DiscussionPost[] }) {
+  useLocale((state) => state.locale)
   return (
     <ol className="discussion-steps" aria-label={t('DiscussionView.researchProgress')}>
       {researchSteps(discussion, posts).map((step) => (
@@ -338,15 +362,16 @@ function ResearchProgress({ discussion, posts }: { discussion: Discussion; posts
       ))}
     </ol>
   )
-}
+})
 
 // Research's posts by step: the split, the findings side by side as they were written each on
 // their own, then the report.
-function ResearchRounds({ discussion, posts }: { discussion: Discussion; posts: readonly DiscussionPost[] }) {
+const ResearchRounds = memo(function ResearchRounds({ discussion, posts }: { discussion: Discussion; posts: readonly DiscussionPost[] }) {
+  useLocale((state) => state.locale)
   const sideBySide = usePreferences((p) => p.discussionSideBySide)
+  const memberNames = useMemo(() => discussion.members.map((member) => member.name), [discussion.members])
   const rounds = new Map<number, DiscussionPost[]>()
   for (const post of posts) rounds.set(post.round, [...(rounds.get(post.round) ?? []), post])
-  const topic = { text: discussion.topic, rounds: 0 }
   return (
     <>
       {[...rounds].map(([round, list]) => {
@@ -362,24 +387,25 @@ function ResearchRounds({ discussion, posts }: { discussion: Discussion; posts: 
             )}</div>
             {findings.length > 0 && (
               <div className="discussion-openings" data-side-by-side={(sideBySide && findings.length > 1) || undefined}>
-                {findings.map((post) => <Post key={post.id} post={post} discussion={discussion} topic={topic} />)}
+                {findings.map((post) => <Post key={post.id} post={post} discussion={discussion} memberNames={memberNames} topicText={discussion.topic} topicRounds={0} />)}
               </div>
             )}
-            {rest.map((post) => <Post key={post.id} post={post} discussion={discussion} topic={topic} question={post.kind === 'reply' ? askedOf(posts, post) : undefined} />)}
+            {rest.map((post) => <Post key={post.id} post={post} discussion={discussion} memberNames={memberNames} topicText={discussion.topic} topicRounds={0} question={post.kind === 'reply' ? askedOf(posts, post) : undefined} />)}
           </section>
         )
       })}
     </>
   )
-}
+})
 
 // A review's posts by round, each opened by what the round is; reviews of one draft side by side,
 // as they were written each on their own.
-function ReviewRounds({ discussion, posts }: { discussion: Discussion; posts: readonly DiscussionPost[] }) {
+const ReviewRounds = memo(function ReviewRounds({ discussion, posts }: { discussion: Discussion; posts: readonly DiscussionPost[] }) {
+  useLocale((state) => state.locale)
   const sideBySide = usePreferences((p) => p.discussionSideBySide)
+  const memberNames = useMemo(() => discussion.members.map((member) => member.name), [discussion.members])
   const rounds = new Map<number, DiscussionPost[]>()
   for (const post of posts) rounds.set(post.round, [...(rounds.get(post.round) ?? []), post])
-  const topic = { text: discussion.topic, rounds: 0 }
   return (
     <>
       {[...rounds].map(([round, list]) => {
@@ -397,13 +423,13 @@ function ReviewRounds({ discussion, posts }: { discussion: Discussion; posts: re
             )}
             {reviews.length > 0 && (
               <div className="discussion-openings" data-side-by-side={(sideBySide && reviews.length > 1) || undefined}>
-                {reviews.map((post) => <Post key={post.id} post={post} discussion={discussion} topic={topic} />)}
+                {reviews.map((post) => <Post key={post.id} post={post} discussion={discussion} memberNames={memberNames} topicText={discussion.topic} topicRounds={0} />)}
               </div>
             )}
             {rest.map((post) => (
               <Fragment key={post.id}>
                 {post.stage === 'final' && <p className="discussion-system">{post.verdict === 'pass' ? t('DiscussionView.allPassedFinal', { version: post.version ?? 1 }) : t('DiscussionView.finalWithoutPass', { version: post.version ?? 1 })}</p>}
-                <Post post={post} discussion={discussion} topic={topic} question={post.kind === 'reply' ? askedOf(posts, post) : undefined} />
+                <Post post={post} discussion={discussion} memberNames={memberNames} topicText={discussion.topic} topicRounds={0} question={post.kind === 'reply' ? askedOf(posts, post) : undefined} />
               </Fragment>
             ))}
           </section>
@@ -411,7 +437,7 @@ function ReviewRounds({ discussion, posts }: { discussion: Discussion; posts: re
       })}
     </>
   )
-}
+})
 
 // Under a post, on hover as under a chat reply: copying what was said, as Markdown for a member's.
 function PostActions({ text }: { text: string }) {
@@ -427,8 +453,10 @@ function askedOf(posts: readonly DiscussionPost[], reply: DiscussionPost): Discu
 // Posts by round, each opened by a note in the middle. The first round's independent answers go one
 // after another, or side by side to compare them; the summary is announced by who gives it. A new
 // topic the user moved the group on to opens its first round, and its rounds count from there.
-function Rounds({ discussion, posts }: { discussion: Discussion; posts: readonly DiscussionPost[] }) {
+const Rounds = memo(function Rounds({ discussion, posts }: { discussion: Discussion; posts: readonly DiscussionPost[] }) {
+  useLocale((state) => state.locale)
   const sideBySide = usePreferences((p) => p.discussionSideBySide)
+  const memberNames = useMemo(() => discussion.members.map((member) => member.name), [discussion.members])
   const rounds = new Map<number, DiscussionPost[]>()
   for (const post of posts) rounds.set(post.round, [...(rounds.get(post.round) ?? []), post])
   const chair = discussion.members.find((member) => member.id === discussion.chairId)
@@ -439,7 +467,7 @@ function Rounds({ discussion, posts }: { discussion: Discussion; posts: readonly
         const moved = list.find((post) => post.topic)
         const since = moves.findLast((post) => post.round <= round)
         const shown = round - (since ? since.round - 1 : 0)
-        const topic = { text: currentTopic(discussion, since ? [since] : []), rounds: shown }
+        const topicText = currentTopic(discussion, since ? [since] : [])
         const openings = list.filter((post) => post.kind === 'opening')
         const rest = list.filter((post) => post.kind !== 'opening' && !post.topic)
         const what = openings.length > 0 ? t('DiscussionView.independentAnswersHiddenFromEachOther') : list.some((post) => post.kind === 'rebuttal') ? t('DiscussionView.mutualResponses') : null
@@ -447,7 +475,7 @@ function Rounds({ discussion, posts }: { discussion: Discussion; posts: readonly
           <section key={round} className="discussion-round" aria-label={round === 0 ? t('DiscussionView.opening') : t('DiscussionView.round', { shown: shown })}>
             {moved && <>
               <p className="discussion-system">{t('DiscussionView.newTopic')}</p>
-              <UserPost text={moved.text} markdown attachments={{ ...moved, id: discussion.id, postId: moved.id }} />
+              <UserPost text={moved.text} markdown discussionId={discussion.id} postId={moved.id} images={moved.images} files={moved.files} />
             </>}
             {round > 0 && (
               <div className="discussion-system">{tr('DiscussionView.round_897', { shown: shown, value2: what && ` · ${what}`, value3: openings.length > 1 && (
@@ -458,13 +486,13 @@ function Rounds({ discussion, posts }: { discussion: Discussion; posts: readonly
             )}
             {openings.length > 0 && (
               <div className="discussion-openings" data-side-by-side={(sideBySide && openings.length > 1) || undefined}>
-                {openings.map((post) => <Post key={post.id} post={post} discussion={discussion} topic={topic} />)}
+                {openings.map((post) => <Post key={post.id} post={post} discussion={discussion} memberNames={memberNames} topicText={topicText} topicRounds={shown} />)}
               </div>
             )}
             {rest.map((post) => (
               <Fragment key={post.id}>
                 {post.kind === 'summary' && <p className="discussion-system">{tr('DiscussionView.discussionEnded', { value1: chair ? t('DiscussionView.summary_901', { value1: chair.name }) : t('DiscussionView.summary') })}</p>}
-                <Post post={post} discussion={discussion} topic={topic} question={post.kind === 'reply' ? askedOf(posts, post) : undefined} />
+                <Post post={post} discussion={discussion} memberNames={memberNames} topicText={topicText} topicRounds={shown} question={post.kind === 'reply' ? askedOf(posts, post) : undefined} />
               </Fragment>
             ))}
           </section>
@@ -472,58 +500,48 @@ function Rounds({ discussion, posts }: { discussion: Discussion; posts: readonly
       })}
     </>
   )
-}
+})
+
+// A free chat's posts as they came, with no rounds to group them by.
+const FreeChat = memo(function FreeChat({ discussion, posts }: { discussion: Discussion; posts: readonly DiscussionPost[] }) {
+  useLocale((state) => state.locale)
+  const memberNames = useMemo(() => discussion.members.map((member) => member.name), [discussion.members])
+  return (
+    <>
+      {posts.map((post) => <Post key={post.id} post={post} discussion={discussion} memberNames={memberNames} topicText={discussion.topic} topicRounds={0} question={post.kind === 'reply' ? askedOf(posts, post) : undefined} />)}
+    </>
+  )
+})
 
 export function DiscussionView({ id }: { id: string }) {
   return <DiscussionViewBody key={id} id={id} />
 }
 
 function DiscussionViewBody({ id }: { id: string }) {
-  const sendLabel = useShortcutHint('send-message', t('ChatComposer.send'))
   const discussion = useCore((s) => s.discussions[id])
   const posts = useDiscussionPosts((all) => all[id])
   const width = usePreferences((s) => s.chatWidth)
   const typeface = useChatTypeface()
   const [renaming, setRenaming] = useState(false)
-  const draft = useDiscussionComposer((state) => state.drafts.get(id) ?? EMPTY_DISCUSSION_DRAFT)
   const sending = useDiscussionComposer((state) => state.sending.has(id))
-  const uploading = useDiscussionComposer((state) => state.uploading.has(id))
   const [acting, setActing] = useState(false)
   const busy = acting || sending
-  const { text, asTopic } = draft
-  const updateDraft = <Field extends keyof DiscussionComposerDraft>(field: Field, change: SetStateAction<DiscussionComposerDraft[Field]>) => {
-    if (!useCore.getState().discussions[id]) return
-    const current = discussionComposerDraft(id)
-    saveDiscussionComposerDraft(id, { ...current, [field]: typeof change === 'function' ? change(current[field]) : change })
-  }
-  const setText = (change: SetStateAction<string>) => updateDraft('text', change)
-  const input = useRef<HTMLTextAreaElement>(null)
-  const topicsSupported = useDiscussionTopicsSupported()
   const steps = stepwise(discussion?.format)
-  const sendAsTopic = asTopic && topicsSupported && !steps
-  const mentionMenu = useDiscussionMentionMenu({ text, setText, members: sendAsTopic ? [] : discussion?.members ?? [], input })
   // An archived group is read-only until it is taken out again.
   const archived = (discussion?.archivedAt ?? null) !== null
-  const voice = useVoiceInput({ textarea: input, setText, disabled: archived || busy, hidden: archived, resetKey: id })
-  const attachments = useDiscussionAttachments(busy || archived, {
-    images: draft.images,
-    files: draft.files,
-    setImages: (change) => updateDraft('images', change),
-    setFiles: (change) => updateDraft('files', change),
-    uploading,
-    upload: (run) => uploadDiscussionDraft(id, run)
-  })
   // Archived before it loaded is not archived just now.
   const membersEditable = useDiscussionMembersSupported() && !archived && !stepwise(discussion?.format)
   // A group begun without projects has none to change.
   const projectsEditable = useDiscussionProjectsSupported() && (discussion?.projectPaths.length ?? 0) > 0 && !archived
   const projectsBlocked = discussion ? checkEditDiscussionProjects(discussion) !== null : true
   const presetsSupported = useDiscussionPresetsSupported()
+  const composer = useRef<DiscussionComposerHandle>(null)
   const list = useRef<HTMLDivElement>(null)
   const view = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   const find = useChatFindState(id)
   const findOpened = useCallback(() => { pinned.current = false }, [])
+  const onBeforeSend = useCallback(() => { pinned.current = true }, [])
 
   useEffect(() => { if (!posts) void loadDiscussionPosts(id) }, [id, posts])
   // Follows new posts while the user is at the bottom; leaves them be once they scroll up.
@@ -533,34 +551,15 @@ function DiscussionViewBody({ id }: { id: string }) {
   }, [posts, find.open])
 
   if (!discussion) return null
-  const mentions = sendAsTopic ? [] : mentionedMembers(text, discussion.members)
-  const busyNamed = discussion.members.filter((member) => mentions.includes(member.id) && member.status !== 'idle')
-  const topicBlocked = checkNewDiscussionTopic(discussion) !== null
   const review = discussion.format === 'review'
   const research = discussion.format === 'research'
-  // In a review names wait until nothing is out, so no reviewer sees another's review.
-  const mentionBlocked = mentions.length > 0 && checkDiscussionMention(discussion) !== null
-  const canSend = !archived && !busy && !voice.active && !attachments.waiting && (!attachments.hasAttachments || attachments.enabled)
-    && (text.trim() !== '' || attachments.hasAttachments) && busyNamed.length === 0 && !mentionBlocked && !(sendAsTopic && topicBlocked)
+  const free = discussion.format === 'free'
   const chairId = discussion.chairId
 
   const act = async (action: DiscussionAction) => {
     setActing(true)
     await controlDiscussion(id, action)
     setActing(false)
-  }
-  const send = async () => {
-    if (!canSend) return
-    pinned.current = true
-    const said = text.trim()
-    await sendDiscussionDraft(id, draft, () => sendAsTopic
-      ? newDiscussionTopic(id, said, attachments.value)
-      : postToDiscussion(id, said, mentions, attachments.value))
-  }
-  const mention = (member: DiscussionMember) => {
-    const tag = `@${member.name} `
-    setText((current) => (current.includes(`@${member.name}`) ? current : `${tag}${current}`))
-    input.current?.focus()
   }
 
   return (
@@ -572,14 +571,14 @@ function DiscussionViewBody({ id }: { id: string }) {
             ? <TitleEditor title={discussion.title} label={t('DiscussionView.groupChatTitle')} onSave={(title) => void renameDiscussion(id, title)} onDone={() => setRenaming(false)} />
             : <button type="button" className="terminal-view-title conversation-title" title={t('ConversationView.clickToRename', { value1: discussion.title })} onClick={() => setRenaming(true)}>{discussion.title}</button>}
           <span className="muted">（{discussion.members.length}）</span>
-          {steps && <span className="discussion-format">{research ? t('discussionFormats.research') : t('discussionFormats.review')}</span>}
+          {(steps || free) && <span className="discussion-format">{free ? t('discussionFormats.free') : research ? t('discussionFormats.research') : t('discussionFormats.review')}</span>}
           <span className="muted">{discussionProgress(discussion)}</span>
           {!projectsEditable && discussion.projectPaths.length > 0 && <span className="muted" title={discussion.projectPaths.join('\n')}>{projectNames(discussion.projectPaths)}</span>}
           {discussion.anonymous && <span className="muted">{t('DiscussionView.anonymousPeerReview')}</span>}
           {archived && <span className="archived-tag">{t('ConversationList.archived')}</span>}
         </div>
         <div className="toolbar">
-          {ACTIONS.filter(({ action }) => !archived && checkDiscussionAction(discussion, action) === null).map((each) => ({ ...each, ...(review ? REVIEW_ACTIONS[each.action] : research ? RESEARCH_ACTIONS[each.action] : {}) })).map(({ action, label, hint }) => (
+          {ACTIONS.filter(({ action }) => !archived && checkDiscussionAction(discussion, action) === null).map((each) => ({ ...each, ...(review ? REVIEW_ACTIONS[each.action] : research ? RESEARCH_ACTIONS[each.action] : free ? FREE_ACTIONS[each.action] : {}) })).map(({ action, label, hint }) => (
             <button key={action} type="button" className="button discussion-action" data-tooltip={hint} disabled={busy} onClick={() => void act(action)}>
               {action === 'resume' && <PlayIcon />}
               {action === 'stop' && <StopIcon />}
@@ -606,9 +605,9 @@ function DiscussionViewBody({ id }: { id: string }) {
                 <MemberChip
                   key={member.id}
                   member={member}
-                  chair={member.id === chairId}
+                  chair={member.id === chairId && !free}
                   seat={review ? (member.id === chairId ? t('DiscussionView.author') : t('DiscussionView.reviewer')) : research ? (member.id === chairId ? t('DiscussionView.chair') : t('DiscussionView.researcher')) : null}
-                  onMention={archived ? null : () => mention(member)}
+                  onMention={archived ? null : () => composer.current?.mention(member)}
                   leaveBlocker={blocked === null || blocked === 'full' ? null : LEAVE_BLOCKER[blocked]}
                   onLeave={membersEditable ? () => void leave(discussion, member) : null}
                 />
@@ -636,81 +635,20 @@ function DiscussionViewBody({ id }: { id: string }) {
               pinned.current = !find.open && element.scrollHeight - element.scrollTop - element.clientHeight < 48
             }}
           >
-            <UserPost text={discussion.topic} markdown attachments={discussion.openingAttachments && { id, ...discussion.openingAttachments }} />
-            {posts ? review ? <ReviewRounds discussion={discussion} posts={posts} /> : research ? <ResearchRounds discussion={discussion} posts={posts} /> : <Rounds discussion={discussion} posts={posts} /> : <p className="muted">{tr('DiscussionView.loadingPosts', { value1: <Spinner /> })}</p>}
+            <UserPost
+              text={discussion.topic}
+              markdown
+              discussionId={id}
+              postId={discussion.openingAttachments?.postId}
+              images={discussion.openingAttachments?.images}
+              files={discussion.openingAttachments?.files}
+            />
+            {posts ? free ? <FreeChat discussion={discussion} posts={posts} /> : review ? <ReviewRounds discussion={discussion} posts={posts} /> : research ? <ResearchRounds discussion={discussion} posts={posts} /> : <Rounds discussion={discussion} posts={posts} /> : <p className="muted">{tr('DiscussionView.loadingPosts', { value1: <Spinner /> })}</p>}
           </div>
           <div className="chat-dock">
             {!archived && <DiscussionRequests discussion={discussion} />}
             {archived && <ArchivedBar what={t('DiscussionView.groupChat_910')} onRestore={() => archiveDiscussion(id, false)} />}
-            <div className="chat-input-card" data-working={busy || undefined} hidden={archived} {...attachments.handlers}>
-              {mentionMenu.menu}
-              {attachments.preview}
-              <textarea
-                ref={input}
-                className="chat-input"
-                rows={2}
-                value={text}
-                aria-label={t('DiscussionView.posts')}
-                placeholder={review
-                  ? discussion.state === 'done' || discussion.state === 'paused' ? t('DiscussionView.reviewComposerStopped') : t('DiscussionView.reviewComposerRunning')
-                  : research
-                  ? discussion.state === 'done' || discussion.state === 'paused' ? t('DiscussionView.researchComposerStopped') : t('DiscussionView.researchComposerRunning')
-                  : sendAsTopic
-                  ? t('DiscussionView.writeANewTopicIndependentAnswersUpTo', { value1: discussion.maxRounds })
-                  : discussion.state === 'done' || discussion.state === 'paused'
-                  ? t('DiscussionView.addThoughtsOrQuestionsForAnotherRoundMember')
-                  : t('DiscussionView.addANoteForEveryoneToSeeNext')}
-                {...mentionMenu.inputProps}
-                onChange={(event) => {
-                  setText(event.target.value)
-                  mentionMenu.track(event.target)
-                }}
-                onKeyDown={(event) => {
-                  if (voice.onKeyDown(event) || mentionMenu.onKeyDown(event)) return
-                  if (!sendsMessage(event)) return
-                  event.preventDefault()
-                  void send()
-                }}
-              />
-              <VoicePreviewBar voice={voice} />
-              <VoiceErrorNotice voice={voice} />
-              <div className="chat-options">
-                {attachments.picker}
-                {topicsSupported && !steps && (
-                  <div className="segmented discussion-send-mode" role="radiogroup" aria-label={t('DiscussionView.sentMessages')}>
-                    {SEND_MODES.map(({ topic, label, hint }) => {
-                      const blocked = topic && topicBlocked && !sendAsTopic
-                      return (
-                        <button
-                          key={label}
-                          type="button"
-                          role="radio"
-                          aria-checked={sendAsTopic === topic}
-                          aria-disabled={blocked || undefined}
-                          disabled={busy}
-                          data-tooltip={blocked ? t('DiscussionView.membersAreStillSpeakingPauseOrWaitUntil') : hint}
-                          onClick={() => {
-                            if (blocked) return
-                            updateDraft('asTopic', topic)
-                            input.current?.focus()
-                          }}
-                        >
-                          {label}
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
-                {sendAsTopic && topicBlocked && <span className="chat-options-note muted">{t('DiscussionView.membersAreStillSpeakingPauseOrWaitUntil_917')}</span>}
-                {mentionBlocked && <span className="chat-options-note muted">{t('DiscussionView.namesWaitForTheReview')}</span>}
-                {busyNamed.length > 0 && <span className="chat-options-note muted">{tr('DiscussionView.isStillSpeakingWaitBeforeAskingAgain', { value1: busyNamed.map((member) => member.name).join('、') })}</span>}
-                <span className="chat-dock-spacer" />
-                <VoiceInputButton voice={voice} />
-                <button type="button" className="chat-input-button" aria-label={sendLabel} data-tooltip={sendLabel} data-tooltip-side="top-end" disabled={!canSend} onClick={() => void send()}>
-                  <EnterIcon />
-                </button>
-              </div>
-            </div>
+            <DiscussionComposer ref={composer} id={id} discussion={discussion} archived={archived} busy={busy} onBeforeSend={onBeforeSend} />
           </div>
         </div>
       </div>

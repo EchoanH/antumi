@@ -38,7 +38,8 @@ export function fitMobileChatPage(page: ChatPage): ChatPage {
         available -= size
       }
       if (keepState) recent.push(state)
-      return { ...page, items: recent.reverse(), before: start > 0 ? stageId : page.before, truncated: true }
+      // Cut further than core's limit did: its resume no longer names where this page stops.
+      return { items: recent.reverse(), before: start > 0 ? stageId : page.before, truncated: true }
     }
     available -= bytes
     end = start

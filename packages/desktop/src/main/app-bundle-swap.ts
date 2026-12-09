@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { access, constants, mkdtemp, readdir, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -92,4 +92,32 @@ export async function leftovers(bundle: string): Promise<string[]> {
   return entries
     .filter((entry) => entry === `.${name}-update.app` || (entry.startsWith(`.${name}-previous-`) && entry.endsWith('.app')))
     .map((entry) => join(folder, entry))
+}
+
+// After the swap the app must start through LaunchServices, not app.relaunch(): a process the old
+// one starts stays attributed (TCC) to the renamed, soon trashed, old bundle, and so would the core
+// it starts, asking for folder access under both names in turn. A detached shell outlives this
+// process, waits up to 30 s for it to exit (the single-instance lock), then opens the new bundle.
+// Every value is a positional argument, never part of the script.
+const RELAUNCH_SCRIPT = [
+  'i=0',
+  'while kill -0 "$1" 2>/dev/null; do',
+  '  [ "$i" -ge 600 ] && exit 1',
+  '  i=$((i + 1))',
+  '  /bin/sleep 0.05',
+  'done',
+  'exec "$3" -n "$2"'
+].join('\n')
+
+export async function relaunchBundle(bundle: string, options: { pid?: number; open?: string } = {}): Promise<void> {
+  const child = spawn('/bin/sh', ['-c', RELAUNCH_SCRIPT, 'relaunch', String(options.pid ?? process.pid), bundle, options.open ?? '/usr/bin/open'], {
+    cwd: '/',
+    detached: true,
+    stdio: 'ignore'
+  })
+  await new Promise<void>((resolve, reject) => {
+    child.once('spawn', resolve)
+    child.once('error', reject)
+  })
+  child.unref()
 }

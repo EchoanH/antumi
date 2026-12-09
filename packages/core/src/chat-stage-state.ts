@@ -20,7 +20,13 @@ const INITIAL: StageStateFields = {
   commands: []
 }
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b)
+// Field by field: the model and command lists keep their identity between most records, and
+// serializing them on every record dominated replaying a long stage.
+const sameFields = (a: StageStateFields, b: StageStateFields) => {
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length && keys.every((key) => key in b && same(Reflect.get(a, key), Reflect.get(b, key)))
+}
 
 // A stage's options, progress and queue as one item the composer reads. Drivers change fields as
 // frames come in and publish once per record, so a burst of frames sends one update.
@@ -58,7 +64,7 @@ export class StageState {
   }
 
   publish(at: number): void {
-    if (this.published && same(this.published, this.fields)) return
+    if (this.published && sameFields(this.published, this.fields)) return
     this.published = this.fields
     this.items.put({ id: 'state', kind: 'state', ...this.fields }, at)
   }

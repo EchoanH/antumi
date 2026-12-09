@@ -794,10 +794,11 @@ export class AgentAccountStore {
       await this.serially(async () => {
         if (this.checkTokens.get(slot) !== token) return
         const latest = this.find(agent, id)
-        // Only the name changes, into the record as it stands: a rename made meanwhile stays, and a
-        // record removed meanwhile is not brought back.
+        // Only the name changes, into the record as it stands: a rename made meanwhile stays, a
+        // record removed meanwhile is not brought back, and the user's own account, never kept
+        // before, is kept from now on.
         if (!latest || latest.email === email) return
-        await this.write(this.saved.map((each) => (each.agent === agent && each.id === id ? { ...each, email } : each)))
+        await this.write(this.upsert({ ...latest, email }))
       }).catch(() => {})
     } else if (changed) {
       this.deps.changed(this.list())

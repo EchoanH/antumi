@@ -16,12 +16,13 @@ import {
   openDiscussionDraftPreset,
   useCore,
   useDiscussionFormatsSupported,
+  useDiscussionFreeSupported,
   useDiscussionModelProvidersSupported,
   useDiscussionProfilesSupported,
   useDiscussionRequirementsSupported
 } from '../core-store'
 import { timeAgo } from '../conversation-state'
-import { defaultRounds, DISCUSSION_FORMATS } from '../discussion-formats'
+import { availableFormats, defaultRounds, DISCUSSION_FORMATS } from '../discussion-formats'
 import { debateStances } from '../discussion-requirements'
 import {
   defaultMemberName,
@@ -116,7 +117,8 @@ export function PresetEditor({
   const requirementsSupported = useDiscussionRequirementsSupported()
   const profilesSupported = useDiscussionProfilesSupported()
   const profiles = useCore((state) => state.agentProfiles)
-  const available: readonly DiscussionFormat[] = formatsSupported ? ['roundtable', 'review', 'research'] : ['roundtable']
+  const freeSupported = useDiscussionFreeSupported()
+  const available = availableFormats({ formats: formatsSupported, free: freeSupported })
 
   const baseline = preset ?? seed
   const initialDraft = baseline
@@ -346,7 +348,7 @@ export function PresetEditor({
               order={{ count: members.length, onMove: (to) => moveMember(index, to) }}
               onChange={(next) => updateMember(index, next)}
               onRemove={() => removeMember(index)}
-              onChair={() => setChair(index)}
+              onChair={format === 'free' ? undefined : () => setChair(index)}
             />
           ))}
         </ul>
