@@ -1089,4 +1089,28 @@ describe('ChatHost', () => {
     await host.open(STAGE, sessionId, 0, true)
     expect(wire.stages(STAGE.conversationId)).toEqual([])
   })
+
+  it('preserves a null exit code when an intentional stop lands before attach finishes', async () => {
+    const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
+    const { sessionId } = await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: '/work/repo', env: {} })
+    const request = daemon.request
+    let releaseAttach!: () => void
+    const heldAttach = new Promise<void>((resolve) => { releaseAttach = resolve })
+    vi.spyOn(daemon, 'request').mockImplementation(async (method, params) => {
+      if (method === 'attach') await heldAttach
+      return request(method, params)
+    })
+
+    const session = daemon.sessions.get(sessionId)!
+    session.output = `${JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: 'antumi-init', response: { models: [] } } })}\n`
+    session.stderr = '[claude-code:unrecognized_model] {"model":"glm-5.3[1m]","query_source":"sdk"}\n'
+
+    const opening = host.open(STAGE, sessionId, 0, false)
+    host.handleExit(sessionId, null)
+    releaseAttach()
+    await opening
+
+    expect(ChatLog.of(root, STAGE.conversationId, STAGE.stageId).read().records.at(-1)).toMatchObject({ dir: 'exit', code: null })
+    expect(host.items(STAGE).filter((item) => item.kind === 'notice' && item.level === 'warning')).toEqual([])
+  })
 })

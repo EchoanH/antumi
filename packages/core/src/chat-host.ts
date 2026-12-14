@@ -88,7 +88,7 @@ type Live = ChatStage & {
   // Until the daemon's buffer has been read, live output waits here.
   attached: boolean
   queued: Array<{ offset: number; data: string }>
-  exitedEarly: { code: number } | null
+  exitedEarly: { code: number | null } | null
   stderr: string
   stderrHead: string
   // All the stderr seen since the process started; null for one core attached to partway.
@@ -343,7 +343,7 @@ export class ChatHost {
     if (!live) return
     // The attach reply may predate the exit; open() finishes the stage once it has the buffer.
     if (!live.attached) {
-      live.exitedEarly = { code: exitCode ?? -1 }
+      live.exitedEarly = { code: exitCode }
       return
     }
     this.end(live, exitCode)

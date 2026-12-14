@@ -2869,6 +2869,32 @@ describe('ConversationService', () => {
     expect((await service.stop(created.id)).lastExit).toMatchObject({ code: null })
   })
 
+  it('does not warn of an abnormal Claude exit when an intentional stop exits with code 1 and stderr (Windows taskkill)', async () => {
+    const created = await service.create('claude', [root])
+    await service.send(created.id, 'hello')
+    await settle()
+    const firstSession = created.sessionId!
+    service.handleStderr(firstSession, '[claude-code:unrecognized_model] {"model":"glm-5.3[1m]","query_source":"sdk"}\n')
+    daemon.exitOnKill = false
+    const stopping = service.stop(created.id)
+    while (!daemon.killed.some((entry) => entry.sessionId === firstSession)) await settle()
+    daemon.exit(firstSession, 1)
+    expect((await stopping).lastExit).toMatchObject({ code: null })
+    expect(service.chatPage(created.id).items.filter((item) => item.kind === 'notice' && item.level === 'warning')).toEqual([])
+
+    // An unexpected exit with code 1 and stderr still reports the warning.
+    daemon.exitOnKill = true
+    const resumed = await service.continue(created.id)
+    service.handleStderr(resumed.sessionId!, 'fatal error\n')
+    daemon.exit(resumed.sessionId!, 1)
+    expect(service.get(created.id).lastExit).toMatchObject({ code: 1 })
+    expect(service.chatPage(created.id).items).toContainEqual(expect.objectContaining({
+      kind: 'notice',
+      level: 'warning',
+      text: 'Claude Code 异常退出（code 1）：\nfatal error'
+    }))
+  })
+
   it('finds conversations by message text, once each, with the latest match', async () => {
     const first = await service.create('claude', [root])
     const second = await service.create('claude', [root])
