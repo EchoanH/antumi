@@ -258,6 +258,16 @@ type Pending = {
   agentId: string | null
 }
 
+// Claude Code's auto-mode classifier only runs on Claude models; custom gateways that map slots
+// to third-party models (e.g. glm-5.3[1m], deepseek-*) still report supportsAutoMode: true.
+const CLAUDE_MODEL = /(?:^|[./:-])claude(?:[-_.\s]|$)/i
+
+function modelSupportsAutoMode(row: ModelRow): boolean {
+  if (!row.supportsAutoMode) return false
+  if (!row.resolvedModel) return true
+  return CLAUDE_MODEL.test(parseClaudeModelId(row.resolvedModel).id)
+}
+
 function modelRows(value: unknown): ModelRow[] {
   return (Array.isArray(value) ? value : []).flatMap((row) => {
     const parsed = ModelRow.safeParse(row)
@@ -812,14 +822,14 @@ export class ClaudeStream implements ChatDriver {
       isDefault: defaultRow?.defaultValue != null
         ? row.value === defaultRow.defaultValue
         : row.resolvedModel != null && row.resolvedModel === defaultRow?.resolvedModel,
-      ...(row.supportsAutoMode ? { autoMode: true } : {})
+      ...(modelSupportsAutoMode(row) ? { autoMode: true } : {})
     }))
     const current = this.currentModel()
     // A listed model run with a 1M context shows beside it, so the picker names what runs.
     if (current && !models.some((model) => model.id === current.value)) {
       const listed = models.findIndex((model) => `${model.id}[1m]` === current.value)
       models.splice(listed + 1, 0, { id: current.value, label: current.displayName ?? current.value, description: current.description ?? null,
-        efforts: current.supportedEffortLevels ?? [], isDefault: false, ...(current.supportsAutoMode ? { autoMode: true } : {}), unlisted: true })
+        efforts: current.supportedEffortLevels ?? [], isDefault: false, ...(modelSupportsAutoMode(current) ? { autoMode: true } : {}), unlisted: true })
     }
     this.state.set({
       queued: this.queue.first,
@@ -841,7 +851,8 @@ export class ClaudeStream implements ChatDriver {
     if (this.options.planOnly) return ['plan']
     // A read-only worker keeps the mode it was given: planning would have it propose, not work.
     if (this.options.readOnly) return [this.options.preferred?.permissionMode ?? 'ask']
-    return ['ask', 'acceptEdits', 'plan', ...(this.currentModel()?.supportsAutoMode ? ['auto'] : []), ...(this.options.allowBypass ? ['bypass'] : [])]
+    const current = this.currentModel()
+    return ['ask', 'acceptEdits', 'plan', ...(current && modelSupportsAutoMode(current) ? ['auto'] : []), ...(this.options.allowBypass ? ['bypass'] : [])]
   }
 
   // The catalog row for the model the CLI says it runs, by alias or by the id an alias resolves to.
@@ -1291,7 +1302,10 @@ export class ClaudeStream implements ChatDriver {
       : result.is_error || (result.subtype && result.subtype !== 'success')
         ? 'failed'
         : 'completed'
-    const error = state === 'failed' ? (str(result.result) ?? result.errors?.join('\n') ?? result.subtype ?? null) : null
+    // Failed turns can carry a normal assistant reply in result.result alongside result.errors
+    // (e.g. Claude Code 2.1.337's [auto_mode_unchecked]); surface explicit errors first.
+    const errors = result.errors?.map((entry) => entry.trim()).filter(Boolean).join('\n') || null
+    const error = state === 'failed' ? (errors ?? str(result.result) ?? result.subtype ?? null) : null
     // A refusal alone is not enough: with extra usage on, the turn goes on past the limit.
     const said = state === 'failed' && error ? usageLimitText(error) : null
     const limit = state === 'failed' && (said || this.refused) ? { message: error, resetsAt: this.refused?.resetsAt ?? said?.resetsAt ?? null } : null

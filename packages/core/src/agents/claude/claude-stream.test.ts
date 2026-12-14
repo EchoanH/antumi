@@ -440,6 +440,27 @@ describe('ClaudeStream state', () => {
     expect(models.find((model) => model.id === 'haiku')?.autoMode).toBeUndefined()
   })
 
+  it('does not offer auto mode for non-Claude models mapped through a custom gateway', () => {
+    const gatewayInit: ChatRecord[] = [
+      { dir: 'out', at: 1, frame: { type: 'control_request', request_id: 'antumi-init', request: { subtype: 'initialize' } } },
+      { dir: 'in', at: 2, frame: { type: 'control_response', response: { subtype: 'success', request_id: 'antumi-init', response: {
+        current_permission_mode: 'default',
+        models: [
+          { value: 'default', resolvedModel: 'glm-5.3[1m]', displayName: 'Default', supportsAutoMode: true },
+          { value: 'opus', resolvedModel: 'glm-5.3[1m]', displayName: 'glm-5.3', supportsAutoMode: true },
+          { value: 'sonnet', resolvedModel: 'deepseek-v4.1-flash[1m]', displayName: 'deepseek-v4.1-flash', supportsAutoMode: true },
+          { value: 'fable', resolvedModel: 'us.anthropic.claude-fable-5-2-v1:0', displayName: 'Fable', supportsAutoMode: true }
+        ]
+      } } } },
+      { dir: 'in', at: 3, frame: { type: 'system', subtype: 'init', model: 'glm-5.3[1m]', permissionMode: 'default' } }
+    ]
+    const state = stateOf(replay(gatewayInit))
+    expect(state?.permissionModes).toEqual(['ask', 'acceptEdits', 'plan'])
+    expect(state?.models.find((model) => model.id === 'opus')?.autoMode).toBeUndefined()
+    expect(state?.models.find((model) => model.id === 'sonnet')?.autoMode).toBeUndefined()
+    expect(state?.models.find((model) => model.id === 'fable')?.autoMode).toBe(true)
+  })
+
   it('turns task tool calls into a checklist instead of tool cards', () => {
     const driver = replay(records)
     const items = driver.items.list()
@@ -807,6 +828,29 @@ describe('ClaudeStream commands', () => {
     expect(driver.items.get('a:req-3')).toMatchObject({ resolution: 'cancelled' })
     expect(driver.items.get('turn:ref-1')).toMatchObject({ state: 'interrupted' })
     expect(driver.activity()).toBe('idle')
+  })
+
+  it('surfaces result.errors ahead of result.result on failed turns such as auto_mode_unchecked', () => {
+    const driver = started()
+    driver.apply({ dir: 'out', at, frame: driver.send('run curl').wire, ref: 'ref-auto' })
+    driver.apply({ dir: 'in', at, frame: { type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'Done' }] } } })
+    driver.apply({ dir: 'in', at, frame: {
+      type: 'result',
+      subtype: 'success',
+      is_error: true,
+      result: 'Done',
+      errors: ['Auto mode could not check some actions Claude tried, so they did not run: Bash. To run them, use another permission mode. [auto_mode_unchecked]'],
+      duration_ms: 42
+    } })
+    expect(driver.items.get('turn:ref-auto')).toMatchObject({
+      state: 'failed',
+      error: 'Auto mode could not check some actions Claude tried, so they did not run: Bash. To run them, use another permission mode. [auto_mode_unchecked]'
+    })
+
+    // Without result.errors, result.result remains the failure message.
+    driver.apply({ dir: 'out', at, frame: driver.send('retry').wire, ref: 'ref-plain' })
+    driver.apply({ dir: 'in', at, frame: { type: 'result', subtype: 'error_during_execution', is_error: true, result: 'Invalid API key', duration_ms: 10 } })
+    expect(driver.items.get('turn:ref-plain')).toMatchObject({ state: 'failed', error: 'Invalid API key' })
   })
   it('shows an image as its bytes before the text, and logs the message without them', () => {
     const driver = started()
