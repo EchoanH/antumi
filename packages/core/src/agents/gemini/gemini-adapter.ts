@@ -33,7 +33,7 @@ export const gemini: AgentAdapter = {
   // Gemini 0.66.0 streams history after acknowledging load, with no end marker (#29707).
   session: { preassignedId: false, folderBound: true, nativeFork: 'none', nativeResume: false },
   startTimeoutMs: 60_000, mcpApproval: 'antumi',
-  catalog: geminiCatalog, detect: detectGemini, signedIn: geminiSignedIn, usage: readGeminiUsage,
+  catalog: geminiCatalog, detect: detectGemini, detectChecksDefaultSignIn: true, signedIn: geminiSignedIn, usage: readGeminiUsage,
   installation: geminiInstallation, installWithoutApplication: true,
   launch: {
     mcp: (server, stage) => {

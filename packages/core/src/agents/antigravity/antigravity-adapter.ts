@@ -114,6 +114,7 @@ export const antigravity: AgentAdapter = {
   mcpApproval: 'antumi',
   catalog: antigravityCatalog,
   detect: detectAntigravityRuntime,
+  detectChecksDefaultSignIn: true,
   usage: readAntigravityUsage,
   accounts: antigravityAccounts,
   signedIn: (home) => antigravityAccountSignedIn(home),

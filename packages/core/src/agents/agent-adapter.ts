@@ -285,6 +285,10 @@ export interface AgentAdapter {
   readonly discoversCommands?: boolean
   // How the environment check finds it; without it, its kind on PATH, asked for --version.
   detect?(pathEnv: string, platform: NodeJS.Platform): Promise<AgentDetection>
+  // Opt-in when detect() and signedIn(undefined) read the exact same default-account sign-in state,
+  // so environment checks can reuse detect()'s non-null answer instead of probing twice. Leave unset
+  // if detect() and signedIn() read different sources (such as TRAE) or for new unverified adapters.
+  readonly detectChecksDefaultSignIn?: true
   // null: it could not tell.
   signedIn?(home?: string): Promise<boolean | null>
   // The CLI's native authentication, where its origin can be identified without exposing keys.

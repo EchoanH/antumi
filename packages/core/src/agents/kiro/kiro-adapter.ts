@@ -49,6 +49,7 @@ export const kiro: AgentAdapter = {
   transcripts: kiroTranscripts(),
   catalog: kiroCatalog,
   detect: (pathEnv, platform) => detectKiroCli(pathEnv, platform),
+  detectChecksDefaultSignIn: true,
   signedIn: () => kiroSignedIn(),
   installation: (platform) => kiroInstallation(platform),
   installWithoutApplication: true,

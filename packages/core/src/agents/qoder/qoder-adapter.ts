@@ -66,6 +66,7 @@ export function createQoderAdapter(variant: QoderVariant): AgentAdapter {
     mcpApproval: 'antumi',
     catalog: (cwd, account, isolatedHistory) => qoderCatalog(variant, cwd, account, isolatedHistory),
     detect: (pathEnv, platform) => detectQoderCli(variant, pathEnv, platform),
+    detectChecksDefaultSignIn: true,
     signedIn: (home) => qoderSignedIn(variant, home),
     accounts: createQoderAccounts(variant),
     installation: (platform) => qoderInstallation(variant, platform),

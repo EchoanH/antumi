@@ -381,15 +381,16 @@ export class AgentAccountStore {
       const id = this.activeOf(agent)
       const slot = key(agent, id)
       if (this.find(agent, id)?.edition) return Boolean(this.deps.credentials?.get(KEY_CREDENTIAL, keyInstance(agent, id))) || this.browserLoginGood(agent, id)
-      // Environment detection already probed the default home; avoid spawning the CLI a second time
-      // when the active account is still the default slot.
-      if (id === DEFAULT_ACCOUNT && defaultSignedIn != null) return defaultSignedIn
+      // Reuse environment detection's default-home result only when the adapter declares that
+      // detect() and signedIn(undefined) read the exact same login state; never short-circuit
+      // managed non-default accounts or adapters with distinct auth sources (such as TRAE).
+      if (id === DEFAULT_ACCOUNT && defaultSignedIn != null && adapter.detectChecksDefaultSignIn) return defaultSignedIn
       const running = this.initialInFlight.get(slot)
       if (running && this.checkTokens.get(slot) === running.token) return running.promise
       if (this.authStates.get(slot) === 'checking') return this.check(agent, id, undefined, 'initial')
       return adapter.signedIn ? adapter.signedIn(this.home(agent, id)) : null
     }
-    if (defaultSignedIn != null) return defaultSignedIn
+    if (defaultSignedIn != null && adapter.detectChecksDefaultSignIn) return defaultSignedIn
     return adapter.signedIn ? adapter.signedIn(undefined) : null
   }
 
@@ -1012,6 +1013,7 @@ export class AgentAccountStore {
       this.checkTokens.delete(key(agent, id))
       if ((this.signedIn.get(key(agent, id)) && !duplicate) || this.activeLogins.has(key(agent, id)) || this.deps.inUse?.(agent, id)) return false
       const home = this.home(agent, id)!
+      if (this.active[agent] === id || this.pendingSwitchFrom.get(agent)?.spent === id) this.pendingSwitchFrom.delete(agent)
       if (this.active[agent] === id) this.active = Object.fromEntries(Object.entries(this.active).filter(([kind]) => kind !== agent))
       await this.write(this.saved.filter((each) => !(each.agent === agent && each.id === id)))
       for (const name of await readdir(home).catch(() => [])) {
@@ -1079,6 +1081,7 @@ export class AgentAccountStore {
       })
       await accounts.beforeRemove?.(home)
       const active = { ...this.active }
+      if (active[agent] === id || this.pendingSwitchFrom.get(agent)?.spent === id) this.pendingSwitchFrom.delete(agent)
       if (active[agent] === id) delete active[agent]
       this.active = active
       await this.write(this.saved.filter((each) => !(each.agent === agent && each.id === id)))
@@ -1105,6 +1108,9 @@ export class AgentAccountStore {
 
   // Takes effect at once, for whatever starts next; the file follows.
   private setActive(agent: AgentKind, id: string): Promise<void> {
+    // Clear any deferred auto-switch synchronously before persistence so an in-flight write
+    // cannot erase a newer limit event recorded on the newly activated account.
+    this.pendingSwitchFrom.delete(agent)
     if (this.activeOf(agent) === id) return Promise.resolve()
     this.active = { ...this.active, [agent]: id }
     return this.serially(() => this.write(this.saved))
@@ -1113,6 +1119,7 @@ export class AgentAccountStore {
   async setAutoSwitch(autoSwitch: boolean): Promise<AgentAccounts> {
     return this.serially(async () => {
       this.autoSwitch = autoSwitch
+      if (!autoSwitch) this.pendingSwitchFrom.clear()
       await this.write(this.saved)
       return this.list()
     })
@@ -1128,7 +1135,8 @@ export class AgentAccountStore {
     if (!this.autoSwitch || !accountsSupported(agent)) return null
     const current = this.activeOf(agent)
     if (current !== spent && quotaVerdict(accountUsage(usage, agent, current), now).state !== 'exhausted') {
-      this.pendingSwitchFrom.delete(agent)
+      const pending = this.pendingSwitchFrom.get(agent)
+      if (pending && pending.spent !== current) this.pendingSwitchFrom.delete(agent)
       return current
     }
     this.spentAt.set(key(agent, spent), now)
@@ -1136,12 +1144,17 @@ export class AgentAccountStore {
     const next = pickAccount(longestRested, usage, agent, spent, now)
     if (!next) {
       // Remember the limit event if other slots are still verifying so observeUsage() can switch
-      // as soon as their initial check completes.
-      if (this.hasCheckingAccounts(agent)) this.pendingSwitchFrom.set(agent, { spent, now })
-      else this.pendingSwitchFrom.delete(agent)
+      // as soon as their initial check completes. Only record it when the limit hit belonged to
+      // the currently active account: a late event for an older account must not fabricate a
+      // pending switch on `current` if `current`'s quota recovers before checking finishes.
+      if (this.hasCheckingAccounts(agent)) {
+        if (current === spent) this.pendingSwitchFrom.set(agent, { spent, now })
+        else if (this.pendingSwitchFrom.get(agent)?.spent !== current) this.pendingSwitchFrom.delete(agent)
+      } else {
+        this.pendingSwitchFrom.delete(agent)
+      }
       return null
     }
-    this.pendingSwitchFrom.delete(agent)
     this.setActive(agent, next.id).catch((error: unknown) => console.error('[antumi-core] cannot save the active account', error))
     return next.id
   }
@@ -1152,8 +1165,10 @@ export class AgentAccountStore {
     for (const agent of AGENT_KINDS.filter(accountsSupported)) {
       const current = this.activeOf(agent)
       const pending = this.pendingSwitchFrom.get(agent)
-      if (pending && pending.spent === current) {
-        if (this.switchFrom(agent, pending.spent, usage, now)) {
+      if (pending) {
+        if (pending.spent !== current) {
+          this.pendingSwitchFrom.delete(agent)
+        } else if (this.switchFrom(agent, pending.spent, usage, now)) {
           this.deps.quotaRestored?.(agent)
           continue
         }

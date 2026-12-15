@@ -38,8 +38,8 @@ export function workbuddyInstallation(platform: NodeJS.Platform): AgentCliInstal
 // WorkBuddy is CodeBuddy Code under its own name: the same command, folders, sessions and API-key accounts, a dialect that
 // reads each model's credit multiplier, and the words of an account out of credits.
 // What of CodeBuddy's adapter is CodeBuddy's own and not WorkBuddy's: the sessions its terminal kept, and the sign-in it
-// reads (one for the whole machine, CodeBuddy's). Left out here, so neither is taken for WorkBuddy's.
-const { transcripts: _terminalSessions, signedIn: _codebuddySignIn, ...shared } = codebuddy
+// reads (one for the whole machine, CodeBuddy's) along with its detect-sign-in shortcut. Left out here, so none is taken for WorkBuddy's.
+const { transcripts: _terminalSessions, signedIn: _codebuddySignIn, detectChecksDefaultSignIn: _codebuddyDetectSignIn, ...shared } = codebuddy
 
 // The same folders and API keys as CodeBuddy's, and the login of the WorkBuddy account run on as WorkBuddy's own app does: its access
 // token as the agent's auth token, no key, and the app's own client headers. The agent sends its own User-Agent; that one is left alone.

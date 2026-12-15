@@ -68,6 +68,7 @@ export const raccoon: AgentAdapter = {
     }
   },
   detect: detectRaccoon,
+  detectChecksDefaultSignIn: true,
   signedIn: () => raccoonSignedIn(),
   launch: {
     mcp: (server) => server,
