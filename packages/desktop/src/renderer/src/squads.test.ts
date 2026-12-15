@@ -203,6 +203,29 @@ describe('development squad user paths', () => {
     expect(panel('review')).not.toContain('更换模型')
     expect(panel('cancelled')).not.toContain('更换模型')
   })
+  it('shows agentDefaultModels for unpicked squad run members on own account and isolates providers', () => {
+    const rpc: RpcConnection = { ...createRpcClient(() => {}), features: ['squads', 'squad-member-model-switch'], close: () => {}, closed: new Promise(() => {}) }
+    const routedSquad = Squad.parse({
+      ...squad,
+      members: [
+        { id: id(1), name: 'Lead', agent: 'claude', capability: 'readOnly' },
+        { id: id(2), name: 'Build', agent: 'codex', capability: 'develop', role: 'implement and test', modelProvider: 'gw' }
+      ]
+    })
+    useCore.setState({
+      rpc,
+      chatSettings: {
+        promptSuggestions: true,
+        agentDefaultModels: {
+          claude: { model: 'opus', effort: 'high' },
+          codex: { model: 'gpt-6.3-astra', effort: 'low' }
+        }
+      }
+    })
+    const html = renderToStaticMarkup(createElement(SquadWorkPanel, { runs: [{ ...run, squad: routedSquad }], onConversation: () => {} }))
+    expect(html).toContain('opus · 高')
+    expect(html).not.toContain('gpt-6.3-astra')
+  })
   it('routes member approvals to the task and opens the exact member conversation', () => {
     const snapshot = { tasks: { [task.id]: task }, conversations: { [conversation.id]: conversation }, squadRuns: { [run.id]: run }, unseen: {} }
     const items = actionableItems(snapshot)

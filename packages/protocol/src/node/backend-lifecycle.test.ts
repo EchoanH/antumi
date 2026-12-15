@@ -5,7 +5,7 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { backendToStart, coreGone, daemonPresence, daemonToStart, installBlockers, retireOldDaemon, runningCore, stopBackendForInstall } from './backend-lifecycle'
+import { backendToStart, coreGone, daemonPresence, daemonToStart, installBlockers, isProcessAlive, probeCore, retireOldDaemon, runningCore, stopBackendForInstall } from './backend-lifecycle'
 import { writeCoreEndpoint } from './core-endpoint'
 import { antumiPaths } from './paths'
 
@@ -448,5 +448,37 @@ describe('stopping confirmed sessions for an update', () => {
       await fakeDaemon({ version: APP })
       expect(await installBlockers(home)).toBeNull()
     })
+  })
+})
+
+describe('core endpoint liveness and stale PID handling', () => {
+  it('short-circuits runningCore, coreGone, and probeCore when core.json names a dead PID without probing TCP, and distinguishes PID reuse', async () => {
+    const { proc, pid: deadPid } = await child()
+    proc.kill('SIGKILL')
+    await once(proc, 'exit')
+    expect(isProcessAlive(deadPid)).toBe(false)
+    expect(isProcessAlive(process.pid)).toBe(true)
+    expect(isProcessAlive(0)).toBe(false)
+
+    // Stale core.json with a dead PID returns null / gone / dead-pid immediately with zero TCP probes.
+    await fakeCore(APP, deadPid, false)
+    const connectSpy = vi.spyOn(net, 'connect')
+    expect(await runningCore(home)).toBeNull()
+    expect(await coreGone(home)).toBe(true)
+    expect(await probeCore(home)).toMatchObject({ state: 'dead-pid', endpoint: { pid: deadPid } })
+    expect(connectSpy).not.toHaveBeenCalled()
+    connectSpy.mockRestore()
+
+    // PID reuse: alive PID with a closed port must STILL be rejected by runningCore() and flagged refused-live-pid.
+    await fakeCore(APP, process.pid, false)
+    expect(await runningCore(home)).toBeNull()
+    expect(await coreGone(home)).toBe(false)
+    expect(await probeCore(home)).toMatchObject({ state: 'refused-live-pid', endpoint: { pid: process.pid } })
+
+    // Live PID + listening port is accepted.
+    await fakeCore(APP, process.pid, true)
+    expect(await runningCore(home)).toMatchObject({ pid: process.pid, version: APP })
+    expect(await coreGone(home)).toBe(false)
+    expect(await probeCore(home)).toMatchObject({ state: 'reachable', endpoint: { pid: process.pid } })
   })
 })

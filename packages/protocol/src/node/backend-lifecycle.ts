@@ -35,9 +35,14 @@ function reachable(port: number): Promise<boolean> {
 }
 
 // The core serving this home, if one answers on its port.
+// Skip the TCP probe when core.json's PID is definitively dead (ESRCH) so cold start does not
+// stall on a stale port timeout on Windows; a live PID alone is never trusted (PID reuse), so
+// TCP reachability is still required whenever the PID exists.
 export async function runningCore(home?: string): Promise<CoreEndpoint | null> {
   const endpoint = await readCoreEndpoint(home)
-  return endpoint !== null && (await reachable(endpoint.port)) ? endpoint : null
+  if (endpoint === null) return null
+  if (endpoint.pid > 0 && !isProcessAlive(endpoint.pid)) return null
+  return (await reachable(endpoint.port)) ? endpoint : null
 }
 
 function refuses(port: number): Promise<boolean> {
@@ -53,12 +58,64 @@ function refuses(port: number): Promise<boolean> {
   })
 }
 
-// Whether this home's core is shown to be gone while an app runs: no core.json, or a port that
-// refuses connections with the process that wrote it ended too (killed outright, it leaves the
-// file). A timeout, or a core still shutting down, proves nothing.
+export type CoreProbeStatus =
+  | { state: 'missing' }
+  | { state: 'dead-pid'; endpoint: CoreEndpoint }
+  | { state: 'reachable'; endpoint: CoreEndpoint }
+  | { state: 'refused-live-pid'; endpoint: CoreEndpoint }
+  | { state: 'unknown'; endpoint: CoreEndpoint }
+
+// Probes the recorded core endpoint, distinguishing missing/dead-PID/reachable/actively-refused
+// from timeouts or unknown errors. A dead PID (ESRCH) skips the TCP probe so Windows cold start
+// never stalls on a stale port; a live PID is always checked over TCP to handle PID reuse.
+export async function probeCore(home?: string): Promise<CoreProbeStatus> {
+  const endpoint = await readCoreEndpoint(home)
+  if (endpoint === null) return { state: 'missing' }
+  if (endpoint.pid > 0 && !isProcessAlive(endpoint.pid)) {
+    const latest = await readCoreEndpoint(home)
+    if (latest === null) return { state: 'missing' }
+    if (latest.pid !== endpoint.pid || latest.port !== endpoint.port || latest.token !== endpoint.token) {
+      if (latest.pid > 0 && !isProcessAlive(latest.pid)) return { state: 'dead-pid', endpoint: latest }
+      return (await reachable(latest.port)) ? { state: 'reachable', endpoint: latest } : { state: 'unknown', endpoint: latest }
+    }
+    return { state: 'dead-pid', endpoint }
+  }
+  const outcome = await probePort(endpoint.port)
+  if (outcome === 'connected') return { state: 'reachable', endpoint }
+  if (outcome === 'refused') return { state: 'refused-live-pid', endpoint }
+  return { state: 'unknown', endpoint }
+}
+
+function probePort(port: number): Promise<'connected' | 'refused' | 'unknown'> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ port, host: '127.0.0.1' })
+    const settle = (outcome: 'connected' | 'refused' | 'unknown') => {
+      socket.destroy()
+      resolve(outcome)
+    }
+    socket.setTimeout(2000, () => settle('unknown'))
+    socket.once('connect', () => settle('connected'))
+    socket.once('error', (error) => settle('code' in error && error.code === 'ECONNREFUSED' ? 'refused' : 'unknown'))
+  })
+}
+
+// Whether this home's core is shown to be gone while an app runs: no core.json, its recorded
+// process has exited (ESRCH) without a newer core replacing the file, or (when no PID was kept)
+// its port actively refuses connections. A live PID or a timeout proves nothing on a single check.
 export async function coreGone(home?: string): Promise<boolean> {
   const endpoint = await readCoreEndpoint(home)
-  return endpoint === null || ((await refuses(endpoint.port)) && !alive(endpoint.pid))
+  if (endpoint === null) return true
+  if (endpoint.pid > 0) {
+    if (isProcessAlive(endpoint.pid)) return false
+    // Guard against the race where a newly started core replaced core.json just as the old PID exited.
+    const latest = await readCoreEndpoint(home)
+    if (latest === null) return true
+    if (latest.pid !== endpoint.pid || latest.port !== endpoint.port || latest.token !== endpoint.token) {
+      return latest.pid > 0 ? !isProcessAlive(latest.pid) : await refuses(latest.port)
+    }
+    return true
+  }
+  return await refuses(endpoint.port)
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -133,13 +190,15 @@ async function retireCore(endpoint: CoreEndpoint, version: string): Promise<bool
   try {
     process.kill(endpoint.pid, 'SIGTERM')
   } catch {
-    return !alive(endpoint.pid)
+    return !isProcessAlive(endpoint.pid)
   }
   return exited(endpoint.pid)
 }
 
 // Whether a process still exists: only ESRCH says it does not (EPERM is one of someone else's).
-function alive(pid: number): boolean {
+// Non-positive PIDs are never considered alive (on POSIX pid 0 targets the process group).
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
   try {
     process.kill(pid, 0)
     return true
@@ -150,8 +209,8 @@ function alive(pid: number): boolean {
 
 async function exited(pid: number, ms = 10_000): Promise<boolean> {
   const until = Date.now() + ms
-  while (Date.now() < until && alive(pid)) await sleep(200)
-  return !alive(pid)
+  while (Date.now() < until && isProcessAlive(pid)) await sleep(200)
+  return !isProcessAlive(pid)
 }
 
 // Whether an app of this version starts a daemon: an older one left, or none runs at all (it
@@ -244,7 +303,7 @@ export async function stopBackendForInstall(version: string, home?: string, conf
     if (!gone) return { stopped: false, blockers: null, process: 'daemon' }
   }
   const core = await readCoreEndpoint(home)
-  if (core && alive(core.pid) && (!(await reachable(core.port)) || !(await retireCore(core, version)))) {
+  if (core && isProcessAlive(core.pid) && (!(await reachable(core.port)) || !(await retireCore(core, version)))) {
     return { stopped: false, blockers: null, process: 'core' }
   }
   return { stopped: true }
