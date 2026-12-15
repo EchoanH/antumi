@@ -5,11 +5,13 @@ import { newConversationFrom, sendToNewConversation } from './components/Convers
 import { useConfirmDialog } from './confirm-dialog'
 import { closeTerminal, openTerminal, refreshAttentionSummaries, retryChatSettings, retryEnvironment, startCoreConnection, useCore } from './core-store'
 
+import { resolveCoreEndpoint } from './core-endpoint'
+
 vi.mock('@antumi/protocol', async (original) => ({
   ...await original<typeof import('@antumi/protocol')>(),
   connectRpc: vi.fn()
 }))
-vi.mock('./core-endpoint', () => ({ resolveCoreEndpoint: async () => ({ port: 1, token: 'test' }) }))
+vi.mock('./core-endpoint', () => ({ resolveCoreEndpoint: vi.fn(async () => ({ port: 1, token: 'test', pid: 1, protocolVersion: 20 })) }))
 
 import { inboxKey } from './source-inboxes'
 
@@ -65,6 +67,8 @@ describe('core connection startup', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.mocked(connectRpc).mockReset()
+    vi.mocked(resolveCoreEndpoint).mockReset()
+    vi.mocked(resolveCoreEndpoint).mockResolvedValue({ port: 1, token: 'test', pid: 1, protocolVersion: 20 })
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     useCore.setState(useCore.getInitialState(), true)
   })
@@ -72,6 +76,7 @@ describe('core connection startup', () => {
     vi.clearAllTimers()
     vi.useRealTimers()
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it.each(['tasks.list', 'conversations.list'])('reconnects when %s never replies', async (method) => {
@@ -582,5 +587,170 @@ describe('core connection startup', () => {
     const expected = action === 'close-after-list' ? [] : [terminal]
     expect(useCore.getState().terminals).toEqual(expected)
     expect(useCore.getState().activeTerminalId).toBe(expected[0]?.id ?? null)
+  })
+
+  describe('core-ready IPC wakeup and reconnect', () => {
+    function installCoreReadyBridge() {
+      const listeners = new Set<(endpoint: unknown) => void>()
+      vi.stubGlobal('window', {
+        antumi: {
+          onCoreReady: (listener: (endpoint: unknown) => void) => {
+            listeners.add(listener)
+            return () => listeners.delete(listener)
+          }
+        }
+      })
+      return {
+        emit: (endpoint: unknown) => { for (const listener of [...listeners]) listener(endpoint) },
+        count: () => listeners.size
+      }
+    }
+
+    it('interrupts waiting-for-core and exponential backoff immediately on core-ready and resets retry backoff', async () => {
+      const bridge = installCoreReadyBridge()
+      const endpointV2 = { port: 2222, token: 'fresh', pid: 200, protocolVersion: 20 }
+      vi.mocked(resolveCoreEndpoint)
+        .mockResolvedValueOnce(null) // initial waiting-for-core
+        .mockResolvedValueOnce({ port: 1111, token: 'stale', pid: 100, protocolVersion: 20 }) // fails -> 1s backoff
+        .mockResolvedValueOnce({ port: 1111, token: 'stale', pid: 100, protocolVersion: 20 }) // fails -> 2s backoff
+        .mockResolvedValue(endpointV2)
+      const liveRpc = core()
+      vi.mocked(connectRpc)
+        .mockRejectedValueOnce(new Error('cannot connect'))
+        .mockRejectedValueOnce(new Error('cannot connect'))
+        .mockResolvedValueOnce(liveRpc)
+
+      startCoreConnection()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(useCore.getState().connection).toBe('waiting-for-core')
+
+      // Wake out of waiting-for-core immediately (no 1000ms wait).
+      bridge.emit(endpointV2)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(connectRpc).toHaveBeenCalledTimes(1)
+
+      // Let 1s backoff expire naturally without IPC wakeup -> hits 2nd failure (2s backoff).
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(connectRpc).toHaveBeenCalledTimes(2)
+
+      // Advance only 100ms into the 2s backoff, then fire core-ready: must reconnect IMMEDIATELY.
+      await vi.advanceTimersByTimeAsync(100)
+      expect(connectRpc).toHaveBeenCalledTimes(2)
+      bridge.emit(endpointV2)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(connectRpc).toHaveBeenCalledTimes(3)
+      expect(connectRpc).toHaveBeenLastCalledWith('ws://127.0.0.1:2222/?token=fresh')
+      expect(useCore.getState()).toMatchObject({ connection: 'connected', rpc: liveRpc })
+    })
+
+    it('aborts an in-flight connectRpc to a stale endpoint (PID reuse) when core-ready announces a newer endpoint', async () => {
+      const bridge = installCoreReadyBridge()
+      const stale = { port: 3333, token: 'old', pid: 300, protocolVersion: 20 }
+      const fresh = { port: 4444, token: 'new', pid: 400, protocolVersion: 20 }
+      vi.mocked(resolveCoreEndpoint).mockResolvedValueOnce(stale).mockResolvedValue(fresh)
+
+      let resolveStale!: (rpc: RpcConnection) => void
+      const staleConnect = new Promise<RpcConnection>((resolve) => { resolveStale = resolve })
+      const staleRpc = core()
+      const freshRpc = core()
+      vi.mocked(connectRpc)
+        .mockReturnValueOnce(staleConnect)
+        .mockResolvedValueOnce(freshRpc)
+
+      startCoreConnection()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(connectRpc).toHaveBeenCalledTimes(1)
+      expect(connectRpc).toHaveBeenCalledWith('ws://127.0.0.1:3333/?token=old')
+
+      // Newer core comes up while the stale TCP connect is still pending.
+      bridge.emit(fresh)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(connectRpc).toHaveBeenCalledTimes(2)
+      expect(connectRpc).toHaveBeenLastCalledWith('ws://127.0.0.1:4444/?token=new')
+      expect(useCore.getState()).toMatchObject({ connection: 'connected', rpc: freshRpc })
+
+      // If the abandoned stale connect later resolves, it must be closed immediately.
+      resolveStale(staleRpc)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(staleRpc.close).toHaveBeenCalledOnce()
+    })
+
+    it('ignores duplicate core-ready events while connected and reconnects immediately on core restart with a new port', async () => {
+      const bridge = installCoreReadyBridge()
+      const firstEp = { port: 5001, token: 't1', pid: 501, protocolVersion: 20 }
+      const secondEp = { port: 5002, token: 't2', pid: 502, protocolVersion: 20 }
+      vi.mocked(resolveCoreEndpoint).mockResolvedValueOnce(firstEp).mockResolvedValue(secondEp)
+      const firstRpc = core()
+      // Simulate a half-open old WebSocket whose close() does not immediately trigger onclose.
+      const stuckFirstRpc: RpcConnection = { ...firstRpc, closed: new Promise(() => {}), close: vi.fn() }
+      const secondRpc = core()
+      vi.mocked(connectRpc).mockResolvedValueOnce(stuckFirstRpc).mockResolvedValueOnce(secondRpc)
+
+      startCoreConnection()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(useCore.getState().rpc).toBe(stuckFirstRpc)
+
+      // Duplicate notifications for the already-connected endpoint are ignored.
+      bridge.emit(firstEp)
+      bridge.emit(firstEp)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(connectRpc).toHaveBeenCalledTimes(1)
+      expect(stuckFirstRpc.close).not.toHaveBeenCalled()
+
+      // Core restarts on a new port; core-ready arrives BEFORE old socket closes and even while
+      // old onclose is stalled: confirms new endpoint, supersedes old RPC, and reconnects immediately.
+      bridge.emit(secondEp)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(stuckFirstRpc.close).toHaveBeenCalledOnce()
+      expect(connectRpc).toHaveBeenCalledTimes(2)
+      expect(connectRpc).toHaveBeenLastCalledWith('ws://127.0.0.1:5002/?token=t2')
+      expect(useCore.getState()).toMatchObject({ connection: 'connected', rpc: secondRpc })
+
+      // A delayed stale broadcast where resolveCoreEndpoint() still reports secondEp must NOT
+      // tear down the healthy connection.
+      bridge.emit(firstEp)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(secondRpc.close).not.toHaveBeenCalled()
+      expect(connectRpc).toHaveBeenCalledTimes(2)
+    })
+
+    it('re-reads instead of dialing a non-null stale endpoint when core-ready arrives mid-resolve, and ignores duplicate/invalid events during connecting', async () => {
+      const bridge = installCoreReadyBridge()
+      type Ep = { port: number; token: string; pid: number; protocolVersion: number } | null
+      let finishFirstResolve!: (ep: Ep) => void
+      const firstResolve = new Promise<Ep>((resolve) => { finishFirstResolve = resolve })
+      const stale = { port: 6000, token: 'stale', pid: 600, protocolVersion: 20 }
+      const fresh = { port: 6001, token: 't6', pid: 601, protocolVersion: 20 }
+      vi.mocked(resolveCoreEndpoint).mockReturnValueOnce(firstResolve).mockResolvedValue(fresh)
+
+      let failFreshConnect!: (err: Error) => void
+      const firstConnect = new Promise<RpcConnection>((_resolve, reject) => { failFreshConnect = reject })
+      const rpc = core()
+      vi.mocked(connectRpc)
+        .mockReturnValueOnce(firstConnect)
+        .mockResolvedValueOnce(rpc)
+
+      startCoreConnection()
+      await vi.advanceTimersByTimeAsync(0)
+      // core-ready(fresh) arrives BEFORE resolveCoreEndpoint() resolves with a NON-NULL stale endpoint.
+      bridge.emit(fresh)
+      finishFirstResolve(stale)
+      await vi.advanceTimersByTimeAsync(0)
+      // Stale endpoint must NEVER be passed to connectRpc; connects directly to fresh.
+      expect(connectRpc).toHaveBeenCalledTimes(1)
+      expect(connectRpc).toHaveBeenCalledWith('ws://127.0.0.1:6001/?token=t6')
+
+      // Duplicate ready for the same in-flight endpoint or semantically invalid payloads must not bypass backoff.
+      bridge.emit(fresh)
+      bridge.emit({ invalid: true })
+      bridge.emit({ port: 0, token: '', pid: 1, protocolVersion: 20 })
+      failFreshConnect(new Error('transient'))
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(connectRpc).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(connectRpc).toHaveBeenCalledTimes(2)
+      expect(useCore.getState()).toMatchObject({ connection: 'connected', rpc })
+    })
   })
 })

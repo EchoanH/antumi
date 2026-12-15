@@ -11,6 +11,7 @@ import {
   conversationFinished,
   USAGE_WINDOW_KINDS,
   connectRpc,
+  CoreEndpoint,
   coreUrl,
   type AgentCliStatus,
   type AgentKind,
@@ -2281,7 +2282,9 @@ export function updateTask(id: string, patch: Omit<RpcParams<'tasks.update'>, 'i
 }
 
 const RETRY_MS = 1000
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+let connectionSeq = 0
+let unsubscribeCoreReady: (() => void) | null = null
 
 export function startupDeadline<T>(request: Promise<T>, message = 'initial core data timed out', timeoutMs = 15_000): Promise<T> {
   let deadline: ReturnType<typeof setTimeout> | undefined
@@ -2403,27 +2406,122 @@ export function retryChatSettings(): void {
 // waiting requests needs tasks, chats, squads and active runs: it asks for nothing else, and starts
 // nothing (the browser host) that the main window already does.
 export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): void {
+  const mySeq = ++connectionSeq
+  unsubscribeCoreReady?.()
+  unsubscribeCoreReady = null
+
   const full = scope === 'app'
   const withSquads = full || scope === 'requests'
   const withPetContext = scope === 'app' || scope === 'pet'
+
+  let readySeq = 0
+  let wakeTimer: (() => void) | null = null
+  let activeRpc: RpcConnection | null = null
+  let supersedeActiveRpc: (() => void) | null = null
+  let connectedEndpoint: { port: number; token: string } | null = null
+  let connectingEndpoint: { port: number; token: string } | null = null
+  let abortPendingConnect: (() => void) | null = null
+
+  const sameEndpoint = (a: { port: number; token: string } | null, b: { port: number; token: string } | null): boolean =>
+    a !== null && b !== null && a.port === b.port && a.token === b.token
+
+  const waitForRetry = (ms: number): Promise<boolean> => new Promise((resolve) => {
+    const done = (woken: boolean) => {
+      if (wakeTimer === wake) wakeTimer = null
+      clearTimeout(timer)
+      resolve(woken)
+    }
+    const wake = () => done(true)
+    const timer = setTimeout(() => done(false), ms)
+    wakeTimer = wake
+  })
+
+  const notifyReady = (raw: unknown) => {
+    if (mySeq !== connectionSeq) return
+    const parsed = CoreEndpoint.safeParse(raw)
+    if (!parsed.success || parsed.data.port < 1 || parsed.data.port > 65535 || parsed.data.token.length === 0) return
+    const incoming = { port: parsed.data.port, token: parsed.data.token }
+    // Ignore duplicate ready notifications for an already-connected or in-flight endpoint.
+    if (sameEndpoint(connectedEndpoint, incoming) || sameEndpoint(connectingEndpoint, incoming)) return
+    readySeq += 1
+    if (wakeTimer) {
+      wakeTimer()
+      return
+    }
+    // Abandon an in-flight connect attempt to a stale endpoint (for example, PID reuse on a closed
+    // port) as soon as main announces a newer core endpoint.
+    if (connectingEndpoint && !sameEndpoint(connectingEndpoint, incoming)) {
+      abortPendingConnect?.()
+      return
+    }
+    // While connected, confirm via resolveCoreEndpoint() that main switched to a different core
+    // before leaving the live connection (guards against delayed broadcasts or remote fallbacks).
+    if (connectedEndpoint && activeRpc && !sameEndpoint(connectedEndpoint, incoming)) {
+      const currentRpc = activeRpc
+      const currentEndpoint = connectedEndpoint
+      void resolveCoreEndpoint().then((latest) => {
+        if (mySeq !== connectionSeq || activeRpc !== currentRpc) return
+        if (latest && !sameEndpoint(currentEndpoint, latest)) {
+          supersedeActiveRpc?.()
+          currentRpc.close()
+        }
+      }, () => {})
+    }
+  }
+
+  unsubscribeCoreReady = typeof window !== 'undefined' ? window.antumi?.onCoreReady?.(notifyReady) ?? null : null
+
   void (async () => {
     let retryMs = RETRY_MS
     for (;;) {
+      if (mySeq !== connectionSeq) break
+      const readyBefore = readySeq
       const endpoint = await resolveCoreEndpoint()
-      if (!endpoint) {
-        useCore.setState({ connection: 'waiting-for-core', connectionError: null, rpc: null })
-        await sleep(RETRY_MS)
+      if (mySeq !== connectionSeq) break
+      // A newer core-ready event arrived while resolveCoreEndpoint() was in flight (whether it
+      // returned null or a stale endpoint): re-read immediately instead of connecting to old data.
+      if (readySeq !== readyBefore) {
+        retryMs = RETRY_MS
         continue
       }
+      if (!endpoint) {
+        useCore.setState({ connection: 'waiting-for-core', connectionError: null, rpc: null })
+        const woken = await waitForRetry(RETRY_MS)
+        if (mySeq !== connectionSeq) break
+        if (woken) retryMs = RETRY_MS
+        continue
+      }
+      const attemptReadySeq = readySeq
       let opened: RpcConnection | null = null
+      let aborted = false
+      connectingEndpoint = { port: endpoint.port, token: endpoint.token }
       try {
         useCore.setState({ connection: 'connecting' })
-        const rpc = await connectRpc(coreUrl(endpoint))
+        const connectAborted = new Promise<never>((_resolve, reject) => {
+          abortPendingConnect = () => {
+            aborted = true
+            reject(new Error('superseded by newer core endpoint'))
+          }
+        })
+        const attempt = connectRpc(coreUrl(endpoint))
+        void attempt.then((late) => { if (aborted || mySeq !== connectionSeq) late.close() }, () => {})
+        const rpc = await Promise.race([attempt, connectAborted])
+        connectingEndpoint = null
+        abortPendingConnect = null
+        activeRpc = rpc
+        connectedEndpoint = { port: endpoint.port, token: endpoint.token }
         opened = rpc
         let disconnected = false
         const closed = rpc.closed.then(() => {
           disconnected = true
           if (useCore.getState().rpc === rpc) useCore.setState({ rpc: null })
+        })
+        const superseded = new Promise<void>((resolve) => {
+          supersedeActiveRpc = () => {
+            disconnected = true
+            if (useCore.getState().rpc === rpc) useCore.setState({ rpc: null })
+            resolve()
+          }
         })
         let summariesLoaded = false
         let initialized = false
@@ -2776,19 +2874,33 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
           }
         })
         initialized = true
-        await closed
+        await Promise.race([closed, superseded])
       } catch (error) {
         // A connection that failed while loading stays open otherwise, one more for every retry.
         opened?.close()
-        const failure = connectionFailure(error)
-        // Said once per reason, not every second.
-        if (failure !== useCore.getState().connectionError) console.warn('[antumi] cannot use core', error)
-        useCore.setState({ connectionError: failure })
+        if (!aborted) {
+          const failure = connectionFailure(error)
+          // Said once per reason, not every second.
+          if (failure !== useCore.getState().connectionError) console.warn('[antumi] cannot use core', error)
+          useCore.setState({ connectionError: failure })
+        }
+      } finally {
+        connectingEndpoint = null
+        abortPendingConnect = null
+        activeRpc = null
+        supersedeActiveRpc = null
+        connectedEndpoint = null
       }
+      if (mySeq !== connectionSeq) break
       // A sign-in belongs to the connection that started it; core has dropped it.
       useCore.setState({ rpc: null, connection: 'connecting', login: null, environment: null, environmentLoadFailed: false, chatSettings: null, chatSettingsStatus: 'loading', codingRules: [], conversationRuleSnapshots: {} })
-      await sleep(retryMs)
-      retryMs = Math.min(retryMs * 2, 15_000)
+      if (readySeq !== attemptReadySeq) {
+        retryMs = RETRY_MS
+        continue
+      }
+      const woken = await waitForRetry(retryMs)
+      if (mySeq !== connectionSeq) break
+      retryMs = woken ? RETRY_MS : Math.min(retryMs * 2, 15_000)
     }
   })()
 }

@@ -56,6 +56,11 @@ contextBridge.exposeInMainWorld('antumi', {
     return () => ipcRenderer.removeListener('antumi:full-screen', handler)
   },
   getCoreEndpoint: (): Promise<unknown> => ipcRenderer.invoke('antumi:core-endpoint'),
+  onCoreReady: (listener: (endpoint: unknown) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, endpoint: unknown) => listener(endpoint)
+    ipcRenderer.on('antumi:core-ready', handler)
+    return () => ipcRenderer.removeListener('antumi:core-ready', handler)
+  },
   appVersion: (): Promise<unknown> => ipcRenderer.invoke('antumi:app-version'),
   wallpaperGet: (): Promise<unknown> => ipcRenderer.invoke('antumi:wallpaper-get'),
   wallpaperPick: (): Promise<unknown> => ipcRenderer.invoke('antumi:wallpaper-pick'),

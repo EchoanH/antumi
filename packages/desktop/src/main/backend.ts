@@ -2,12 +2,14 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import { app } from 'electron'
+import type { CoreEndpoint } from '@antumi/protocol'
 import {
   antumiPaths,
   backendToStart,
-  coreGone,
   daemonToStart,
   installBlockers as installBlockersAt,
+  probeCore,
+  readCoreEndpoint,
   runningCore,
   stopBackendForInstall as stopBackendForInstallAt,
   type BackendStop,
@@ -16,7 +18,14 @@ import {
 import { loginShellPath } from './login-shell-path'
 
 const START_WAIT_MS = 15_000
+const START_POLL_MS = 50
+// How long a live PID whose recorded core port keeps actively refusing connections must persist
+// before restoreCore() treats it as PID reuse (never signaling the unrelated PID).
+const REUSED_PID_GRACE_MS = 5_000
 let launchedCore: ChildProcess | null = null
+let refusedLiveEndpoint: { key: string; since: number } | null = null
+
+const endpointKey = (endpoint: CoreEndpoint): string => `${endpoint.pid}:${endpoint.port}:${endpoint.token}`
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -32,7 +41,7 @@ export function installBlockers(): Promise<InstallBlocker[] | null> {
   return installBlockersAt()
 }
 
-async function launch(names: ('daemon' | 'core')[]): Promise<void> {
+async function launch(names: ('daemon' | 'core')[]): Promise<ChildProcess | null> {
   const logs = join(antumiPaths().home, 'logs')
   mkdirSync(logs, { recursive: true, mode: 0o700 })
   const backend = join(process.resourcesPath, 'backend')
@@ -45,6 +54,7 @@ async function launch(names: ('daemon' | 'core')[]): Promise<void> {
     ELECTRON_RUN_AS_NODE: '1',
     ANTUMI_MCP_JS: join(backend, 'mcp.mjs')
   }
+  let spawnedCore: ChildProcess | null = null
   for (const name of names) {
     const log = openSync(join(logs, `${name}.log`), 'a')
     const child = spawn(process.execPath, [join(backend, `${name}.mjs`)], {
@@ -56,14 +66,16 @@ async function launch(names: ('daemon' | 'core')[]): Promise<void> {
     })
     if (name === 'core') {
       launchedCore = child
-      child.once('exit', () => { launchedCore = null })
+      spawnedCore = child
+      child.once('exit', () => { if (launchedCore === child) launchedCore = null })
       child.once('error', (error) => {
-        launchedCore = null
+        if (launchedCore === child) launchedCore = null
         console.error('[antumi] could not launch core', error)
       })
     }
     child.unref()
   }
+  return spawnedCore
 }
 
 // One at a time: a check that overlapped a start could launch a second daemon beside it.
@@ -80,22 +92,55 @@ function serialized<T>(work: () => Promise<T>): Promise<T> {
 // logs: closing the window or quitting the app never touches them, exactly as when they run from
 // source. A daemon already serving the socket makes the spawned one exit by itself
 // (endpoint-claim), so starting one is safe to over-ask.
-export function ensureBackend(): Promise<void> {
-  if (!app.isPackaged) return Promise.resolve()
+export function ensureBackend(onCoreReady?: (endpoint: CoreEndpoint) => void): Promise<void> {
+  if (!app.isPackaged) {
+    if (!onCoreReady) return Promise.resolve()
+    return runningCore().then((endpoint) => { if (endpoint) onCoreReady(endpoint) }, () => {})
+  }
   return serialized(async () => {
     // A live core may still be starting, while a failed install can leave its daemon stopped.
     if (launchedCore) {
       if (await daemonToStart(app.getVersion())) await launch(['daemon'])
+      const existing = await runningCore()
+      if (existing) onCoreReady?.(existing)
       return
     }
     const names = await backendToStart(app.getVersion())
-    if (names.length === 0) return
-    await launch(names)
-    // The renderer retries on its own; waiting here only surfaces a start that never lands.
+    if (names.length === 0) {
+      const existing = await runningCore()
+      if (existing) onCoreReady?.(existing)
+      return
+    }
+    const previous = await readCoreEndpoint()
+    const previousKey = previous ? endpointKey(previous) : null
+    const startedCore = names.includes('core')
+    const spawnedCore = await launch(names)
+    const expectedPid = spawnedCore?.pid ?? null
+    // The renderer retries on its own; polling here both surfaces a failed start and notifies
+    // waiting windows immediately once core publishes its endpoint.
     const until = Date.now() + START_WAIT_MS
     while (Date.now() < until) {
-      if (await runningCore()) return
-      await sleep(300)
+      const ready = await runningCore()
+      const matchesLaunchedCore = !startedCore
+        || (expectedPid !== null ? ready?.pid === expectedPid : ready !== null && endpointKey(ready) !== previousKey)
+      if (ready && matchesLaunchedCore) {
+        refusedLiveEndpoint = null
+        onCoreReady?.(ready)
+        return
+      }
+      const coreExited = spawnedCore !== null && launchedCore !== spawnedCore
+      if (coreExited) {
+        // Another core launched concurrently may have won endpoint-claim; accept it only after a
+        // fresh runningCore() check confirms it differs from any stale endpoint seen before launch.
+        const confirmed = await runningCore()
+        if (confirmed && endpointKey(confirmed) !== previousKey) {
+          refusedLiveEndpoint = null
+          onCoreReady?.(confirmed)
+          return
+        }
+        break
+      }
+      await sleep(START_POLL_MS)
     }
     console.error(`[antumi] core did not come up; see ${join(antumiPaths().home, 'logs', 'core.log')}`)
   })
@@ -103,11 +148,34 @@ export function ensureBackend(): Promise<void> {
 
 // A core that went away while the app runs (killed outright, it leaves core.json behind) is
 // otherwise started again only at the next launch, and until then every window retries its port.
-// Brought back as at launch, once it is shown to be gone.
-export async function restoreCore(): Promise<void> {
-  if (!app.isPackaged || launchedCore || !(await coreGone())) return
+// Brought back as at launch once confirmed gone: immediately when core.json is absent or its PID
+// exited (ESRCH), or after a brief grace window if a live PID's recorded port keeps actively
+// refusing connections (PID reuse; ensureBackend never signals an unreachable PID).
+export async function restoreCore(onCoreReady?: (endpoint: CoreEndpoint) => void): Promise<void> {
+  if (!app.isPackaged || launchedCore) return
+  const status = await probeCore()
+  if (status.state === 'reachable' || status.state === 'unknown') {
+    refusedLiveEndpoint = null
+    return
+  }
+  if (status.state === 'refused-live-pid') {
+    const currentKey = endpointKey(status.endpoint)
+    const now = Date.now()
+    if (refusedLiveEndpoint?.key !== currentKey) {
+      refusedLiveEndpoint = { key: currentKey, since: now }
+      return
+    }
+    if (now - refusedLiveEndpoint.since < REUSED_PID_GRACE_MS) return
+    // Re-read once more before spawning to make sure no fresh core replaced core.json meanwhile.
+    const latest = await readCoreEndpoint()
+    if (!latest || endpointKey(latest) !== currentKey) {
+      refusedLiveEndpoint = null
+      return
+    }
+  }
+  refusedLiveEndpoint = null
   console.error('[antumi] core is gone; starting it again')
-  await ensureBackend()
+  await ensureBackend(onCoreReady)
 }
 
 // A daemon left running when the app was replaced under it (a dmg dragged over it) still runs

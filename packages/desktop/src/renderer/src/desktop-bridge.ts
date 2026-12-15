@@ -44,6 +44,7 @@ declare global {
       platform: string
       onFullScreenChange(listener: (fullScreen: boolean) => void): () => void
       getCoreEndpoint(): Promise<unknown>
+      onCoreReady?(listener: (endpoint: unknown) => void): () => void
       // Absent from a main older than the renderer.
       appVersion?(): Promise<unknown>
       wallpaperGet?(): Promise<unknown>
