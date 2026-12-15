@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { useOccludesBrowser } from '../browser-occlusion'
 import {
   AGENT_KINDS,
+  accountAuthState,
   accountUsage,
   agentAdvice,
   agentDescriptor,
@@ -298,6 +299,7 @@ function AccountList({ accounts, active, now }: { accounts: readonly AgentAccoun
           // (or what stands in for a missing one) where the window would be.
           const fact = tightest ? null : usage?.wallet ? walletText(usage.wallet) : usage?.subscription ? subscriptionText(usage.subscription) : null
           const chosen = account.id === active
+          const authState = accountAuthState(account)
           return (
             <button
               key={account.id}
@@ -311,7 +313,7 @@ function AccountList({ accounts, active, now }: { accounts: readonly AgentAccoun
             >
               <span className="usage-card-account-check" aria-hidden="true">{chosen && <CheckIcon />}</span>
               <span className="usage-card-account-name">{accountName(account)}</span>
-              {!account.signedIn ? <span className="usage-card-account-value">{t('InstalledAgentsSettings.notSignedIn')}</span> : tightest ? (
+              {!account.signedIn ? <span className="usage-card-account-value">{t(authState === 'checking' ? 'InstalledAgentsSettings.signInChecking' : authState === 'failed' ? 'InstalledAgentsSettings.signInCheckFailed' : 'InstalledAgentsSettings.notSignedIn')}</span> : tightest ? (
                 <>
                   <span className="usage-meter" data-level={usageLevel(tightest.usedPercent)} aria-hidden="true">
                     <span style={{ width: `${shownPercent(tightest, display)}%` }} />

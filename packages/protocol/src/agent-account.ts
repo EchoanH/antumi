@@ -13,6 +13,12 @@ export const DEFAULT_ACCOUNT = 'default'
 export const AgentAccountId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/)
 export type AgentAccountId = z.infer<typeof AgentAccountId>
 
+// Verification state of an account's sign-in: 'checking' while core's initial check is still running,
+// 'signed-in' / 'signed-out' once confirmed, or 'failed' when the probe could not tell.
+export const ACCOUNT_AUTH_STATES = ['checking', 'signed-in', 'signed-out', 'failed'] as const
+export const AccountAuthState = z.enum(ACCOUNT_AUTH_STATES)
+export type AccountAuthState = z.infer<typeof AccountAuthState>
+
 // label: the user's name for it; email and plan: what its sign-in says, where it says. edition:
 // for an account signed in with an API key rather than in a terminal (its descriptor's
 // accountKeys), the edition of the service the key is for. Older cores leave it out.
@@ -23,6 +29,8 @@ export const AgentAccount = z.object({
   email: z.string().nullable(),
   plan: z.string().nullable(),
   signedIn: z.boolean(),
+  // Optional for compatibility with older cores, which report only `signedIn`.
+  authState: AccountAuthState.optional(),
   createdAt: z.number(),
   edition: z.string().max(40).nullable().optional(),
   // For an agent whose sign-in has more than one site (its descriptor's accountSites): the one this
@@ -103,6 +111,11 @@ export type AgentAccounts = z.infer<typeof AgentAccounts>
 
 export function accountsSupported(agent: AgentKind): boolean {
   return agentDescriptor(agent).capabilities.accounts
+}
+
+// Effective sign-in verification state; older cores without `authState` rely on `signedIn`.
+export function accountAuthState(account: Pick<AgentAccount, 'signedIn' | 'authState'>): AccountAuthState {
+  return account.authState ?? (account.signedIn ? 'signed-in' : 'signed-out')
 }
 
 export function activeAccount(state: Pick<AgentAccounts, 'active'> | null | undefined, agent: AgentKind): AgentAccountId {

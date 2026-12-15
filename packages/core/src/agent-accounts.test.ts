@@ -148,6 +148,7 @@ describe('AgentAccountStore', () => {
 
     const reloaded = store()
     await reloaded.load()
+    await reloaded.startInitialCheck()
     expect(defaultAccount(reloaded)).toMatchObject({ signedIn: true, email })
   })
 
@@ -723,6 +724,7 @@ describe('AgentAccountStore', () => {
   it('keeps polling Cursor’s own usage alongside managed accounts and after one is removed', async () => {
     const accounts = store()
     await accounts.load()
+    await accounts.startInitialCheck()
     await accounts.add('claude', 'Work')
     claudeSignedIn('work')
     let now = NOW
@@ -900,6 +902,7 @@ describe('AgentAccountStore', () => {
   it('moves an agent off a spent account to the one with the most room, and only once', async () => {
     const accounts = store()
     await accounts.load()
+    await accounts.startInitialCheck()
     await accounts.add('claude', null)
     await accounts.add('claude', null)
     // Signed in, as a finished sign-in would find them.
@@ -921,6 +924,7 @@ describe('AgentAccountStore', () => {
     vi.stubEnv('TRAE_HOME', traeOwn)
     const accounts = store()
     await accounts.load()
+    await accounts.startInitialCheck()
     await accounts.add('trae', null)
     await accounts.add('trae', null)
     const folder = (id: string) => path.join(root, 'agent-accounts', 'trae', id)
@@ -996,6 +1000,7 @@ describe('AgentAccountStore', () => {
     signIn('SG')
     const accounts = store()
     await accounts.load()
+    await accounts.startInitialCheck()
     const own = () => accounts.list().accounts.find((account) => account.agent === 'trae' && account.id === 'default')!
     expect(own()).toMatchObject({ signedIn: true, site: 'intl' })
     // Signed in again at the other site: the list says so.
@@ -1187,6 +1192,7 @@ describe('AgentAccountStore', () => {
     vi.stubEnv('TRAE_HOME', traeOwn)
     const accounts = store()
     await accounts.load()
+    await accounts.startInitialCheck()
     for (let i = 0; i < 3; i++) await accounts.add('trae', null)
     const ids = ['work', 'spare', 'extra']
     for (const id of ids) {
@@ -1217,6 +1223,7 @@ describe('AgentAccountStore', () => {
       vi.stubEnv('TRAE_HOME', traeOwn)
       const accounts = store(deps)
       await accounts.load()
+      await accounts.startInitialCheck()
       const added = (await accounts.add('trae', null)).account
       const folder = path.join(root, 'agent-accounts', 'trae', added.id)
       const auth = (user_name: string | null, user_id: string | null, signed = true) => {
@@ -1791,5 +1798,176 @@ describe('AgentAccountStore', () => {
     expect(accounts.claimsCheckin('trae', 'default')).toBe(false)
     expect(await accounts.checkinClaimAuth('trae', 'default')).toBeNull()
     await settled(accounts)
+  })
+
+  describe('non-blocking background initial verification', () => {
+    it('returns from load() without waiting for external CLI checks and verifies accounts in the background', async () => {
+      const qoderGate = deferred<{ email: string | null; identity: string | null; signedIn: boolean | null }>()
+      const qoderCheck = vi.fn(() => qoderGate.promise)
+      const qodercnCheck = vi.fn(async (): Promise<{ email: string | null; identity: string | null; signedIn: boolean | null }> => ({
+        email: null, identity: null, signedIn: null
+      }))
+      const qoderAdapter = originalAdapterOf('qoder')
+      const qodercnAdapter = originalAdapterOf('qodercn')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => {
+        if (agent === 'qoder') return { ...qoderAdapter, accounts: { ...qoderAdapter.accounts!, checkIdentity: qoderCheck } }
+        if (agent === 'qodercn') return { ...qodercnAdapter, accounts: { ...qodercnAdapter.accounts!, checkIdentity: qodercnCheck } }
+        return originalAdapterOf(agent)
+      })
+
+      const accounts = store()
+      await accounts.load()
+      // load() must complete without invoking slow external CLI probes.
+      expect(qoderCheck).not.toHaveBeenCalled()
+      expect(accounts.list().accounts.find((a) => a.agent === 'qoder' && a.id === 'default')).toMatchObject({
+        signedIn: false, authState: 'checking'
+      })
+
+      let settledFlag = false
+      const waitSettled = accounts.whenInitialCheckSettled().then(() => { settledFlag = true })
+      const bg = accounts.startInitialCheck()
+      await vi.waitFor(() => expect(qoderCheck).toHaveBeenCalledTimes(1))
+      // Concurrent startup callers (UsageService / EnvironmentService) coalesce onto the running initial check.
+      const concurrentUsage = accounts.homes().find((h) => h.agent === 'qoder' && h.id === 'default')!.identify!()
+      const concurrentEnv = accounts.activeSignedIn('qoder')
+      expect(qoderCheck).toHaveBeenCalledTimes(1)
+      expect(settledFlag).toBe(false)
+
+      // Failed/timed-out probe transitions from 'checking' to 'failed' without staying stuck.
+      await vi.waitFor(() => expect(accounts.list().accounts.find((a) => a.agent === 'qodercn' && a.id === 'default')?.authState).toBe('failed'))
+
+      qoderGate.resolve({ email: 'fast@qoder.test', identity: 'fast@qoder.test', signedIn: true })
+      await Promise.all([bg, waitSettled])
+      expect(settledFlag).toBe(true)
+      expect(await concurrentEnv).toBe(true)
+      expect(await concurrentUsage).toMatchObject({ exists: true, identity: 'fast@qoder.test', signedIn: true })
+      expect(accounts.list().accounts.find((a) => a.agent === 'qoder' && a.id === 'default')).toMatchObject({
+        signedIn: true, authState: 'signed-in', email: 'fast@qoder.test'
+      })
+      expect(changes.at(-1)?.accounts).toContainEqual(expect.objectContaining({
+        agent: 'qoder', id: 'default', signedIn: true, authState: 'signed-in', email: 'fast@qoder.test'
+      }))
+      await settled(accounts)
+    })
+
+    it('holds auto-switching while an agent still has checking accounts, then switches once verification settles', async () => {
+      const gate = deferred<boolean | null>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? { ...claudeAdapter, signedIn: (home) => home ? gate.promise : Promise.resolve(true) }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 }
+        ],
+        active: { claude: 'default' },
+        autoSwitch: true
+      }))
+
+      const accounts = store()
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+      const readings = [usage('default', 100), usage('spare', 10)]
+      // Must not prematurely give up or record a failed switch while spare is still 'checking'.
+      expect(accounts.switchFrom('claude', 'default', readings, NOW)).toBeNull()
+      accounts.observeUsage(readings, NOW)
+      expect(accounts.activeOf('claude')).toBe('default')
+
+      gate.resolve(true)
+      await bg
+      accounts.observeUsage(readings, NOW)
+      expect(accounts.activeOf('claude')).toBe('spare')
+      await settled(accounts)
+    })
+
+    it('lets an explicit refresh supersede a slower initial check so stale identity never overwrites newer state', async () => {
+      const initialGate = deferred<{ email: string | null; identity: string | null; signedIn: boolean | null }>()
+      const refreshGate = deferred<{ email: string | null; identity: string | null; signedIn: boolean | null }>()
+      let calls = 0
+      const qoderAdapter = originalAdapterOf('qoder')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'qoder'
+        ? {
+            ...qoderAdapter,
+            accounts: {
+              ...qoderAdapter.accounts!,
+              checkIdentity: vi.fn((_home, options) => {
+                calls += 1
+                return options?.fresh ? refreshGate.promise : initialGate.promise
+              })
+            }
+          }
+        : originalAdapterOf(agent))
+
+      const accounts = store()
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+      await vi.waitFor(() => expect(calls).toBe(1))
+
+      // Explicit refresh starts a fresh check instead of reusing the stale initial probe.
+      const refreshing = accounts.refresh('qoder')
+      await vi.waitFor(() => expect(calls).toBe(2))
+      // Background startup callers arriving during an explicit refresh coalesce onto it instead of
+      // superseding its token, and an earlier initial check finishing must not mark the slot failed.
+      const bgUsage = accounts.homes().find((h) => h.agent === 'qoder' && h.id === 'default')!.identify!()
+      const bgEnv = accounts.activeSignedIn('qoder')
+      expect(calls).toBe(2)
+
+      initialGate.resolve({ email: 'old@qoder.test', identity: 'old@qoder.test', signedIn: true })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(accounts.list().accounts.find((a) => a.agent === 'qoder' && a.id === 'default')?.authState).toBe('checking')
+
+      refreshGate.resolve({ email: 'new@qoder.test', identity: 'new@qoder.test', signedIn: true })
+      await Promise.all([refreshing, bg, bgUsage, bgEnv])
+      expect(await bgEnv).toBe(true)
+      expect(accounts.list().accounts.find((a) => a.agent === 'qoder' && a.id === 'default')).toMatchObject({
+        signedIn: true, authState: 'signed-in', email: 'new@qoder.test'
+      })
+      await settled(accounts)
+    })
+
+    it('resolves whenInitialCheckSettled per agent, replays a session limit switch after checking settles, and notifies quotaRestored', async () => {
+      const slowQoder = deferred<{ email: string | null; identity: string | null; signedIn: boolean | null }>()
+      const claudeSpare = deferred<boolean | null>()
+      const qoderAdapter = originalAdapterOf('qoder')
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => {
+        if (agent === 'qoder') return { ...qoderAdapter, accounts: { ...qoderAdapter.accounts!, checkIdentity: () => slowQoder.promise } }
+        if (agent === 'claude') return { ...claudeAdapter, signedIn: (home) => home ? claudeSpare.promise : Promise.resolve(true) }
+        return originalAdapterOf(agent)
+      })
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 }
+        ],
+        active: { claude: 'default' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({ quotaRestored: (agent) => restored.push(agent) })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+
+      // Session limit hit while spare is still verifying and usage snapshot does not yet show exhausted.
+      const nonExhaustedReadings = [usage('default', 50), usage('spare', 10)]
+      expect(accounts.switchFrom('claude', 'default', nonExhaustedReadings, NOW)).toBeNull()
+      expect(accounts.activeOf('claude')).toBe('default')
+
+      claudeSpare.resolve(true)
+      // Claude settles without waiting on slow Qoder.
+      await accounts.whenInitialCheckSettled('claude')
+      accounts.observeUsage(nonExhaustedReadings, NOW)
+      expect(accounts.activeOf('claude')).toBe('spare')
+      expect(restored).toEqual(['claude'])
+
+      slowQoder.resolve({ email: 'q@test', identity: 'q@test', signedIn: true })
+      await bg
+      await settled(accounts)
+    })
   })
 })

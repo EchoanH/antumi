@@ -7333,6 +7333,14 @@ export const MESSAGES = {
     "zh": "已登录",
     "en": "Signed in"
   },
+  "InstalledAgentsSettings.signInChecking": {
+    "zh": "确认中",
+    "en": "Checking"
+  },
+  "InstalledAgentsSettings.signInCheckFailed": {
+    "zh": "校验失败",
+    "en": "Check failed"
+  },
   "InstalledAgentsSettings.notSignedIn": {
     "zh": "未登录",
     "en": "Not signed in"

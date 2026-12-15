@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { linkShared, type SharedEntry } from '../../agent-account-home'
 import type { AccountSupport } from '../agent-adapter'
-import { findQoderCli, qoderDefaultHome, readQoderStatus, requireQoderCli } from './qoder-cli'
+import { findQoderCli, invalidateQoderStatus, qoderDefaultHome, readQoderStatus, requireQoderCli } from './qoder-cli'
 import { QODER_VARIANTS, type QoderVariant } from './qoder-variant'
 
 // Shared within one edition only (Global with ~/.qoder, CN with ~/.qoder-cn): session history
@@ -21,20 +21,31 @@ export const QODER_SHARED: readonly SharedEntry[] = [
 // never touches the default user home when no explicit folder was provided.
 const LOGOUT_SCRIPT = "const fs=require('node:fs'),path=require('node:path');const dir=process.argv[1];if(!dir)process.exit(0);const auth=path.join(dir,'.auth');try{if(!fs.lstatSync(auth).isSymbolicLink())fs.rmSync(auth,{recursive:true,force:true})}catch(e){if(!e||e.code!=='ENOENT')throw e}"
 
+async function checkQoderIdentity(variant: QoderVariant, home: string | undefined, options?: { fresh?: boolean; initial?: boolean }) {
+  const command = await findQoderCli(variant, process.env.PATH ?? '', process.platform)
+  // Missing CLI cannot prove the account signed out: returning null prevents signIn() from
+  // discarding a newly added account folder if the CLI is temporarily unavailable.
+  if (!command) return { email: null, identity: null, signedIn: null }
+  const status = await readQoderStatus(variant, command, home, process.platform, {
+    fresh: options?.fresh,
+    seedStartup: options?.initial && home === undefined
+  })
+  if (!status) return { email: null, identity: null, signedIn: null }
+  if (!status.logged_in) return { email: null, identity: null, signedIn: false }
+  const email = status.email?.trim() || status.username?.trim() || null
+  return { email, identity: email, signedIn: true }
+}
+
 export function createQoderAccounts(variant: QoderVariant): AccountSupport {
   return {
     env: (home) => ({ [variant.configEnvVar]: home }),
     prepare: (home) => linkShared(home, qoderDefaultHome(variant), QODER_SHARED),
-    identity: async (home) => {
-      const command = await findQoderCli(variant, process.env.PATH ?? '', process.platform)
-      if (!command) return { email: null }
-      const status = await readQoderStatus(variant, command, home, process.platform)
-      if (!status?.logged_in) return { email: null }
-      return { email: status.email?.trim() || status.username?.trim() || null }
-    },
+    identity: async (home) => ({ email: (await checkQoderIdentity(variant, home)).email }),
+    checkIdentity: (home, options) => checkQoderIdentity(variant, home, options),
     login: ['login'],
     logout: [],
     authCommand: async (action, home) => {
+      invalidateQoderStatus(variant, home)
       if (action === 'logout') {
         const helperEnv: Record<string, string> = home ? { [variant.configEnvVar]: home } : {}
         return {

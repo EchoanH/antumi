@@ -118,7 +118,7 @@ export type AccountSupport = {
   // The id stays in core memory. A null sign-in means the check could not tell.
   // site: for an agent with several (accountSites), the one the sign-in is at, where its file says; shown for an account with no
   // site saved, never used to sign it in or read it.
-  checkIdentity?(home: string | undefined): Promise<{ email: string | null; identity: string | null; signedIn: boolean | null; site?: string | null }>
+  checkIdentity?(home: string | undefined, options?: { fresh?: boolean; initial?: boolean }): Promise<{ email: string | null; identity: string | null; signedIn: boolean | null; site?: string | null }>
   // Its CLI's arguments to sign in, and out, in the folder its env names.
   login: readonly string[]
   logout: readonly string[]

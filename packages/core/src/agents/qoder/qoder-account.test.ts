@@ -3,8 +3,11 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EnvironmentService } from '../../environment-check'
 import { writeTestNodeCommand } from '../../test-node-command'
 import { qoderAccounts, qodercnAccounts } from './qoder-account'
+import { invalidateQoderStatus } from './qoder-cli'
+import { QODER_VARIANTS } from './qoder-variant'
 
 describe('Qoder Global & Qoder CN account isolation', () => {
   let root: string
@@ -39,6 +42,8 @@ describe('Qoder Global & Qoder CN account isolation', () => {
   })
 
   afterEach(() => {
+    invalidateQoderStatus(QODER_VARIANTS.qoder)
+    invalidateQoderStatus(QODER_VARIANTS.qodercn)
     vi.restoreAllMocks()
     vi.unstubAllEnvs()
     try {
@@ -114,5 +119,110 @@ describe('Qoder Global & Qoder CN account isolation', () => {
     const noopCmd = await qodercnAccounts.authCommand!('logout', undefined)
     execFileSync(noopCmd.command, [...noopCmd.args], { env: { ...process.env, ...noopCmd.env } })
     expect(readFileSync(path.join(ownCn, '.auth', 'cred.json'), 'utf8')).toBe('{"scope":"cn"}')
+  })
+
+  it('checks sign-in and identity in a single status invocation per edition and handles failures cleanly', async () => {
+    const globalCounter = path.join(root, 'global-calls.txt')
+    const cnCounter = path.join(root, 'cn-calls.txt')
+    writeTestNodeCommand(
+      bin,
+      'qodercli',
+      `const fs = require('node:fs');
+      fs.appendFileSync(${JSON.stringify(globalCounter)}, '1\\n');
+      const dir = process.env.QODER_CONFIG_DIR || '';
+      if (dir.includes('fail')) process.exit(1);
+      if (dir.includes('signed-out')) { console.log(JSON.stringify({ logged_in: false, version: '1.1.105' })); process.exit(0); }
+      setTimeout(() => console.log(JSON.stringify({ logged_in: true, version: '1.1.105', email: 'global@example.com' })), 80);`
+    )
+    writeTestNodeCommand(
+      bin,
+      'qoderclicn',
+      `const fs = require('node:fs');
+      fs.appendFileSync(${JSON.stringify(cnCounter)}, '1\\n');
+      console.log(JSON.stringify({ logged_in: true, version: '1.1.105', username: 'cn-member' }));`
+    )
+
+    // Concurrent calls for the same edition/home deduplicate onto one in-flight CLI probe.
+    const [g1, g2] = await Promise.all([
+      qoderAccounts.checkIdentity!(undefined),
+      qoderAccounts.checkIdentity!(undefined)
+    ])
+    expect(g1).toEqual({ email: 'global@example.com', identity: 'global@example.com', signedIn: true })
+    expect(g2).toEqual(g1)
+    expect(readFileSync(globalCounter, 'utf8').trim().split('\n')).toHaveLength(1)
+
+    expect(await qodercnAccounts.checkIdentity!(undefined)).toEqual({ email: 'cn-member', identity: 'cn-member', signedIn: true })
+    expect(readFileSync(cnCounter, 'utf8').trim().split('\n')).toHaveLength(1)
+
+    expect(await qoderAccounts.checkIdentity!(path.join(root, 'signed-out'))).toEqual({ email: null, identity: null, signedIn: false })
+    expect(await qoderAccounts.checkIdentity!(path.join(root, 'fail-probe'))).toEqual({ email: null, identity: null, signedIn: null })
+  })
+
+  it('returns signedIn: null when the CLI binary is temporarily missing so new accounts are not discarded', async () => {
+    vi.stubEnv('PATH', path.join(root, 'empty-bin'))
+    expect(await qoderAccounts.checkIdentity!(undefined)).toEqual({ email: null, identity: null, signedIn: null })
+    expect(await qodercnAccounts.checkIdentity!(undefined)).toEqual({ email: null, identity: null, signedIn: null })
+  })
+
+  it('shares the initial startup status with staggered EnvironmentService detection for both signed-in and signed-out defaults, and runs fresh on explicit refresh', async () => {
+    const globalCounter = path.join(root, 'staggered-global.txt')
+    const cnCounter = path.join(root, 'staggered-cn.txt')
+    const stateFile = path.join(root, 'global-state.json')
+    writeFileSync(stateFile, JSON.stringify({ logged_in: true, version: '1.1.105', email: 'first@example.com' }))
+    writeTestNodeCommand(
+      bin,
+      'qodercli',
+      `const fs = require('node:fs');
+      if (process.argv.includes('--version')) { console.log('1.1.105'); process.exit(0); }
+      fs.appendFileSync(${JSON.stringify(globalCounter)}, '1\\n');
+      console.log(fs.readFileSync(${JSON.stringify(stateFile)}, 'utf8'));`
+    )
+    writeTestNodeCommand(
+      bin,
+      'qoderclicn',
+      `const fs = require('node:fs');
+      if (process.argv.includes('--version')) { console.log('1.1.105'); process.exit(0); }
+      fs.appendFileSync(${JSON.stringify(cnCounter)}, '1\\n');
+      console.log(JSON.stringify({ logged_in: false, version: '1.1.105' }));`
+    )
+
+    // 1. Initial account check runs and finishes BEFORE EnvironmentService runs (staggered).
+    expect(await qoderAccounts.checkIdentity!(undefined, { initial: true })).toEqual({
+      email: 'first@example.com', identity: 'first@example.com', signedIn: true
+    })
+    expect(await qodercnAccounts.checkIdentity!(undefined, { initial: true })).toEqual({
+      email: null, identity: null, signedIn: false
+    })
+
+    // 2. First EnvironmentService check reuses the one-shot startup status (no extra CLI calls)
+    // and passes defaultSignedIn so a signed-out default slot is not probed a third time.
+    const fallbackCalls: Array<{ agent: string; defaultSignedIn: boolean | null | undefined }> = []
+    const envService = new EnvironmentService({
+      pathEnv: bin,
+      platform: process.platform,
+      signedIn: {
+        qoder: async (defaultSignedIn) => {
+          fallbackCalls.push({ agent: 'qoder', defaultSignedIn })
+          return defaultSignedIn ?? null
+        },
+        qodercn: async (defaultSignedIn) => {
+          fallbackCalls.push({ agent: 'qodercn', defaultSignedIn })
+          return defaultSignedIn ?? null
+        }
+      }
+    })
+    const firstEnv = await envService.check(true)
+    expect(firstEnv.checks.find((c) => c.tool === 'qoder')).toMatchObject({ status: 'ok', version: '1.1.105', signedIn: true })
+    expect(firstEnv.checks.find((c) => c.tool === 'qodercn')).toMatchObject({ status: 'ok', version: '1.1.105', signedIn: false })
+    expect(fallbackCalls).toEqual([{ agent: 'qodercn', defaultSignedIn: false }])
+    expect(readFileSync(globalCounter, 'utf8').trim().split('\n')).toHaveLength(1)
+    expect(readFileSync(cnCounter, 'utf8').trim().split('\n')).toHaveLength(1)
+
+    // 3. Explicit fresh check always queries the CLI again and sees updated identity.
+    writeFileSync(stateFile, JSON.stringify({ logged_in: true, version: '1.1.105', email: 'second@example.com' }))
+    expect(await qoderAccounts.checkIdentity!(undefined, { fresh: true })).toEqual({
+      email: 'second@example.com', identity: 'second@example.com', signedIn: true
+    })
+    expect(readFileSync(globalCounter, 'utf8').trim().split('\n')).toHaveLength(2)
   })
 })

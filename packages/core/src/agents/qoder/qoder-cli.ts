@@ -88,19 +88,81 @@ async function runProbe(variant: QoderVariant, file: string, args: readonly stri
   return pending.catch(() => null)
 }
 
-export async function readQoderStatus(variant: QoderVariant, file: string, home?: string, platform: NodeJS.Platform = process.platform): Promise<QoderStatusInfo | null> {
-  const extraEnv = home ? { [variant.configEnvVar]: home } : undefined
-  const result = await runProbe(variant, file, ['status', '-o', 'json'], platform, extraEnv)
-  if (!result) return null
-  const text = result.stdout.trim()
-  const start = text.indexOf('{')
-  if (start < 0) return null
-  try {
-    const parsed = QoderStatus.safeParse(JSON.parse(text.slice(start)))
-    return parsed.success ? parsed.data : null
-  } catch {
-    return null
+export type QoderStatusOptions = {
+  fresh?: boolean
+  seedStartup?: boolean
+  consumeStartup?: boolean
+}
+
+const inFlightStatus = new Map<string, { promise: Promise<QoderStatusInfo | null>; consumedByStartup: boolean }>()
+// One-shot startup probe shared between initial account verification and the first environment
+// detection pass; consumed once or invalidated on any fresh check, login, or logout.
+const startupStatus = new Map<string, QoderStatusInfo>()
+const statusGeneration = new Map<string, number>()
+
+export function invalidateQoderStatus(variant: QoderVariant, home?: string): void {
+  const prefix = `${variant.kind}\0`
+  const homeSegment = `\0${home ?? ''}\0`
+  for (const key of new Set([...inFlightStatus.keys(), ...startupStatus.keys(), ...statusGeneration.keys()])) {
+    if (!key.startsWith(prefix)) continue
+    if (home !== undefined && !key.includes(homeSegment)) continue
+    statusGeneration.set(key, (statusGeneration.get(key) ?? 0) + 1)
+    startupStatus.delete(key)
+    inFlightStatus.delete(key)
   }
+}
+
+export async function readQoderStatus(
+  variant: QoderVariant,
+  file: string,
+  home?: string,
+  platform: NodeJS.Platform = process.platform,
+  options?: QoderStatusOptions
+): Promise<QoderStatusInfo | null> {
+  const key = `${variant.kind}\0${file}\0${home ?? ''}\0${platform}`
+  if (options?.fresh) {
+    statusGeneration.set(key, (statusGeneration.get(key) ?? 0) + 1)
+    startupStatus.delete(key)
+    inFlightStatus.delete(key)
+  } else {
+    if (options?.consumeStartup) {
+      const seeded = startupStatus.get(key)
+      if (seeded) {
+        startupStatus.delete(key)
+        return seeded
+      }
+    }
+    const running = inFlightStatus.get(key)
+    if (running) {
+      if (options?.consumeStartup) running.consumedByStartup = true
+      return running.promise
+    }
+  }
+  const generation = statusGeneration.get(key) ?? 0
+  const extraEnv = home ? { [variant.configEnvVar]: home } : undefined
+  const entry = { promise: Promise.resolve<QoderStatusInfo | null>(null), consumedByStartup: false }
+  const probe = (async () => {
+    const result = await runProbe(variant, file, ['status', '-o', 'json'], platform, extraEnv)
+    if (!result) return null
+    const text = result.stdout.trim()
+    const start = text.indexOf('{')
+    if (start < 0) return null
+    try {
+      const parsed = QoderStatus.safeParse(JSON.parse(text.slice(start)))
+      const data = parsed.success ? parsed.data : null
+      if (data && options?.seedStartup && !entry.consumedByStartup && (statusGeneration.get(key) ?? 0) === generation) {
+        startupStatus.set(key, data)
+      }
+      return data
+    } catch {
+      return null
+    }
+  })().finally(() => {
+    if (inFlightStatus.get(key) === entry) inFlightStatus.delete(key)
+  })
+  entry.promise = probe
+  if (!options?.fresh) inFlightStatus.set(key, entry)
+  return probe
 }
 
 async function verifyDispatcherCli(variant: QoderVariant, file: string, platform: NodeJS.Platform): Promise<boolean> {
@@ -168,7 +230,7 @@ export async function detectQoderCli(variant: QoderVariant, pathEnv: string, pla
   let unverified: string | null = null
   for (const candidate of candidates) {
     if (candidate.needsIdentityCheck && !(await verifyDispatcherCli(variant, candidate.file, platform))) continue
-    const status = await readQoderStatus(variant, candidate.file, undefined, platform)
+    const status = await readQoderStatus(variant, candidate.file, undefined, platform, { consumeStartup: true })
     if (status) {
       const version = parseQoderVersion(status.version ?? '') ?? parseQoderVersion((await runProbe(variant, candidate.file, ['--version'], platform))?.stdout ?? '')
       if (version) return { status: 'ok', version, path: candidate.file, signedIn: status.logged_in }

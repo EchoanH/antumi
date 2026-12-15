@@ -10487,6 +10487,7 @@ div.inspector-empty > p { margin: 0 0 8px; }
   white-space: nowrap;
 }
 .environment-pill[data-level='ok'] { background: color-mix(in srgb, var(--status-done) 14%, transparent); color: var(--status-done); }
+.environment-pill[data-level='muted'] { background: var(--fill-2); color: var(--text-muted); }
 .environment-pill[data-level='warning'] { background: color-mix(in srgb, var(--warning) 18%, transparent); color: var(--warning); }
 .environment-pill[data-level='danger'] { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
 

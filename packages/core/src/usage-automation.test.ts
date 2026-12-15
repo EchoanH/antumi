@@ -113,4 +113,60 @@ describe('quota automation', () => {
     expect(dailyWarmSlot(['09:00'], 'Asia/Shanghai', Date.parse('2026-10-22T03:00:00Z'))).toBeNull()
     expect(dailyWarmSlot(['01:30'], 'America/New_York', Date.parse('2026-11-01T06:45:00Z'))).toBe('2026-11-01/01:30')
   })
+
+  it('waits for initial account verification before skipping policies or switching accounts, and unblocks on close', async () => {
+    const ctx = setup()
+    ctx.automation.configure({ ...ctx.policy, weekReset: false, daily: ['09:00'] })
+    ctx.setReading({ ...ctx.reading, windows: [{ kind: 'session', model: null, usedPercent: 0, resetsAt: now + 5 * 3600_000, windowMinutes: 300 }] })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    ctx.deps.waitForAccounts = () => gate
+    ctx.accounts.accounts[0]!.signedIn = false
+    ctx.accounts.accounts[0]!.authState = 'checking'
+
+    const tick = ctx.automation.tick()
+    await Promise.resolve()
+    expect(ctx.deps.warmup).not.toHaveBeenCalled()
+
+    ctx.accounts.accounts[0]!.signedIn = true
+    ctx.accounts.accounts[0]!.authState = 'signed-in'
+    release()
+    await tick
+    expect(ctx.deps.warmup).toHaveBeenCalledTimes(1)
+
+    // stop() unblocks callers (such as ScheduleService.stop()) BEFORE close() waits on them,
+    // and ensureQuota passes the specific agent so one slow agent does not block another.
+    const waitedAgents: Array<string | undefined> = []
+    ctx.deps.waitForAccounts = (agent) => {
+      waitedAgents.push(agent)
+      return new Promise<void>(() => {})
+    }
+    const schedulerTask = ctx.automation.ensureQuota('codex')
+    await Promise.resolve()
+    expect(waitedAgents).toEqual(['codex'])
+    ctx.automation.stop()
+    await schedulerTask
+    await ctx.automation.close()
+    expect(ctx.deps.switchAccount).not.toHaveBeenCalled()
+  })
+
+  it('processes ready agents in pass() without blocking behind another agent still verifying', async () => {
+    const ctx = setup()
+    ctx.accounts.accounts.push({ id: 'default', agent: 'claude', label: null, email: 'claude@test', plan: 'Max', signedIn: true, authState: 'signed-in', createdAt: 0 })
+    ctx.automation.configure({ ...ctx.policy, agent: 'claude', weekReset: false, daily: ['09:00'] })
+    ctx.automation.configure({ ...ctx.policy, agent: 'codex', weekReset: false, daily: ['09:00'] })
+    const idleWindow = { kind: 'session' as const, model: null, usedPercent: 0, resetsAt: now + 5 * 3600_000, windowMinutes: 300 }
+    ctx.deps.usage = () => [
+      { ...ctx.reading, agent: 'claude', windows: [idleWindow] },
+      { ...ctx.reading, agent: 'codex', windows: [idleWindow] }
+    ]
+    // Claude is blocked forever; Codex is already settled and must still warm up immediately.
+    ctx.deps.waitForAccounts = (agent) => agent === 'claude' ? new Promise<void>(() => {}) : Promise.resolve()
+
+    const tick = ctx.automation.tick()
+    await vi.waitFor(() => expect(ctx.deps.warmup).toHaveBeenCalledWith('codex', 'default'))
+    expect(ctx.deps.warmup).not.toHaveBeenCalledWith('claude', 'default')
+    ctx.automation.stop()
+    await tick
+  })
 })

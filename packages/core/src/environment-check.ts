@@ -43,7 +43,7 @@ type Options = {
   pathEnv: string
   platform: NodeJS.Platform
   // Whether the tool has an account to run with; left out for one that has none to have.
-  signedIn: Partial<Record<EnvironmentTool, () => Promise<boolean | null>>>
+  signedIn: Partial<Record<EnvironmentTool, (defaultSignedIn?: boolean | null) => Promise<boolean | null>>>
   authentication?: Partial<Record<EnvironmentTool, () => Promise<Pick<EnvironmentCheck, 'signedIn' | 'authSource'>>>>
   applicationDirs?: string[]
   now?: () => number
@@ -230,7 +230,7 @@ export class EnvironmentService {
       const login = detected.status === 'ok' && adapter?.nativeAccountLogin ? { nativeAccountLogin: true as const } : {}
       if (detected.status === 'ok' && detected.signedIn !== true) {
         const auth = authentication?.[tool]
-        const identity = auth ? await auth().catch(() => ({ signedIn: null })) : { signedIn: signedIn[tool] ? await signedIn[tool]().catch(() => null) : null }
+        const identity = auth ? await auth().catch(() => ({ signedIn: null })) : { signedIn: signedIn[tool] ? await signedIn[tool](detected.signedIn).catch(() => null) : null }
         if (identity.signedIn === true || (detected.signedIn === null && identity.signedIn !== null)) return { tool, ...detected, ...login, ...identity }
       }
       return { tool, ...detected, ...login }
