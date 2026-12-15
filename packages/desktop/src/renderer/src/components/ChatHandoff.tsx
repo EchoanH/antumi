@@ -1,6 +1,6 @@
 import { t } from '../i18n'
 import { checkTaskHandoff, ChatPermissionMode, type ChatImage, type ChatReference, type AgentKind, type ChatModel, type Conversation, type ModelProvider, type TaskLaunchOptions } from '@antumi/protocol'
-import { resolveModel, useAgentCatalog } from '../agent-models'
+import { agentDefaultModelChoice, resolveEffectiveModelChoice, resolveModel, useAgentCatalog } from '../agent-models'
 import { providerFor } from '../model-provider-choice'
 import { cancelHandoff, chooseHandoffMode, chooseHandoffModel, chooseHandoffProvider, proposeHandoff, useHandoffs, type PendingHandoff } from '../chat-handoff'
 import { perform, useCore, useTaskHandoffSupported } from '../core-store'
@@ -69,9 +69,15 @@ export function useComposerHandoff(conversation: Conversation, images: readonly 
   // An agent the conversation's provider serves goes on on it, unless the user picks another;
   // another, on its own account.
   const providers = useCore((s) => s.modelProviders)
+  const agentDefaultModels = useCore((s) => s.chatSettings?.agentDefaultModels)
   const targetProvider = handoffProvider(providers, conversation.modelProvider, picked)
+  const targetProviderId = picked?.modelProvider !== undefined ? picked.modelProvider : conversation.modelProvider ?? null
   const catalog = useAgentCatalog(picked?.agent ?? null, modelsSupported, targetProvider)
-  const { model, modelId, effort } = resolveModel(catalog, picked ?? {})
+  const agentDefault = agentDefaultModelChoice(picked?.agent, targetProviderId, agentDefaultModels, catalog)
+  const resolved = resolveModel(catalog, resolveEffectiveModelChoice(picked ?? {}, agentDefault))
+  const { model } = resolved
+  const { modelId } = resolveModel(catalog, picked ?? {})
+  const effort = picked?.effort ? resolved.effort : undefined
   const turn = conversation.sessionId ? (conversation.chat?.turn ?? null) : null
   const dependencies = task ? task.dependsOn.map((other) => tasks[other]).filter((dependency) => dependency !== undefined) : []
   const found = task ? checkTaskHandoff(task, dependencies, turn) : null
@@ -167,21 +173,27 @@ export function HandoffProviderPicker({ conversationId, agent }: { conversationI
 export function HandoffModelPicker({ conversationId, agent }: { conversationId: string; agent: AgentKind }) {
   const modelsSupported = useCore((s) => s.rpc?.features.includes('handoff-model') ?? false)
   const providers = useCore((s) => s.modelProviders)
+  const agentDefaultModels = useCore((s) => s.chatSettings?.agentDefaultModels)
   const chosen = useCore((s) => s.conversations[conversationId]?.modelProvider)
   const pending = useHandoffs((s) => s[conversationId])
-  const catalog = useAgentCatalog(agent, modelsSupported, handoffProvider(providers, chosen, pending), pending?.modelProvider !== undefined ? pending.modelProvider : chosen)
-  const { modelId, defaultModel, effort } = resolveModel(catalog, pending ?? {})
-  if (!catalog?.models.length) return null
+  const targetProviderId = pending?.modelProvider !== undefined ? pending.modelProvider : chosen ?? null
+  const catalog = useAgentCatalog(agent, modelsSupported, handoffProvider(providers, chosen, pending), targetProviderId)
+  const agentDefault = agentDefaultModelChoice(agent, targetProviderId, agentDefaultModels, catalog)
+  const { modelId, defaultModel, effort } = resolveModel(catalog, resolveEffectiveModelChoice(pending ?? {}, agentDefault))
+  const shown = modelId ?? agentDefault?.model ?? defaultModel?.id ?? null
+  const listed = (catalog?.models ?? []).map((each) => ({ value: each.id, label: each.label, description: each.description, suffix: modelMeta(each), efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))
+  const unlisted = shown && !listed.some((each) => each.value === shown) ? shown : null
+  if (!catalog?.models.length && !unlisted) return null
   return (
     <ChatModelPicker
-      models={catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, suffix: modelMeta(each), efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))}
-      model={modelId ?? defaultModel?.id ?? null}
+      models={unlisted ? [{ value: unlisted, label: unlisted, description: t('AgentModelPicker.unlisted'), efforts: effort ? [{ value: effort, label: effortLabel(effort) }] : [] }, ...listed] : listed}
+      model={shown}
       effort={effort ?? null}
       onModel={(model) => {
-        const efforts = catalog.models.find((each) => each.id === model)?.efforts ?? []
-        chooseHandoffModel(conversationId, { model, ...(effort && efforts.includes(effort) ? { effort } : {}) })
+        const efforts = catalog?.models.find((each) => each.id === model)?.efforts ?? []
+        chooseHandoffModel(conversationId, { model, ...(pending?.effort && efforts.includes(pending.effort) ? { effort: pending.effort } : {}) })
       }}
-      onEffort={(next) => chooseHandoffModel(conversationId, { model: modelId ?? defaultModel?.id, effort: next })}
+      onEffort={(next) => chooseHandoffModel(conversationId, { ...(pending?.model ? { model: pending.model } : {}), effort: next })}
     />
   )
 }

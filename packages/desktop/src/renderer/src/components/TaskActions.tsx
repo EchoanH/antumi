@@ -28,7 +28,7 @@ import { readTaskChatMarkdown } from '../task-chat-markdown'
 import { downloadMarkdown } from '../download-markdown'
 import { performStart } from '../start-report'
 import { summarizeConversationRules } from '../coding-rules-presentation'
-import { resolveModel, useAgentCatalog } from '../agent-models'
+import { agentDefaultModelChoice, resolveEffectiveModelChoice, resolveModel, useAgentCatalog } from '../agent-models'
 import { reasonText, STATUS_HINT, STATUS_LABEL } from '../labels'
 import { waitingOn } from '../task-waiting'
 import { taskProfile, taskRunsOn } from '../task-profile'
@@ -355,7 +355,7 @@ function StartButton({ task, dependencies, labelled }: { task: Task; dependencie
 
 // Carrying the task out later, unattended: once its time comes and its agent has quota again.
 // Once scheduled, the button says when and leads to the page of scheduled runs.
-function ScheduleButton({ task, dependencies, labelled }: { task: Task; dependencies: readonly Task[]; labelled: boolean }) {
+export function ScheduleButton({ task, dependencies, labelled }: { task: Task; dependencies: readonly Task[]; labelled: boolean }) {
   const supported = useSchedulesSupported() && (task.agent === null || agentDescriptor(task.agent).capabilities.unattended)
   const scheduled = useCore((s) => openRunForTask(s.schedules, task.id))
   const tasks = useCore((s) => s.tasks)
@@ -364,11 +364,14 @@ function ScheduleButton({ task, dependencies, labelled }: { task: Task; dependen
   // A scheduled run takes the task's model and effort (its mode is the unattended one).
   const launchSupported = useTaskLaunchSupported()
   const providers = useCore((s) => s.modelProviders)
+  const agentDefaultModels = useCore((s) => s.chatSettings?.agentDefaultModels)
   const conversationProvider = useCore((s) => (task.conversationId ? s.conversations[task.conversationId]?.modelProvider : undefined))
   const profile = useTaskProfile(task)
   const runs = taskRunsOn(task.launch, profile)
-  const catalog = useAgentCatalog(task.agent, open && launchSupported, providerFor(providers, conversationProvider ?? runs.modelProvider, task.agent))
-  const { model, effort } = resolveModel(catalog, { model: runs.model ?? undefined, effort: runs.effort ?? undefined })
+  const effectiveProvider = conversationProvider ?? runs.modelProvider
+  const catalog = useAgentCatalog(task.agent, open && launchSupported, providerFor(providers, effectiveProvider, task.agent))
+  const agentDefault = agentDefaultModelChoice(task.agent, effectiveProvider, agentDefaultModels, catalog)
+  const { model, effort } = resolveModel(catalog, resolveEffectiveModelChoice({ model: runs.model ?? undefined, effort: runs.effort ?? undefined }, agentDefault))
   const runsIn = model ? t('TaskActions.use', { value1: model.label, value2: effort ? ` · ${effortLabel(effort)}` : '' }) : ''
   if (!supported) return null
   if (scheduled) {

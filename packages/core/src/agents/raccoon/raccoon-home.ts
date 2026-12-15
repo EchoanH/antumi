@@ -139,13 +139,17 @@ export async function prepareRaccoonHome(home = raccoonHome(), options: { source
   if (models.length && await readJsonIfExists(files.profiles).catch(() => undefined) === undefined) await writePrivateJson(files.profiles, raccoonProfile(models, files.auth).registry)
 }
 
-export async function raccoonModels(home = raccoonHome(), options: { source?: string; fetcher?: typeof fetchCatalog } = {}): Promise<RaccoonModel[]> {
+export async function raccoonCatalogModels(home = raccoonHome(), options: { source?: string; fetcher?: typeof fetchCatalog } = {}): Promise<{ models: RaccoonModel[]; fresh: boolean }> {
   const signIn = await syncSignIn(home, options.source)
   if (signIn.state === 'missing') throw new Rejection('raccoon-signed-out', SIGNED_OUT)
   const fresh = signIn.state === 'ok' ? await refreshCatalog(home, signIn.token, options.fetcher ?? fetchCatalog).catch(() => null) : null
   const models = fresh ?? await cachedCatalog(home)
   if (!models.length) throw new Rejection(signIn.state === 'expired' ? 'raccoon-sign-in-expired' : 'chat-catalog-empty', signIn.state === 'expired' ? EXPIRED : '读不到商汤小浣熊的模型列表，请检查网络后重试')
-  return models
+  return { models, fresh: fresh !== null }
+}
+
+export async function raccoonModels(home = raccoonHome(), options: { source?: string; fetcher?: typeof fetchCatalog } = {}): Promise<RaccoonModel[]> {
+  return (await raccoonCatalogModels(home, options)).models
 }
 
 export async function raccoonSignedIn(source = desktopAuthFile(), now = Date.now()): Promise<boolean> {

@@ -14,6 +14,7 @@ type Action = z.infer<typeof Action>
 const SavedPolicy = UsageAutomationPolicy.extend({ identity: z.string().nullable() })
 export type AutomationDeps = {
   accounts(): AgentAccounts
+  waitForAccounts?(agent?: AgentKind): Promise<void>
   usage(): AgentUsage[]
   refresh(agent: AgentKind, account: string): Promise<void>
   switchAccount(agent: AgentKind, account: string): string | null
@@ -51,11 +52,15 @@ export class UsageAutomation {
   private timer: ReturnType<typeof setInterval> | undefined
   private ticking: Promise<void> | null = null
   private stopped = false
+  private closed = false
+  private stopWaiting: (() => void) | null = null
+  private readonly stoppedPromise: Promise<void>
   private readonly nextRead = new Map<string, number>()
 
   constructor(file: string, private readonly deps: AutomationDeps, private readonly now: () => number = Date.now) {
     this.db = new DatabaseSync(file)
     this.db.exec('PRAGMA journal_mode = WAL')
+    this.stoppedPromise = new Promise<void>((resolve) => { this.stopWaiting = resolve })
   }
 
   state(): UsageAutomationState {
@@ -78,7 +83,25 @@ export class UsageAutomation {
   }
 
   start(): void { this.timer = setInterval(() => void this.tick(), 60_000); this.timer.unref() }
-  async close(): Promise<void> { this.stopped = true; clearInterval(this.timer); await this.ticking; await Promise.allSettled(this.locks.values()); this.db.close() }
+  stop(): void {
+    this.stopped = true
+    this.stopWaiting?.()
+    clearInterval(this.timer)
+  }
+  async close(): Promise<void> {
+    this.stop()
+    await this.ticking
+    await Promise.allSettled(this.locks.values())
+    if (!this.closed) {
+      this.closed = true
+      this.db.close()
+    }
+  }
+
+  private async waitForAccounts(agent?: AgentKind): Promise<void> {
+    if (!this.deps.waitForAccounts) return
+    await Promise.race([this.deps.waitForAccounts(agent), this.stoppedPromise])
+  }
 
   tick(): Promise<void> {
     if (this.stopped) return Promise.resolve()
@@ -130,6 +153,8 @@ export class UsageAutomation {
 
   async ensureQuota(agent: AgentKind): Promise<void> {
     if (this.stopped) return
+    await this.waitForAccounts(agent)
+    if (this.stopped) return
     const state = this.deps.accounts(), account = state.active[agent] ?? 'default'
     if (this.deps.switchAccount(agent, account)) return
     const policy = this.state().policies.find((entry) => entry.agent === agent && entry.account === account)
@@ -173,50 +198,62 @@ export class UsageAutomation {
 
   private async pass(): Promise<void> {
     const now = this.now()
+    const byAgent = new Map<AgentKind, Array<ReturnType<UsageAutomation['state']>['policies'][number]>>()
     for (const policy of this.state().policies) {
-      if (this.stopped) return
-      if (!this.account(policy.agent, policy.account)?.signedIn || (!policy.daily.length && !policy.afterReset && !policy.expiringReset)) continue
-      const scope = `${policy.agent}/${policy.account}`
-      if ((this.nextRead.get(scope) ?? 0) > now) continue
-      this.nextRead.set(scope, now + 5 * 60_000)
-      await this.locked(policy.agent, policy.account, async () => {
-        await this.deps.refresh(policy.agent, policy.account)
-        if (this.stopped) return
-        if (!this.enabled(policy.agent, policy.account)) return
-        const current = this.state().policies.find((entry) => entry.agent === policy.agent && entry.account === policy.account)
-        if (JSON.stringify(current) !== JSON.stringify(policy)) return
-        const reading = accountUsage(this.deps.usage(), policy.agent, policy.account)
-        if (!reading || reading.status !== 'ok' || now - reading.updatedAt > 30 * 60_000) return
-        if (policy.expiringReset && reading.resetCredits?.usable) {
-          const credit = reading.resetCredits.credits.find((entry) => entry.id && entry.expiresAt !== null && entry.expiresAt > now && entry.expiresAt - now <= 24 * HOUR)
-          if (credit?.id && credit.expiresAt && reading.windows.some((window) => window.usedPercent > 0 && credit.clears.includes(window.kind) && (window.resetsAt === null || window.resetsAt > now))) {
-            const action = this.action(policy.agent, policy.account, 'expiring', `expiring/${policy.agent}/${policy.account}/${credit.id}`, credit.expiresAt)
-            action.credit = credit.id
-            if (action.state !== 'completed' && action.attempts < 3 && action.next <= now) await this.spend(action).catch(() => {})
-          }
-        }
-        const session = reading.windows.find((window) => window.kind === 'session' && window.model === null)
-        const unused = reading.windows.find((window) => window.model === null && idleWindow(window, now))
-        if (!unused || quotaVerdict(reading, now).state === 'exhausted') return
-        const daily = session && idleWindow(session, now) ? dailyWarmSlot(policy.daily, policy.timeZone, now) : null
-        const heldForDaily = session && idleWindow(session, now) && nextDailyMinutes(policy.daily, policy.timeZone, now) < session.windowMinutes
-        const cooling = this.actions().some((entry) => entry.agent === policy.agent && entry.account === policy.account && entry.kind === 'warmup' && entry.state !== 'failed' && entry.until > now)
-        // An idle endpoint may move its reset time on every read; do not warm it every poll.
-        const reset = policy.afterReset && !heldForDaily && !cooling ? `reset/${unused.kind}/${unused.resetsAt}` : null
-        const slot = daily ?? reset
-        if (!slot) return
-        const action = this.action(policy.agent, policy.account, 'warmup', `warmup/${policy.agent}/${policy.account}/${slot}`, now + (session?.windowMinutes ?? 300) * 60_000)
-        if (action.state === 'completed' || (action.state === 'pending' && action.attempts > 0) || action.attempts >= 3 || action.next > now) return
-        action.attempts++; action.at = now; action.next = now + 15 * 60_000 * 2 ** (action.attempts - 1)
-        // Do not replay an ambiguous in-flight request after core restarts.
-        action.state = 'pending'; action.detail = 'started'; this.save(action)
-        try {
-          await this.deps.warmup(policy.agent, policy.account)
-          await this.deps.refresh(policy.agent, policy.account)
-          action.state = 'completed'; action.detail = 'completed'; this.save(action)
-        } catch (error) { action.state = error instanceof WarmupUncertain ? 'pending' : 'failed'; action.detail = error instanceof Error ? error.message : 'warmup failed'; this.save(action) }
-      }).catch((error: unknown) => console.error('[antumi-core] quota automation account:', error instanceof Error ? error.message : String(error)))
+      const group = byAgent.get(policy.agent) ?? []
+      group.push(policy)
+      byAgent.set(policy.agent, group)
     }
+    await Promise.allSettled([...byAgent.entries()].map(async ([agent, policies]) => {
+      if (this.stopped) return
+      await this.waitForAccounts(agent)
+      if (this.stopped) return
+      for (const policy of policies) {
+        if (this.stopped) return
+        if (!this.account(policy.agent, policy.account)?.signedIn || (!policy.daily.length && !policy.afterReset && !policy.expiringReset)) continue
+        const scope = `${policy.agent}/${policy.account}`
+        if ((this.nextRead.get(scope) ?? 0) > now) continue
+        this.nextRead.set(scope, now + 5 * 60_000)
+        await this.locked(policy.agent, policy.account, async () => {
+          await this.deps.refresh(policy.agent, policy.account)
+          if (this.stopped) return
+          if (!this.enabled(policy.agent, policy.account)) return
+          const current = this.state().policies.find((entry) => entry.agent === policy.agent && entry.account === policy.account)
+          if (JSON.stringify(current) !== JSON.stringify(policy)) return
+          const reading = accountUsage(this.deps.usage(), policy.agent, policy.account)
+          if (!reading || reading.status !== 'ok' || now - reading.updatedAt > 30 * 60_000) return
+          if (policy.expiringReset && reading.resetCredits?.usable) {
+            const credit = reading.resetCredits.credits.find((entry) => entry.id && entry.expiresAt !== null && entry.expiresAt > now && entry.expiresAt - now <= 24 * HOUR)
+            if (credit?.id && credit.expiresAt && reading.windows.some((window) => window.usedPercent > 0 && credit.clears.includes(window.kind) && (window.resetsAt === null || window.resetsAt > now))) {
+              const action = this.action(policy.agent, policy.account, 'expiring', `expiring/${policy.agent}/${policy.account}/${credit.id}`, credit.expiresAt)
+              action.credit = credit.id
+              if (action.state !== 'completed' && action.attempts < 3 && action.next <= now) await this.spend(action).catch(() => {})
+            }
+          }
+          const session = reading.windows.find((window) => window.kind === 'session' && window.model === null)
+          const unused = reading.windows.find((window) => window.model === null && idleWindow(window, now))
+          if (!unused || quotaVerdict(reading, now).state === 'exhausted') return
+          const daily = session && idleWindow(session, now) ? dailyWarmSlot(policy.daily, policy.timeZone, now) : null
+          const heldForDaily = session && idleWindow(session, now) && nextDailyMinutes(policy.daily, policy.timeZone, now) < session.windowMinutes
+          const cooling = this.actions().some((entry) => entry.agent === policy.agent && entry.account === policy.account && entry.kind === 'warmup' && entry.state !== 'failed' && entry.until > now)
+          // An idle endpoint may move its reset time on every read; do not warm it every poll.
+          const reset = policy.afterReset && !heldForDaily && !cooling ? `reset/${unused.kind}/${unused.resetsAt}` : null
+          const slot = daily ?? reset
+          if (!slot) return
+          const action = this.action(policy.agent, policy.account, 'warmup', `warmup/${policy.agent}/${policy.account}/${slot}`, now + (session?.windowMinutes ?? 300) * 60_000)
+          if (action.state === 'completed' || (action.state === 'pending' && action.attempts > 0) || action.attempts >= 3 || action.next > now) return
+          action.attempts++; action.at = now; action.next = now + 15 * 60_000 * 2 ** (action.attempts - 1)
+          // Do not replay an ambiguous in-flight request after core restarts.
+          action.state = 'pending'; action.detail = 'started'; this.save(action)
+          try {
+            await this.deps.warmup(policy.agent, policy.account)
+            await this.deps.refresh(policy.agent, policy.account)
+            action.state = 'completed'; action.detail = 'completed'; this.save(action)
+          } catch (error) { action.state = error instanceof WarmupUncertain ? 'pending' : 'failed'; action.detail = error instanceof Error ? error.message : 'warmup failed'; this.save(action) }
+        }).catch((error: unknown) => console.error('[antumi-core] quota automation account:', error instanceof Error ? error.message : String(error)))
+      }
+    }))
+    if (this.stopped) return
     this.db.prepare("DELETE FROM usage_automation_log WHERE at < ? AND json_extract(data,'$.state') != 'pending' AND id NOT IN (SELECT id FROM usage_automation_log ORDER BY at DESC LIMIT 30)").run(now - 90 * 24 * HOUR)
   }
 }

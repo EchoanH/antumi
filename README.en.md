@@ -369,7 +369,7 @@ Antumi is free and open source. If it helps you, consider sponsoring it. Sponsor
 
 ### Thanks to our sponsors
 
-- **Financial support** — [聚天地之灵气](https://github.com/dashangxue), [侯明汕](https://aircompressor.work), 云, 深山鹧鸪, 铭川Milo, and 小纽扣
+- **Financial support** — [聚天地之灵气](https://github.com/dashangxue), [侯明汕](https://aircompressor.work), 云, 深山鹧鸪, 铭川Milo, 小纽扣, and [Bone](https://github.com/Bone111)
 - **Relay service support** — [urzeye](https://github.com/urzeye)
 
 <table>

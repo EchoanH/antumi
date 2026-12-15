@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import { ChatPermissionMode, checkStartMode, defaultStartMode, sourceStartMode, squadModes, startModes, type SourceTaskDraft, type TaskSource } from '@antumi/protocol'
-import { resolveModel, useProviderCatalog } from '../agent-models'
+import { agentDefaultModelChoice, resolveEffectiveModelChoice, resolveModel, useProviderCatalog } from '../agent-models'
 import { perform, selectTask, setNewTaskOpen, useCore } from '../core-store'
 import { t } from '../i18n'
 import { agentLabel } from '../labels'
@@ -72,9 +72,11 @@ export function useSourceRepair(id: string, source: TaskSource | null, started: 
   const profiles = useCore((s) => squadId ? s.agentProfiles : null)
   const profileId = configured ? configured.profileId : draft?.task.profileId
   const given = useCore((s) => profileId ? s.agentProfiles[profileId] : undefined)
+  const agentDefaultModels = useCore((s) => s.chatSettings?.agentDefaultModels)
   if (!showStart || !source || !tasks) return started && configured ? { configured } : null
 
-  const { model } = resolveModel(catalog, { model: launch?.model ?? undefined })
+  const agentDefault = agentDefaultModelChoice(agent, launch?.modelProvider, agentDefaultModels, catalog)
+  const { model } = resolveModel(catalog, resolveEffectiveModelChoice({ model: launch?.model ?? undefined }, agentDefault))
   const offered = squadId
     ? squad && profiles ? squadModes({ members: resolveSquadRoster(squad, profiles) }, true) : []
     : agent ? startModes(agent, model, backend) : []

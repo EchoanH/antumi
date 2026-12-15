@@ -779,7 +779,7 @@ export const rpcMethods = {
   // ran one, what it lists when asked; on a model provider, that provider's. null when it cannot
   // be asked.
   // With chat-catalog-refresh, an explicit refresh probes the CLI instead of reusing its last list.
-  'conversations.chatCatalog': { params: z.object({ agent: AgentKind, modelProvider: ModelProviderId.optional(), refresh: z.boolean().optional() }), result: ChatCatalog.nullable() },
+  'conversations.chatCatalog': { params: z.object({ agent: AgentKind, modelProvider: ModelProviderId.optional(), refresh: z.boolean().optional(), account: AgentAccountId.optional() }), result: ChatCatalog.nullable() },
   // The files and folders of a conversation's own projects (its working folder when it has none)
   // that match query, as projects.searchFiles finds them: what an @ in its input may name. A phone
   // gets this rather than projects.searchFiles, which reads any folder it is given. Needs

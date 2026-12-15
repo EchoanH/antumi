@@ -112,6 +112,7 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'dsh-cli-missing': t('Readiness.missing'),
   'dsh-standalone-cli-required': t('environmentText.standaloneCliRequired'),
   'dsh-version-probe-failed': t('Readiness.probe-failed'),
+  'dsh-pnpm-store-mismatch': t('labels.dshPnpmStoreMismatch'),
   'dsh-runtime-install-failed': t('labels.dshRuntimeInstallFailed'),
   'dsh-runtime-missing': t('labels.dshRuntimeMissing'),
   'squad-read-only-unsupported': t('squad.readOnlyUnsupported'),

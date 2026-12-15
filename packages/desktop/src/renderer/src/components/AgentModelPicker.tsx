@@ -45,9 +45,9 @@ export function AgentModelPicker({ catalog, choice, defaultSelection, onChange, 
         disabled={disabled || !canPick}
         onModel={(model) => {
           const efforts = catalog?.models.find((each) => each.id === model)?.efforts ?? []
-          onChange({ model, ...(selectedEffort && efforts.includes(selectedEffort) ? { effort: selectedEffort } : {}) })
+          onChange({ model, ...(choice.effort && efforts.includes(choice.effort) ? { effort: choice.effort } : {}) })
         }}
-        onEffort={(next) => onChange({ ...(current ? { model: current } : {}), effort: next })}
+        onEffort={(next) => onChange({ ...(choice.model ? { model: choice.model } : {}), effort: next })}
       />
   if (!onRefresh || disabled) return picker
   const refreshLabel = t(refreshing ? 'AgentModelPicker.refreshingModels' : refreshFailed ? 'AgentModelPicker.refreshFailed' : 'AgentModelPicker.refreshModels')

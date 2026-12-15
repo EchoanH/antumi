@@ -1,5 +1,5 @@
 import type { AgentKind } from '@antumi/protocol'
-import { resolveModel, useAgentCatalog } from '../agent-models'
+import { agentDefaultModelChoice, resolveEffectiveModelChoice, resolveModel, useAgentCatalog } from '../agent-models'
 import { useCore, useDiscussionModelProvidersSupported } from '../core-store'
 import type { MemberRole } from '../discussion-flow'
 import { memberAsJoining, memberProfileUnavailable, type DiscussionMemberDraft } from '../discussions'
@@ -41,11 +41,14 @@ export function DiscussionMemberCard({ member: picked, index, name, role, lead, 
   const providersSupported = useDiscussionModelProvidersSupported()
   const providers = useCore((state) => state.modelProviders)
   const profiles = useCore((state) => state.agentProfiles)
+  const agentDefaultModels = useCore((state) => state.chatSettings?.agentDefaultModels)
   const member = memberAsJoining(picked, profiles)
   const unavailable = memberProfileUnavailable(member, profiles)
+  const effectiveProvider = providersSupported ? member.modelProvider : undefined
   const provider = providersSupported ? providerFor(providers, member.modelProvider, member.agent) : null
-  const catalog = useAgentCatalog(member.agent, true, provider, providersSupported ? member.modelProvider : undefined)
-  const { model } = resolveModel(catalog, { model: member.model, effort: member.effort })
+  const catalog = useAgentCatalog(member.agent, true, provider, effectiveProvider)
+  const agentDefault = agentDefaultModelChoice(member.agent, effectiveProvider, agentDefaultModels, catalog)
+  const { model } = resolveModel(catalog, resolveEffectiveModelChoice({ model: member.model, effort: member.effort }, agentDefault))
   const leadLabel = lead && t(lead === 'author' ? 'DiscussionDraft.makeAuthor' : 'DiscussionDraft.makeChair')
   return (
     <li className="discussion-draft-card menu-anchor" data-unavailable={unavailable || undefined}>
@@ -64,7 +67,7 @@ export function DiscussionMemberCard({ member: picked, index, name, role, lead, 
             <span className="discussion-draft-card-label">{name}</span>
             {role && <span className="discussion-draft-badge" data-lead={role === 'chair' || role === 'author' || undefined}>{ROLE_LABELS[role]}</span>}
           </span>
-          <span className="discussion-draft-card-sub">{[model?.label ?? member.model ?? agentLabel(member.agent), t('DiscussionDraft.readOnlyShort')].join(' · ')}</span>
+          <span className="discussion-draft-card-sub">{[model?.label ?? member.model ?? agentDefault?.model ?? agentLabel(member.agent), t('DiscussionDraft.readOnlyShort')].join(' · ')}</span>
         </span>
       </button>
       {leadLabel && <button type="button" className="discussion-draft-card-lead" disabled={busy} onClick={onLead}>{leadLabel}</button>}

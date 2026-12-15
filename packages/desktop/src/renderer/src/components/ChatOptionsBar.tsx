@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { getLocale, localized, t } from '../i18n'
 import { agentBypassMode, agentDescriptor, permissionModesForClient, agentModeText, hasReadOnlyFence, helperAllowsMode, isHelper, readOnlyManaged, squadTeamModes, startModes, type AgentKind, type ChatItem, type ChatModel, type ChatOption, type ChatPermissionMode, type Conversation } from '@antumi/protocol'
 import { perform, setConversationAccount, showError, useCore } from '../core-store'
-import { useAgentCatalog } from '../agent-models'
+import { agentDefaultModelChoice, useAgentCatalog } from '../agent-models'
 import { providerFor } from '../model-provider-choice'
 import { beginPermissionSwitch, endPermissionSwitch, usePermissionSwitching } from '../permission-switching'
 import { ProviderPicker } from './ProviderPicker'
@@ -149,11 +149,12 @@ export function ChatOptionsBar({ conversation, state, compact = false, repairPer
   const tiersSupported = useCore((s) => s.rpc?.features.includes('chat-service-tier') ?? false)
   const [switchingProvider, setSwitchingProvider] = useState(false)
   const providers = useCore((s) => s.modelProviders)
+  const agentDefaultModels = useCore((s) => s.chatSettings?.agentDefaultModels)
   const activeProvider = providerFor(providers, conversation.modelProvider, agent)
   const activeBackend = useAgentBackend(agent, Boolean(activeProvider))
   // A stage that lists levels only for the model it ran leaves a stopped chat's other models to the catalog, as core checks them.
   const fromCatalog = !running && (!state?.models.length || Boolean(agentDescriptor(agent).partialStageCatalog) || Boolean(conversation.providerChangePending))
-  const catalog = useAgentCatalog(agent, fromCatalog, activeProvider, conversation.modelProvider)
+  const catalog = useAgentCatalog(agent, fromCatalog, activeProvider, conversation.modelProvider, next?.account ?? undefined)
   const availableModels = conversation.providerChangePending
     ? catalog?.models ?? []
     : fromCatalog && catalog?.models.length ? catalog.models : state?.models ?? []
@@ -172,17 +173,20 @@ export function ChatOptionsBar({ conversation, state, compact = false, repairPer
   }
   const permissionMode = (running ? state?.permissionMode : next?.permissionMode ?? state?.permissionMode) ?? null
   const modelId = (conversation.providerChangePending ? next?.model : running ? state?.model : next?.model ?? state?.model) ?? null
+  const agentDefault = !running && !modelId ? agentDefaultModelChoice(agent, conversation.modelProvider, agentDefaultModels, catalog) : undefined
   // A model picked since takes its own default effort unless one was picked for it too.
-  const effort = (conversation.providerChangePending ? next?.effort : running ? state?.effort : next?.effort ?? (next?.model && next.model !== state?.model ? null : state?.effort)) ?? null
+  const effort = (conversation.providerChangePending ? next?.effort : running ? state?.effort : next?.effort ?? (next?.model && next.model !== state?.model ? null : state?.effort)) ?? (!running && !modelId ? agentDefault?.effort ?? null : null)
+  const fallbackModel = (agentDefault ? availableModels.find((each) => each.id === agentDefault.model) : undefined) ?? (agentDefault ? undefined : availableModels.find((each) => each.isDefault))
   // Running stages offer exactly what the runtime reported; stopped ones follow the active backend.
-  const waitingModes = nextStartModes(agent, state?.permissionModes ?? [], availableModels.find((each) => each.isDefault), activeBackend, Boolean(conversation.planOnly), Boolean(activeProvider))
+  const waitingModes = nextStartModes(agent, state?.permissionModes ?? [], fallbackModel, activeBackend, Boolean(conversation.planOnly), Boolean(activeProvider))
   const offered = (running
     ? (state?.permissionModes ?? [])
     : !nativeDshPresets && !conversation.planOnly && !state?.permissionModes.length && agentDescriptor(agent).legacyPermissionModes
-      ? permissionModesForClient(agent, startModes(agent, availableModels.find((each) => each.isDefault), activeBackend, Boolean(activeProvider)), false)
+      ? permissionModesForClient(agent, startModes(agent, fallbackModel, activeBackend, Boolean(activeProvider)), false)
       : waitingModes
   ).filter((mode) => (nativeModes || (mode !== 'dontAsk' && mode !== 'fullAccess')) && (!isHelper(conversation) || helperAllowsMode(mode)) && (!memberMode || squadTeamModes(true).some((each) => each === mode)))
-  const model = availableModels.find((each) => each.id === modelId)
+  const effectiveModelId = modelId ?? agentDefault?.model ?? null
+  const model = availableModels.find((each) => each.id === effectiveModelId)
   const bypass = agentBypassMode(agent)
   const canShowUnavailableBypass = nativeDshPresets && agentDescriptor(agent).bypassWithReferences === false &&
     !modeManaged && !memberMode && !conversation.planOnly && (Boolean(conversation.discussionId) ||
@@ -191,11 +195,11 @@ export function ChatOptionsBar({ conversation, state, compact = false, repairPer
   const unavailableReason = t(conversation.discussionId ? 'DiscussionDraft.permissionRequiresProtectedAttachments' : 'ChatOptionsBar.permissionUnavailableInSession')
   const shown = unavailableBypass && !offered.includes(unavailableBypass) ? [...offered, unavailableBypass] : offered
   const modes = withCurrent(shown, permissionMode)
-  const models = model || !modelId
+  const models = model || !effectiveModelId
     ? availableModels
-    : [{ id: modelId, label: modelId, description: null, efforts: [], isDefault: false }, ...availableModels]
+    : [{ id: effectiveModelId, label: effectiveModelId, description: null, efforts: effort ? [effort] : [], isDefault: false }, ...availableModels]
   // Codex's speed tier, on its own account, where the model lists tiers.
-  const tierModel = model ?? (modelId ? undefined : availableModels.find((each) => each.isDefault))
+  const tierModel = model ?? (effectiveModelId ? undefined : availableModels.find((each) => each.isDefault))
   const tiers = serviceTierOptions(tiersSupported, agent, Boolean(activeProvider), tierModel)
   const serviceTier = running ? state?.serviceTier : next?.serviceTier ?? (next?.model && next.model !== state?.model ? null : state?.serviceTier)
   const later = running ? null : t('ChatOptionsBar.appliesWhenYouSendTheNextMessage')
@@ -257,6 +261,7 @@ export function ChatOptionsBar({ conversation, state, compact = false, repairPer
           lead={<BrainIcon />}
           models={models.map((each) => ({ value: each.id, label: each.label, description: each.description, suffix: modelMeta(each), efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))}
           model={modelId}
+          resolvedModel={effectiveModelId}
           effort={effort}
           disabled={managed || switchingProvider || switchingPermission || !idle}
           title={managed ? t(conversation.profile ? 'AgentProfiles.fixedConfig' : 'ChatOptionsBar.useThisSquadSConfiguration') : later ?? (idle ? undefined : t('ChatOptionsBar.changeModelAndReasoningEffortAfterThisTurn'))}

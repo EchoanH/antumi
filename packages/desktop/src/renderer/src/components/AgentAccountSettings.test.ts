@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StateCreator } from 'zustand'
 import type { AgentAccount, AgentKind, AgentUsage, Environment, EnvironmentCheck } from '@antumi/protocol'
 import { useCore } from '../core-store'
+import { accountPickerOptions } from './AccountPicker'
 import { AgentAccountSettings } from './AgentAccountSettings'
 
 vi.mock('zustand', async (original) => {
@@ -166,5 +167,41 @@ describe('account settings availability', () => {
     expect(render()).not.toContain('今日签到')
     expect(render()).not.toContain('每天自动签到')
     expect(render()).not.toContain('启用 TRAE 签到')
+  })
+
+  it('shows checking and failed states cleanly without flashing not-signed-in, disables unconfirmed options in AccountPicker, and preserves follow-active recovery', () => {
+    const accountsState = {
+      accounts: [
+        account('claude', { id: 'default', signedIn: true, authState: 'signed-in', email: 'ok@test' }),
+        account('claude', { id: 'work', label: '工作', signedIn: false, authState: 'checking' }),
+        account('qoder', { id: 'default', signedIn: false, authState: 'failed' })
+      ],
+      active: { claude: 'default', qoder: 'default' },
+      autoSwitch: true
+    }
+    useCore.setState({
+      environment: { ...environment, checks: [check('claude', 'ok'), check('qoder', 'ok')] },
+      accounts: accountsState
+    })
+    const settingsHtml = render()
+    expect(settingsHtml).toContain('确认中')
+    expect(settingsHtml).toContain('校验失败')
+    expect(settingsHtml).not.toContain('未登录')
+
+    const checkingPicker = accountPickerOptions(accountsState, 'claude', null)
+    expect(checkingPicker).not.toBeNull()
+    expect(checkingPicker!.options.map((opt) => ({ value: opt.value, disabled: Boolean(opt.disabled), description: opt.description }))).toEqual([
+      { value: '', disabled: false, description: '跟随状态栏的当前账号（ok@test）' },
+      { value: 'default', disabled: false, description: null },
+      { value: 'work', disabled: true, description: '确认中' }
+    ])
+
+    // A previously picked account whose verification failed stays visible with its status while follow-active stays enabled.
+    const failedPicker = accountPickerOptions(accountsState, 'qoder', 'default')
+    expect(failedPicker).not.toBeNull()
+    expect(failedPicker!.options.map((opt) => ({ value: opt.value, disabled: Boolean(opt.disabled), description: opt.description }))).toEqual([
+      { value: '', disabled: false, description: '跟随状态栏的当前账号（本机账号）' },
+      { value: 'default', disabled: true, description: '校验失败' }
+    ])
   })
 })

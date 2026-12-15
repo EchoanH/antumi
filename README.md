@@ -369,7 +369,7 @@ Antumi 免费开源。如果它帮到了你，欢迎赞助支持。赞助会用�
 
 ### 感谢赞助
 
-- **经费支持**　[聚天地之灵气](https://github.com/dashangxue)、[侯明汕](https://aircompressor.work)、云、深山鹧鸪、铭川Milo、小纽扣
+- **经费支持**　[聚天地之灵气](https://github.com/dashangxue)、[侯明汕](https://aircompressor.work)、云、深山鹧鸪、铭川Milo、小纽扣、[Bone](https://github.com/Bone111)
 - **中转服务支持**　[urzeye](https://github.com/urzeye)
 
 <table>

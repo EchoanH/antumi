@@ -2,7 +2,7 @@ import { localized, t, tr } from '../i18n'
 import { useState } from 'react'
 import { ChatPermissionMode, squadModes, type SquadRun, type SquadWork } from '@antumi/protocol'
 import { perform, useCore } from '../core-store'
-import { useProviderCatalogState, type ModelChoice } from '../agent-models'
+import { agentDefaultModelChoice, resolveEffectiveModelChoice, useProviderCatalogState, type ModelChoice } from '../agent-models'
 import { rememberSquadMode, squadModeLabel } from '../squads'
 import { clockText, memberProgress, membersOffMode, orderedWorks, workHeadline, type MemberProgress, type MemberState } from '../squad-progress'
 import { durationText } from '../stat-format'
@@ -49,8 +49,12 @@ function MemberModel({ runId, progress }: { runId: string; progress: MemberProgr
   const [open, setOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const busy = state !== 'idle' && state !== 'queued'
-  const { catalog, refreshing, refreshFailed, refresh } = useProviderCatalogState(member.agent, member.modelProvider ?? member.profile?.modelProvider, open && !busy)
-  const label = [member.model ?? t('ChatPicker.defaultModel'), member.effort && effortLabel(member.effort)].filter(Boolean).join(' · ')
+  const providerId = member.modelProvider ?? member.profile?.modelProvider
+  const { catalog, refreshing, refreshFailed, refresh } = useProviderCatalogState(member.agent, providerId, open && !busy)
+  const agentDefaultModels = useCore((s) => s.chatSettings?.agentDefaultModels)
+  const agentDefault = agentDefaultModelChoice(member.agent, providerId, agentDefaultModels, catalog)
+  const shown = resolveEffectiveModelChoice({ model: member.model ?? undefined, effort: member.effort ?? undefined }, agentDefault)
+  const label = [shown.model ?? t('ChatPicker.defaultModel'), shown.effort && effortLabel(shown.effort)].filter(Boolean).join(' · ')
   const change = async ({ model, effort }: ModelChoice) => {
     setSaving(true)
     await perform((rpc) => rpc.call('squads.setMemberModel', { id: runId, memberId: member.id, model: model ?? null, effort: effort ?? null }))
@@ -66,6 +70,7 @@ function MemberModel({ runId, progress }: { runId: string; progress: MemberProgr
       </div>
       {open && <>
         {!busy && <AgentModelPicker size="field" catalog={catalog} choice={{ model: member.model ?? undefined, effort: member.effort ?? undefined }}
+          defaultSelection={agentDefault}
           onRefresh={refresh} refreshing={refreshing} refreshFailed={refreshFailed} disabled={saving} onChange={(choice) => void change(choice)} />}
         <p className="squad-run-note muted">{t(busy ? 'SquadWorkPanel.modelBusy' : leader ? 'SquadWorkPanel.leaderModelHint' : 'SquadWorkPanel.memberModelHint')}</p>
       </>}

@@ -346,6 +346,39 @@ describe('new conversation permission on the wire', () => {
     if (change === 'account') expect(useCore.getState().error).toBe(t('ConversationDraft.accountChanged'))
   })
 
+  it('loads and displays the catalog for the account chosen in the draft', async () => {
+    mountedDraft.values.clear()
+    const personal = { agent: 'codex' as const, id: 'default', label: 'Personal', email: null, plan: null, signedIn: true, createdAt: 0 }
+    const work = { ...personal, id: 'work', label: 'Work' }
+    let account = personal
+    const sent = draft(['chat-options', 'prompt-suggestions', 'conversation-accounts'], () => ({
+      models: [{ id: account.id + '-model', label: account.label + ' Model', description: null, efforts: [], isDefault: true }],
+      source: 'probe', complete: true, observedAt: Date.now()
+    }))
+    useCore.setState({
+      accounts: { accounts: [personal, work], active: {}, autoSwitch: false },
+      chatSettingsStatus: 'ready',
+      chatSettings: { promptSuggestions: true, agentDefaultModels: { codex: { model: 'work-model' } } }
+    })
+    renderToStaticMarkup(createElement(DraftWithCatalogEffect))
+    mountedDraft.read?.()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(renderToStaticMarkup(createElement(DraftWithCatalogEffect))).toContain('Personal Model')
+
+    account = work
+    captured.chooseAccount = work.id
+    renderToStaticMarkup(createElement(DraftWithCatalogEffect))
+    renderToStaticMarkup(createElement(DraftWithCatalogEffect))
+    mountedDraft.read?.()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(renderToStaticMarkup(createElement(DraftWithCatalogEffect))).toContain('Work Model')
+    expect(sent).toMatchObject([
+      { method: 'conversations.chatCatalog', params: { agent: 'codex', account: 'default' } },
+      { method: 'conversations.chatCatalog', params: { agent: 'codex', account: 'work' } }
+    ])
+    mountedDraft.values.clear()
+  })
+
   it('uses permissions for the selected provider before the provider list arrives', async () => {
     const sent = draft(['chat-options', 'prompt-suggestions', 'model-providers', 'model-provider-gemini', 'environment'])
     useCore.setState({
@@ -481,7 +514,7 @@ it('resolves a changed profile provider without reusing the previous provider pi
   const picks = initialDraftPicks(undefined, profile, null, 'provider-a')
   const updatedProfile = { ...profile, modelProvider: 'provider-b', model: 'model-b', effort: 'low' }
   expect(resolveDraftModel(picks, 'codex', 'provider-b', updatedProfile, undefined, undefined)).toEqual({
-    pick: { model: 'model-b', effort: 'low' }, selectedModel: 'model-b', modelId: 'model-b'
+    pick: { model: 'model-b', effort: 'low' }, selectedModel: 'model-b', modelId: 'model-b', effort: 'low', selectedEffort: 'low'
   })
 })
 
@@ -491,7 +524,144 @@ it('falls back to the catalog default when a picked model is absent from the loa
     { id: 'model-b', label: 'Model B', description: null, efforts: ['low'], isDefault: true }
   ] }
   expect(resolveDraftModel(picks, 'codex', 'provider-b', null, undefined, catalog)).toEqual({
-    pick: { model: 'model-a', effort: 'high' }, selectedModel: null, modelId: 'model-b'
+    pick: { model: 'model-a', effort: 'high' }, selectedModel: null, modelId: 'model-b', effort: null, selectedEffort: null
+  })
+})
+
+describe('installed agent default models in ConversationDraft', () => {
+  const catalog: ChatCatalog = {
+    models: [
+      { id: 'opus', label: 'Claude Opus', description: null, efforts: ['low', 'high'], isDefault: true },
+      { id: 'sonnet', label: 'Claude Sonnet', description: null, efforts: ['low', 'high'], isDefault: false },
+      { id: 'haiku', label: 'Claude Haiku', description: null, efforts: [], isDefault: false }
+    ],
+    source: 'probe',
+    complete: true,
+    observedAt: Date.now()
+  }
+  const providerCatalog: ChatCatalog = {
+    models: [
+      { id: 'proxy-default', label: 'Proxy Default', description: null, efforts: ['medium'], isDefault: true },
+      { id: 'proxy-fast', label: 'Proxy Fast', description: null, efforts: [], isDefault: false }
+    ],
+    source: 'provider',
+    complete: true
+  }
+
+  it('enforces priority: explicit pick > profile model > agentDefaultModels > stale draftChoices > external default, and isolates providers', () => {
+    const agentDefault = { model: 'sonnet', effort: 'high' }
+    const staleRemembered = { model: 'opus', effort: 'low' }
+
+    // agentDefaultModels overrides stale draftChoices for display and omits model/effort on the wire so core applies it.
+    // Only a fresh, provably complete catalog retires an unlisted default; incomplete, stale, or stage catalogs keep it.
+    expect(resolveDraftModel({}, 'claude', null, null, staleRemembered, catalog, { model: 'retired', effort: 'high' })).toMatchObject({ pick: {}, selectedModel: null, modelId: 'opus', effort: null, selectedEffort: null })
+    expect(resolveDraftModel({}, 'claude', null, null, staleRemembered, { ...catalog, complete: false }, { model: 'retired', effort: 'high' })).toMatchObject({ pick: {}, selectedModel: null, modelId: 'retired', effort: 'high', selectedEffort: null })
+    expect(resolveDraftModel({}, 'claude', null, null, staleRemembered, { ...catalog, observedAt: Date.now() - 10 * 60_000 }, { model: 'retired', effort: 'high' })).toMatchObject({ pick: {}, selectedModel: null, modelId: 'retired', effort: 'high', selectedEffort: null })
+    expect(resolveDraftModel({}, 'claude', null, null, staleRemembered, { ...catalog, source: 'stage', complete: false }, { model: 'retired', effort: 'high' })).toMatchObject({ pick: {}, selectedModel: null, modelId: 'retired', effort: 'high', selectedEffort: null })
+    expect(resolveDraftModel({}, 'claude', null, null, staleRemembered, catalog, agentDefault)).toEqual({
+      pick: {}, selectedModel: null, modelId: 'sonnet', effort: 'high', selectedEffort: null
+    })
+
+    // Explicit page model override wins without inheriting agentDefault's effort.
+    expect(resolveDraftModel({ 'claude|': { model: 'haiku' } }, 'claude', null, null, staleRemembered, catalog, agentDefault)).toEqual({
+      pick: { model: 'haiku' }, selectedModel: 'haiku', modelId: 'haiku', effort: null, selectedEffort: null
+    })
+
+    // Explicit page effort alone keeps agentDefault's model while overriding effort on display and wire.
+    expect(resolveDraftModel({ 'claude|': { effort: 'low' } }, 'claude', null, null, staleRemembered, catalog, agentDefault)).toEqual({
+      pick: { effort: 'low' }, selectedModel: null, modelId: 'sonnet', effort: 'low', selectedEffort: 'low'
+    })
+
+    // Saved profile without an explicit model inherits agentDefault; saved profile with a model overrides it.
+    const defaultProfile = AgentProfile.parse({ id: '11111111-1111-4111-8111-111111111111', name: 'Helper', agent: 'claude', archivedAt: null, createdAt: 1, updatedAt: 1 })
+    expect(resolveDraftModel({}, 'claude', null, defaultProfile, staleRemembered, catalog, agentDefault)).toEqual({
+      pick: { model: undefined, effort: undefined }, selectedModel: null, modelId: 'sonnet', effort: 'high', selectedEffort: null
+    })
+    const pinnedProfile = { ...defaultProfile, model: 'haiku', effort: null }
+    expect(resolveDraftModel({}, 'claude', null, pinnedProfile, staleRemembered, catalog, agentDefault)).toEqual({
+      pick: { model: 'haiku', effort: undefined }, selectedModel: 'haiku', modelId: 'haiku', effort: null, selectedEffort: null
+    })
+
+    // Clearing agentDefault restores remembered draftChoices (if any) or the external catalog default.
+    expect(resolveDraftModel({}, 'claude', null, null, undefined, catalog, undefined)).toEqual({
+      pick: {}, selectedModel: null, modelId: 'opus', effort: null, selectedEffort: null
+    })
+    expect(resolveDraftModel({}, 'claude', null, null, staleRemembered, catalog, undefined)).toEqual({
+      pick: { model: 'opus', effort: 'low' }, selectedModel: 'opus', modelId: 'opus', effort: 'low', selectedEffort: 'low'
+    })
+
+    // Provider routes ignore native agentDefaultModels completely.
+    expect(resolveDraftModel({}, 'claude', 'gw', null, { model: 'proxy-fast' }, providerCatalog, agentDefault)).toEqual({
+      pick: { model: 'proxy-fast' }, selectedModel: 'proxy-fast', modelId: 'proxy-fast', effort: null, selectedEffort: null
+    })
+    expect(resolveDraftModel({}, 'claude', 'gw', null, undefined, providerCatalog, agentDefault)).toEqual({
+      pick: {}, selectedModel: null, modelId: 'proxy-default', effort: null, selectedEffort: null
+    })
+  })
+
+  it('displays agentDefaultModels in ConversationDraft, does not send stale draftChoices on create, and keeps one-off overrides out of draftChoices', async () => {
+    setLocale('zh-CN')
+    mountedDraft.values.clear()
+    const sent: Array<{ id: number; method: string; params: Record<string, unknown> }> = []
+    const client = createRpcClient((frame) => {
+      const request = JSON.parse(frame)
+      sent.push(request)
+      if (request.method === 'conversations.chatCatalog') {
+        client.receive(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: catalog }))
+        return
+      }
+      client.receive(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32603, message: 'stop after create' } }))
+    })
+    useCore.setState({
+      rpc: { ...client, features: ['chat-options', 'prompt-suggestions'], close() {}, closed: new Promise(() => {}) },
+      conversationDraft: true,
+      conversationDraftIssue: null,
+      conversationDraftCarry: { text: 'Hello', projects: [], agent: 'claude', model: null },
+      chatSettingsStatus: 'ready',
+      chatSettings: { promptSuggestions: true, agentDefaultModels: { claude: { model: 'sonnet', effort: 'high' } } }
+    })
+    usePreferences.setState({ ...usePreferences.getState(), draftChoices: { claude: { mode: 'acceptEdits', model: 'opus', effort: 'low' } } })
+
+    const renderMounted = () => {
+      captured.elements.length = 0
+      mountedDraft.cursor = 0
+      mountedDraft.rendering = true
+      try {
+        return renderToStaticMarkup(createElement(() => ConversationDraft()))
+      } finally {
+        mountedDraft.rendering = false
+      }
+    }
+
+    renderMounted()
+    mountedDraft.read?.()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const html = renderMounted()
+    expect(html).toContain('Claude Sonnet')
+    expect(html).toContain('高')
+
+    // Submitting without a page pick omits model/effort instead of sending stale draftChoices ('opus').
+    const sendBtn = captured.elements.slice().reverse().find((el) =>
+      isValidElement<{ className?: string; onClick: () => void }>(el) && el.type === 'button' && el.props.className === 'chat-input-button'
+    )
+    if (!isValidElement<{ onClick: () => void }>(sendBtn)) throw new Error('missing send button')
+    sendBtn.props.onClick()
+    await vi.waitFor(() => expect(sent.some((each) => each.method === 'conversations.create')).toBe(true))
+    const createCall = sent.find((each) => each.method === 'conversations.create')!
+    expect(createCall.params.agent).toBe('claude')
+    expect(createCall.params.model).toBeUndefined()
+    expect(createCall.params.effort).toBeUndefined()
+
+    // Explicit page override updates display and sends explicit model, without polluting draftChoices.
+    const modelPicker = captured.elements.find((el) =>
+      isValidElement<{ onModel?: (value: string) => void; model?: string | null }>(el) && typeof el.props.onModel === 'function'
+    )
+    if (!isValidElement<{ onModel: (value: string) => void }>(modelPicker)) throw new Error('missing model picker')
+    modelPicker.props.onModel('haiku')
+    const overriddenHtml = renderMounted()
+    expect(overriddenHtml).toContain('Claude Haiku')
+    expect(overriddenHtml).not.toContain('高')
+    expect(usePreferences.getState().draftChoices.claude).toEqual({ mode: 'acceptEdits', model: 'opus', effort: 'low' })
   })
 })
 

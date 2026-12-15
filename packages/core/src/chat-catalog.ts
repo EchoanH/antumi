@@ -38,7 +38,14 @@ export function catalogOf(items: readonly ChatItem[]): ChatCatalog | null {
 // Rejection saying why, its `detail` holding what the agent printed, so a picker can show it.
 export async function probeChatCatalog(driver: ChatDriver, command: AgentCommand, cwd: string, timeoutMs = PROBE_TIMEOUT_MS, agent?: AgentKind): Promise<ChatCatalog | null> {
   const probe = await probeChat(driver, command, cwd, catalogOf, SKIPPED_METHODS, timeoutMs, agent)
-  if (probe.value) return probe.value
+  if (probe.value) {
+    return {
+      ...probe.value,
+      source: 'probe',
+      complete: Boolean(driver.catalogComplete?.()),
+      observedAt: Date.now()
+    }
+  }
   throw probe.failure ?? new Rejection('chat-catalog-empty', '')
 }
 

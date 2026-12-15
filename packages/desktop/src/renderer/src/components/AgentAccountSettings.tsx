@@ -1,6 +1,6 @@
 import { getLocale, t } from '../i18n'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { AGENT_KINDS, DEFAULT_ACCOUNT, accountUsage, accountsSupported, activeAccount, agentDescriptor, isAgentKind, type AccountCredits, type AccountKey, type AgentAccount, type AgentKind, type WorkbuddyPlugin } from '@antumi/protocol'
+import { AGENT_KINDS, DEFAULT_ACCOUNT, accountAuthState, accountUsage, accountsSupported, activeAccount, agentDescriptor, isAgentKind, type AccountCredits, type AccountKey, type AgentAccount, type AgentKind, type WorkbuddyPlugin } from '@antumi/protocol'
 import { activateAccount, addAccount, showError, signInLink, useSignInLinkSupported, removeAccount, renameAccount, setAccountAutoSwitch, setAccountCheckin, setAccountCheckinEnabled, setAccountCredits, setAccountKey, clearAccountCredits, installWorkbuddyPlugin, uninstallWorkbuddyPlugin, useWorkbuddyPluginsSupported, workbuddyPlugins, beginAccountBrowserSignIn, accountBrowserSignInState, useAccountBrowserSignInEditions, setSettingsOpen, showTerminal, signInAccount, useAccountCheckinStatusSupported, useAccountCreditsSupported, useAccountOwnCheckinSupported, useAccountKeysSupported, useCore } from '../core-store'
 import { accountName, accountsOf } from '../agent-accounts'
 import { filesHere } from '../desktop-bridge'
@@ -143,6 +143,9 @@ function AccountRow({ account, active, checkinEnabled }: { account: AgentAccount
   const [busy, setBusy] = useState(false)
   const own = account.id === DEFAULT_ACCOUNT
   const keyed = Boolean(account.edition)
+  const authState = accountAuthState(account)
+  const checking = authState === 'checking'
+  const checkFailed = authState === 'failed'
   // A key account signs in again by being given a key.
   // An account of an agent that signs in in the browser signs in there; one that takes only keys is given a key.
   const inBrowser = keyed && browserEditions.includes(account.edition ?? '')
@@ -168,13 +171,16 @@ function AccountRow({ account, active, checkinEnabled }: { account: AgentAccount
           <div className="agent-row-head">
             <span className="settings-row-label">{accountName(account)}</span>
             {active && <span className="agent-row-pill">{t('AgentAccounts.active')}</span>}
-            <span className="environment-pill" data-level={account.signedIn ? 'ok' : 'warning'}>{account.signedIn ? t('InstalledAgentsSettings.signedIn') : t('InstalledAgentsSettings.notSignedIn')}</span>
+            <span className="environment-pill" data-level={authState === 'signed-in' ? 'ok' : checking ? 'muted' : 'warning'}>
+              {t(authState === 'signed-in' ? 'InstalledAgentsSettings.signedIn' : checking ? 'InstalledAgentsSettings.signInChecking' : checkFailed ? 'InstalledAgentsSettings.signInCheckFailed' : 'InstalledAgentsSettings.notSignedIn')}
+            </span>
           </div>
           {detail ? <p className="settings-row-description">{detail}</p> : null}
 
         </div>
         <div className="account-entry-actions">
-          {!account.signedIn ? (own && credits ? null : <button type="button" className="button" disabled={busy} onClick={signIn}>{inBrowser ? t('AgentAccounts.browserSignIn') : keyed ? t('AgentAccounts.changeKey') : t('AgentAccounts.signIn')}</button>)
+          {checking ? null
+            : !account.signedIn ? (own && credits ? null : <button type="button" className="button" disabled={busy} onClick={signIn}>{inBrowser ? t('AgentAccounts.browserSignIn') : keyed ? t('AgentAccounts.changeKey') : t('AgentAccounts.signIn')}</button>)
             : !active && <button type="button" className="button" disabled={busy} onClick={() => void act(() => activateAccount(account.agent, account.id))}>{t('AgentAccounts.makeActive')}</button>}
           <button type="button" className="icon-button" ref={trigger} disabled={busy} aria-label={t('SettingsPage.manageNamedAccount', { name: accountName(account) })} aria-haspopup="menu" aria-expanded={menu !== null} onClick={(event) => {
             const box = event.currentTarget.getBoundingClientRect()

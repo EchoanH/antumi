@@ -404,6 +404,7 @@ export class ClaudeStream implements ChatDriver {
   private readonly antumi: AntumiRequests
   private initSent = false
   private initialized = false
+  private modelsListed = false
   private initError: string | null = null
   private exited = false
   private sessionId: string | null
@@ -550,6 +551,10 @@ export class ClaudeStream implements ChatDriver {
 
   ready(): boolean {
     return this.initialized && !this.exited
+  }
+
+  catalogComplete(): boolean {
+    return this.initialized && this.modelsListed
   }
 
   failure(): string | null {
@@ -1486,6 +1491,7 @@ export class ClaudeStream implements ChatDriver {
     this.initialized = true
     const init = InitResponse.safeParse(response)
     if (!init.success) return
+    this.modelsListed = Boolean(this.options.providerModels) || Array.isArray(init.data.models)
     this.catalog = this.options.providerModels ? providerRows(this.options.providerModels) : modelRows(init.data.models)
     this.commands = commandRows(init.data.commands, this.skillNames)
     const mode = init.data.current_permission_mode

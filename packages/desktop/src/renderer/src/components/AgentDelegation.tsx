@@ -18,7 +18,7 @@ import { ChatPicker } from './ChatPicker'
 import { useChatSurface } from './chat-surface'
 import { ProviderPicker } from './ProviderPicker'
 import { AgentModelPicker } from './AgentModelPicker'
-import { resolveModel, useProviderCatalog, type ModelChoice } from '../agent-models'
+import { agentDefaultModelChoice, resolveEffectiveModelChoice, resolveModel, useProviderCatalog, type ModelChoice } from '../agent-models'
 import { useConversationPane } from './conversation-pane'
 import { AgentAvatar, ProfileAvatar } from './AgentAvatar'
 import { AgentIcon, ChevronRightIcon, CloseIcon, SquadIcon } from './icons'
@@ -86,10 +86,13 @@ export function DelegationDialog({ conversation, onClose, onHistory, initial }: 
   ]
   const modelProvider = direct ? providerPick !== undefined ? providerPick : direct.modelProvider ?? null : selected?.profileId ? profiles[selected.profileId]?.modelProvider ?? null : null
   const catalog = useProviderCatalog(selected?.agent ?? null, modelProvider)
+  const agentDefaultModels = useCore((state) => state.chatSettings?.agentDefaultModels)
+  const agentDefault = agentDefaultModelChoice(selected?.agent, modelProvider, agentDefaultModels, catalog)
   const choice = direct ? modelChoice : { model: selected?.profileId ? profiles[selected.profileId]?.model ?? undefined : undefined,
     effort: selected?.profileId ? profiles[selected.profileId]?.effort ?? undefined : undefined }
+  const effectiveChoice = resolveEffectiveModelChoice(choice, agentDefault)
   const serviceTiers = !modelProvider && rpc?.features.includes('delegation-service-tier')
-    ? resolveModel(catalog, choice).model?.serviceTiers : undefined
+    ? resolveModel(catalog, effectiveChoice).model?.serviceTiers : undefined
   const edits = direct ? develop || !direct.readOnly : selected?.capability === 'develop'
   // A member that edits may work in a worktree of its own, where core lays them out and the
   // conversation has one writable project to branch from. Core checks the rest (committed, git).
@@ -122,7 +125,7 @@ export function DelegationDialog({ conversation, onClose, onHistory, initial }: 
         onChange={(value) => { setProfileId(value); setProviderPick(undefined); setModelChoice({}); setServiceTier(null); requestRef.current = crypto.randomUUID() }} /></div>
       {selected && rpc?.features.includes('provider-selection-v2') && <div className="delegation-field">
         <ProviderPicker agent={selected.agent} value={modelProvider} disabled={busy || Boolean(selected.profileId)} size="field" placement="below" onChange={(value) => { setProviderPick(value); setModelChoice({}); setServiceTier(null); requestRef.current = crypto.randomUUID() }} />
-        <AgentModelPicker catalog={catalog} choice={choice} disabled={busy || Boolean(selected.profileId)} size="field" onChange={(value) => { if (value.model !== modelChoice.model) setServiceTier(null); setModelChoice(value); requestRef.current = crypto.randomUUID() }} />
+        <AgentModelPicker catalog={catalog} choice={choice} defaultSelection={agentDefault} disabled={busy || Boolean(selected.profileId)} size="field" onChange={(value) => { if (value.model !== modelChoice.model) setServiceTier(null); setModelChoice(value); requestRef.current = crypto.randomUUID() }} />
       </div>}
       {serviceTiers && <div className="delegation-field"><span>{t('AgentProfiles.speed')}</span>
         <ChatPicker label={t('AgentProfiles.speed')} placeholder={t('AgentProfiles.defaultSpeed')} value={serviceTier ?? ''} size="field" placement="below" disabled={busy}

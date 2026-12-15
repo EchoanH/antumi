@@ -389,6 +389,22 @@ describe('reusable agent roles and delegated work', () => {
     expect(profiles.targets(parentId).filter((target) => target.profileId === null)).toEqual([])
     await expect(profiles.dispatch(parentId, { agent: 'claude' }, 'Not allowed')).rejects.toMatchObject({ reason: 'agent-call-forbidden' })
   })
+
+  it('applies configured agent default models to direct delegations and preserves explicit model overrides', async () => {
+    ready = [{ agent: 'claude', modelProvider: null }]
+    chats.setAgentDefaultModels({ claude: { model: 'sonnet', effort: 'high' } })
+    const call = await profiles.dispatch(parentId, { agent: 'claude' }, 'Inspect the logs', 'default-model-1')
+    await waitFor(() => store.call(call.id).state === 'running')
+    expect(daemon.spawns.at(-1)?.args).toEqual(expect.arrayContaining(['--model', 'sonnet', '--effort', 'high']))
+    await profiles.cancelForParent(parentId)
+
+    const overridden = await profiles.dispatch(parentId, { agent: 'claude', model: 'haiku' }, 'Quick check', 'default-model-2')
+    await waitFor(() => store.call(overridden.id).state === 'running')
+    const args = daemon.spawns.at(-1)?.args ?? []
+    expect(args).toEqual(expect.arrayContaining(['--model', 'haiku']))
+    expect(args).not.toContain('--effort')
+    await profiles.cancelForParent(parentId)
+  })
   it('passes a single delegation’s speed to its Codex conversation and rejects other targets', async () => {
     // The real catalog spawns Codex, which a CI runner does not have.
     const probe = vi.spyOn(codex, 'catalog').mockResolvedValue({ models: [

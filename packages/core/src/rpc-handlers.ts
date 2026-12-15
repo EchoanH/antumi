@@ -1118,7 +1118,7 @@ export function createRpcHandlers(
         codingRuleIds: codingRuleIds ?? undefined,
         modelProvider: profile?.modelProvider ?? modelProvider, profile, ...(account ? { account } : {}), ...(serviceTier ? { serviceTier } : {}) })
     },
-    'conversations.chatCatalog': ({ agent, modelProvider, refresh }, connection) => conversations.chatCatalog(agent, modelProvider, !connection.mobile && refresh),
+    'conversations.chatCatalog': ({ agent, modelProvider, refresh, account }, connection) => conversations.chatCatalog(agent, modelProvider, !connection.mobile && refresh, connection.mobile ? undefined : account),
     'conversations.chatCatalogProblem': ({ agent }) => conversations.chatCatalogProblem(agent),
     'conversations.chatCommands': (params) => {
       if ('id' in params) {

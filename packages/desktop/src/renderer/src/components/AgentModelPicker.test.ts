@@ -2,7 +2,7 @@ import { isValidElement, type ComponentProps } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatCatalog } from '@antumi/protocol'
-import { resolveModel, type ModelChoice } from '../agent-models'
+import { agentDefaultModelChoice, resolveEffectiveModelChoice, resolveModel, type ModelChoice } from '../agent-models'
 import { setLocale } from '../i18n'
 import { AgentModelPicker } from './AgentModelPicker'
 import { ChatModelPicker } from './ChatPicker'
@@ -53,7 +53,7 @@ describe('Antigravity model choices', () => {
     picker({ model: 'neon' }, changed).props.onEffort('xhigh')
     expect(changed).toHaveBeenLastCalledWith({ model: 'neon', effort: 'xhigh' })
     picker({}, changed).props.onEffort('high')
-    expect(changed).toHaveBeenLastCalledWith({ model: 'flash', effort: 'high' })
+    expect(changed).toHaveBeenLastCalledWith({ effort: 'high' })
   })
 
   it('shows a saved model the catalog no longer lists, so picking the default changes it', () => {
@@ -140,6 +140,15 @@ describe('Antigravity model choices', () => {
     expect(changed).toHaveBeenCalledWith({})
   })
 
+  it('keeps inherited defaults out of explicit choices when changing only effort or picking a model', () => {
+    const changed = vi.fn<(next: ModelChoice) => void>()
+    const options = { catalog, defaultSelection: { model: 'neon', effort: 'xhigh' } }
+    picker({}, changed, options).props.onEffort('low')
+    expect(changed).toHaveBeenLastCalledWith({ effort: 'low' })
+    picker({}, changed, options).props.onModel('flash')
+    expect(changed).toHaveBeenLastCalledWith({ model: 'flash' })
+  })
+
   it.each([undefined, null, { models: [] }])('can clear a saved choice without a model list (%j)', (catalog) => {
     const changed = vi.fn<(next: ModelChoice) => void>()
     const saved = picker({ model: 'neon', effort: 'xhigh' }, changed, { catalog })
@@ -153,5 +162,41 @@ describe('Antigravity model choices', () => {
     const inherited = picker({}, () => {}, { catalog: null, defaultSelection: { model: 'neon', effort: 'xhigh' } })
     expect(inherited.props).toMatchObject({ disabled: true, model: null, resolvedModel: 'neon', effort: 'xhigh' })
     expect(renderToStaticMarkup(inherited)).toContain('neon')
+  })
+
+  it('resolves installed agent default models on own account only and merges explicit overrides like core', () => {
+    const defaults = { claude: { model: 'sonnet', effort: 'high' } }
+    expect(agentDefaultModelChoice('claude', null, defaults)).toEqual({ model: 'sonnet', effort: 'high' })
+    expect(agentDefaultModelChoice('claude', 'provider-1', defaults)).toBeUndefined()
+    expect(agentDefaultModelChoice('codex', null, defaults)).toBeUndefined()
+    expect(agentDefaultModelChoice(null, null, defaults)).toBeUndefined()
+
+    const fallback = { model: 'sonnet', effort: 'high' }
+    expect(resolveEffectiveModelChoice({}, fallback)).toEqual({ model: 'sonnet', effort: 'high' })
+    expect(resolveEffectiveModelChoice({ model: 'haiku' }, fallback)).toEqual({ model: 'haiku' })
+    expect(resolveEffectiveModelChoice({ effort: 'low' }, fallback)).toEqual({ model: 'sonnet', effort: 'low' })
+    expect(resolveEffectiveModelChoice({ effort: 'low' }, undefined)).toEqual({ effort: 'low' })
+  })
+
+  it('uses the external default only when an authoritative catalog omits the configured default', () => {
+    const defaults = { antigravity: { model: 'retired', effort: 'high' } }
+    const now = Date.now()
+    const authoritative = { ...catalog, source: 'probe' as const, complete: true, observedAt: now }
+    expect(agentDefaultModelChoice('antigravity', null, defaults, authoritative)).toBeUndefined()
+    expect(agentDefaultModelChoice('antigravity', 'provider', defaults, authoritative)).toBeUndefined()
+    // Live-but-incomplete, stale, stage-reused, cached, unproven, empty, or null catalogs preserve the configured default.
+    expect(agentDefaultModelChoice('antigravity', null, defaults, { ...catalog, source: 'probe', complete: false, observedAt: now })).toEqual(defaults.antigravity)
+    expect(agentDefaultModelChoice('antigravity', null, defaults, { ...catalog, source: 'probe', complete: true, observedAt: now - 10 * 60_000 })).toEqual(defaults.antigravity)
+    expect(agentDefaultModelChoice('antigravity', null, defaults, { ...catalog, source: 'stage', complete: false, observedAt: now })).toEqual(defaults.antigravity)
+    expect(agentDefaultModelChoice('antigravity', null, defaults, { ...catalog, source: 'cache', complete: false, observedAt: now })).toEqual(defaults.antigravity)
+    expect(agentDefaultModelChoice('antigravity', null, defaults, catalog)).toEqual(defaults.antigravity)
+    expect(agentDefaultModelChoice('antigravity', null, defaults, null)).toEqual(defaults.antigravity)
+    expect(agentDefaultModelChoice('antigravity', null, defaults, { models: [] })).toEqual(defaults.antigravity)
+    const visible = picker({}, () => {}, { catalog: authoritative, defaultSelection: agentDefaultModelChoice('antigravity', null, defaults, authoritative) })
+    expect(visible.props.resolvedModel).toBe('flash')
+    expect(visible.props.effort).toBeNull()
+    const preserved = picker({}, () => {}, { catalog: { ...catalog, source: 'stage', complete: false, observedAt: now }, defaultSelection: agentDefaultModelChoice('antigravity', null, defaults, { ...catalog, source: 'stage', complete: false, observedAt: now }) })
+    expect(preserved.props.resolvedModel).toBe('retired')
+    expect(preserved.props.effort).toBe('high')
   })
 })

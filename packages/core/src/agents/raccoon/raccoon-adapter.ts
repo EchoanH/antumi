@@ -3,7 +3,7 @@ import type { AgentAdapter, AgentLaunch } from '../agent-adapter'
 import type { AcpDialect } from '../acp/acp-dialect'
 import { AcpDriver } from '../acp/acp-driver'
 import { raccoonBridgeCommand } from '../../raccoon-bridge-command'
-import { prepareRaccoonHome, raccoonHome, raccoonModels, raccoonSignedIn } from './raccoon-home'
+import { prepareRaccoonHome, raccoonCatalogModels, raccoonHome, raccoonSignedIn } from './raccoon-home'
 import { RACCOON_MODES, raccoonChatCatalog } from './raccoon-models'
 import { detectRaccoon, requireRaccoon } from './raccoon-runtime'
 
@@ -58,8 +58,17 @@ export const raccoon: AgentAdapter = {
   // box-agent (1.0.8) runs MCP tools without asking, even in its default mode: Antumi asks before its
   // own terminal commands.
   mcpApproval: 'antumi',
-  catalog: async () => raccoonChatCatalog(await raccoonModels()),
+  catalog: async () => {
+    const { models, fresh } = await raccoonCatalogModels()
+    return {
+      ...raccoonChatCatalog(models),
+      source: fresh ? 'probe' : 'cache',
+      complete: fresh,
+      ...(fresh ? { observedAt: Date.now() } : {})
+    }
+  },
   detect: detectRaccoon,
+  detectChecksDefaultSignIn: true,
   signedIn: () => raccoonSignedIn(),
   launch: {
     mcp: (server) => server,

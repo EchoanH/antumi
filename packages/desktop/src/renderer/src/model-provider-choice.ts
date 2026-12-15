@@ -11,9 +11,10 @@ export function providerFor(providers: readonly ModelProvider[], id: string | nu
   return servingProviders(providers, agent).find((provider) => provider.id === id) ?? null
 }
 
-// What an agent's models are kept under: a provider offers its own, which an edit may change.
-export function catalogKey(agent: AgentKind, provider: ModelProvider | null): string {
-  return provider ? `${agent}|${provider.id}|${provider.revision}` : agent
+// A provider has its own revision. Native models can differ between accounts.
+export function catalogKey(agent: AgentKind, provider: ModelProvider | null, account?: string | null): string {
+  if (provider) return `${agent}|${provider.id}|${provider.revision}`
+  return account ? `${agent}|account:${account}` : agent
 }
 
 // The small model under the id used in the catalog, including Claude's context suffix or a provider prefix.

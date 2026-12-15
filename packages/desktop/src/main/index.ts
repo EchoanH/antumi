@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, type OpenDialogOptions, type WebContents } from 'electron'
 import { z } from 'zod'
-import { AgentPreviewRef, connectRpc, coreUrl, PLUGIN_PAGE_SCHEME, PluginPageFiles, resolveUiLocale, UiLocale } from '@antumi/protocol'
+import { AgentPreviewRef, connectRpc, coreUrl, PLUGIN_PAGE_SCHEME, PluginPageFiles, resolveUiLocale, UiLocale, type CoreEndpoint } from '@antumi/protocol'
 import { AGENT_PREVIEW_SCHEME } from '../shared/agent-preview'
 import { decodePreviewRequestPath } from '../shared/preview-path'
 import { CloseBehavior, CloseConfirmResponse, DEFAULT_CLOSE_BEHAVIOR, supportsSystemTray } from '../shared/close-behavior'
@@ -54,6 +54,14 @@ let browserHost: BrowserHost | null = null
 let mainWindow: BrowserWindow | null = null
 let mainRendererReady = false
 let uiLocale: UiLocale = 'en'
+function broadcastCoreReady(endpoint: CoreEndpoint): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send('antumi:core-ready', endpoint)
+    }
+  }
+}
+
 // Daemon and core, on this machine, in a WSL distro or on an SSH host: asked here for where core is
 // and how a path of its reads on this machine.
 const backend = new AppBackend({
@@ -70,6 +78,7 @@ const backend = new AppBackend({
       mainWindow.webContents.send('antumi:ssh-startup', progress)
     }
   },
+  onCoreReady: broadcastCoreReady,
   // From source: pack-linux-backend's output, to try a backend in WSL or on a server.
   ...(process.env.ANTUMI_LINUX_BACKEND ? { linuxBackendFolder: process.env.ANTUMI_LINUX_BACKEND } : {}),
   ...(process.env.ANTUMI_SSH_CONFIG ? { sshConfig: process.env.ANTUMI_SSH_CONFIG } : {})
@@ -1211,7 +1220,7 @@ const updater = app.isPackaged || updateApi ? new AppUpdater({
     const staged = await stageFromDmg(installer, bundle, version)
     await replaceMacBundle({
       stop: () => stopBackendForInstall(confirmed),
-      restore: ensureBackend,
+      restore: () => ensureBackend(broadcastCoreReady),
       replaceBundle: () => swapInto(bundle, staged)
     })
     try {
@@ -1235,7 +1244,7 @@ async function installOnWindows(installer: string, confirmed?: readonly string[]
   if (!backend.stopped) {
     if (backend.blockers) throw new InstallBlocked(backend.blockers)
     // Part of it may have gone before the rest would not: bring back what is missing.
-    void ensureBackend()
+    void ensureBackend(broadcastCoreReady)
     throw new Error(backend.process === 'core' ? 'core-unresponsive' : 'daemon-unresponsive')
   }
   const child = spawn(installer, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore', windowsHide: true })
@@ -1246,7 +1255,7 @@ async function installOnWindows(installer: string, confirmed?: readonly string[]
     })
   } catch (error) {
     // Nothing replaced the app: bring back what was stopped for it.
-    void ensureBackend()
+    void ensureBackend(broadcastCoreReady)
     throw error
   }
   child.unref()
@@ -1352,6 +1361,8 @@ void app.whenReady().then(async () => {
   if (await updater?.start()) return
   closeBehavior = await readCloseBehavior(closeBehaviorFile)
   if (appQuitting) return
+  // Start launching daemon and core alongside tray/window creation once pending updates are cleared.
+  const backendStart = backend.start()
   createSystemTray()
   mainWindowInitialized = true
   createWindow()
@@ -1366,7 +1377,7 @@ void app.whenReady().then(async () => {
       mirror: files ? async (local: string) => { const put = await files.put(local, 'downloads'); return put.kind === 'ok' ? put.path : null } : null
     }
   }
-  void backend.start().then(browserServer).catch(() => null).then((remote) => startBrowserHost(slot, backend.browserHostFile(), confirmLeavePage, remote).then(
+  void backendStart.then(browserServer).catch(() => null).then((remote) => startBrowserHost(slot, backend.browserHostFile(), confirmLeavePage, remote).then(
     (host) => {
       browserHost = host
       backend.browserHostStarted(host.server)
@@ -1375,7 +1386,7 @@ void app.whenReady().then(async () => {
   ))
   // The place the app switched away from is still running; its requests and finished turns are
   // told of while this one is shown.
-  void backend.start().then(startWatchedBackend, () => {}).catch(() => {}).finally(watchedDecided)
+  void backendStart.then(startWatchedBackend, () => {}).catch(() => {}).finally(watchedDecided)
   // A failed check is only logged: the next tick tries again.
   setInterval(
     () => {

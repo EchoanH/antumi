@@ -27,9 +27,20 @@ export type CheckinDeps = {
   expired: string
   // How long a failure that is not the sign-in's waits before the account is tried again, where not the usual ten minutes.
   retryAfter?(error: unknown): number | undefined
+  // In [0, 1): where in the spread after midnight the next day's round falls. Math.random where not given.
+  random?(): number
 }
 
 const RETRY_AFTER_MS = 10 * 60_000
+// An account that cannot be claimed for until its sign-in changes outside core (signed out, or refused) is looked at again this
+// often: reading its sign-in is local.
+const SIGN_IN_RECHECK_MS = 60 * 60_000
+// Timers stand still while the computer sleeps, so none waits longer than this: on waking it compares the clock and sleeps again.
+const MAX_SLEEP_MS = 60 * 60_000
+// The next day's round falls somewhere in this spread after the service's midnight, so not every user claims at 00:00.
+const NEXT_DAY_SPREAD_MS = 15 * 60_000
+// Reading a sign-in is local but may stall; a round must end so the next one is ever scheduled.
+const AUTH_TIMEOUT_MS = 30_000
 
 // Only while the check-in is known to run, today's is known not to be claimed, and this computer can claim it.
 export function checkinDue(status: CheckinReading | null): boolean {
@@ -58,6 +69,14 @@ export class AccountCheckins {
   private readonly refused = new Map<string, string>()
   // When an account that failed may be tried again.
   private readonly retryAt = new Map<string, { userId: string; at: number }>()
+  // The round under way. A run asked meanwhile (the user turned an account on) does not start a second round, which could claim
+  // twice, but has this one go round again once it ends, since it may have passed that account already.
+  private running: Promise<void> | null = null
+  private again = false
+  // Started: rounds schedule the next. The wall-clock time the next round is due, and the timer waiting for it.
+  private started = false
+  private dueAt: number | null = null
+  private timer: NodeJS.Timeout | null = null
 
   constructor(private readonly deps: CheckinDeps) {}
 
@@ -65,18 +84,95 @@ export class AccountCheckins {
     return new Intl.DateTimeFormat('en-CA', { timeZone: this.deps.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(this.deps.now())
   }
 
-  async run(): Promise<void> {
+  // The first round after `after`; from then on each round schedules the next by when an account is due, and none while no
+  // account has its check-in on.
+  start(after: number): void {
+    this.started = true
+    this.schedule(this.deps.now() + after)
+  }
+
+  // Something that may make an account due changed (its check-in turned on, a new token): a round now.
+  wake(): void {
+    if (this.started) void this.run().catch((error: unknown) => console.error('[antumi-core] check-in failed', error))
+  }
+
+  run(): Promise<void> {
+    if (this.running) {
+      this.again = true
+      return this.running
+    }
+    this.clear()
+    this.running = (async () => {
+      let next: number | null
+      do {
+        this.again = false
+        next = await this.round()
+      } while (this.again)
+      return next
+    })().then((next) => { if (this.started) this.schedule(next) }, (error: unknown) => {
+      if (this.started) this.schedule(this.deps.now() + RETRY_AFTER_MS)
+      throw error
+    }).finally(() => { this.running = null })
+    return this.running
+  }
+
+  private clear(): void {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+    this.dueAt = null
+  }
+
+  private schedule(at: number | null): void {
+    this.clear()
+    if (at === null) return
+    this.dueAt = at
+    this.timer = setTimeout(() => this.tick(), Math.min(Math.max(0, at - this.deps.now()), MAX_SLEEP_MS))
+    this.timer.unref()
+  }
+
+  private tick(): void {
+    this.timer = null
+    if (this.dueAt === null) return
+    if (this.deps.now() < this.dueAt) this.schedule(this.dueAt)
+    else this.wake()
+  }
+
+  // When the next round is due: the earliest any account turned on is, or null when none is on.
+  private async round(): Promise<number | null> {
     const today = this.day()
+    let next: number | null = null
     for (const account of this.deps.accounts()) {
       if (!account.claims) continue
-      const auth = await account.auth()
-      if (!auth || this.refused.get(account.id) === auth.token) continue
-      const settled = this.settled.get(account.id)
-      if (settled?.userId === auth.userId && settled.day === today) continue
-      const retry = this.retryAt.get(account.id)
-      if (retry?.userId === auth.userId && this.deps.now() < retry.at) continue
-      await this.one(account, auth, today)
+      const auth = await signIn(account)
+      if (auth && this.refused.get(account.id) !== auth.token) {
+        const settled = this.settled.get(account.id)
+        const retry = this.retryAt.get(account.id)
+        const done = settled?.userId === auth.userId && settled.day === today
+        if (!done && !(retry?.userId === auth.userId && this.deps.now() < retry.at)) await this.one(account, auth, today)
+      }
+      const due = this.dueOf(account.id, auth, today)
+      next = next === null ? due : Math.min(next, due)
     }
+    return next
+  }
+
+  private dueOf(id: string, auth: CreditsAuth | null, today: string): number {
+    const now = this.deps.now()
+    if (!auth || this.refused.get(id) === auth.token) return now + SIGN_IN_RECHECK_MS
+    const settled = this.settled.get(id)
+    if (settled?.userId === auth.userId && settled.day === today) return this.nextDay(now)
+    const retry = this.retryAt.get(id)
+    if (retry?.userId === auth.userId && now < retry.at) return retry.at
+    // Not running yet, or the sign-in changed while it was read: the day may open, so it is asked again soon.
+    return now + RETRY_AFTER_MS
+  }
+
+  // Somewhere in the spread after the service's next midnight.
+  private nextDay(now: number): number {
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: this.deps.timezone, hourCycle: 'h23', hour: 'numeric', minute: 'numeric', second: 'numeric' }).formatToParts(now)
+    const part = (type: string) => Number(parts.find((each) => each.type === type)?.value ?? 0)
+    const intoDay = ((part('hour') * 60 + part('minute')) * 60 + part('second')) * 1000 + now % 1000
+    return now - intoDay + 24 * 60 * 60_000 + Math.floor((this.deps.random ?? Math.random)() * NEXT_DAY_SPREAD_MS)
   }
 
   private async one(account: CheckinAccount, auth: CreditsAuth, today: string): Promise<void> {
@@ -97,7 +193,7 @@ export class AccountCheckins {
         return
       }
       // Still the same sign-in, still turned on: the status took a while, and the user may have switched or turned it off.
-      const now = await account.auth()
+      const now = await signIn(account)
       if (!now || now.token !== auth.token || now.userId !== auth.userId) return
       const claim = await this.deps.claim(auth)
       this.deps.seen?.(id, auth, { claim })
@@ -117,15 +213,16 @@ export class AccountCheckins {
 }
 
 const CHECKIN_AFTER_MS = 30_000
-const CHECKIN_EVERY_MS = 10 * 60_000
 
 // The day's check-in of each agent whose accounts claim it with their own sign-in (descriptor accountCheckin), for the accounts
-// the user turned it on for: asked a little after start and then every ten minutes, which settles each account once a day.
+// the user turned it on for: asked a little after start, then when an account is next due (see AccountCheckins). What it gives
+// back wakes an agent's check-in when one of its accounts is turned on.
 export function startSignInCheckins(deps: {
   // Asked late: the account store is made after what this is given to.
   accounts(): Pick<AgentAccountStore, 'list' | 'claimsCheckin' | 'checkinClaimAuth' | 'recordCheckin'>
   balanceChanged(agent: AgentKind, account: string): void
-}): void {
+}): (agent: AgentKind) => void {
+  const started = new Map<AgentKind, AccountCheckins>()
   for (const agent of AGENT_KINDS) {
     const checkin = adapterOf(agent).accounts?.checkin
     if (!agentDescriptor(agent).accountCheckin || !checkin) continue
@@ -147,8 +244,16 @@ export function startSignInCheckins(deps: {
       expired: '登录已过期，没有签到：请重新登录这个账号',
       retryAfter: checkin.retryAfter
     })
-    const run = () => void checkins.run().catch((error: unknown) => console.error(`[antumi-core] ${agent} check-in failed`, error))
-    setTimeout(run, CHECKIN_AFTER_MS).unref()
-    setInterval(run, CHECKIN_EVERY_MS).unref()
+    checkins.start(CHECKIN_AFTER_MS)
+    started.set(agent, checkins)
   }
+  return (agent) => started.get(agent)?.wake()
+}
+
+function signIn(account: CheckinAccount): Promise<CreditsAuth | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), AUTH_TIMEOUT_MS)
+    timer.unref()
+    account.auth().then(resolve, () => resolve(null)).finally(() => clearTimeout(timer))
+  })
 }

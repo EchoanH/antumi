@@ -1,4 +1,4 @@
-import { useProviderCatalog } from '../agent-models'
+import { agentDefaultModelChoice, useProviderCatalog } from '../agent-models'
 import { ProviderPicker } from './ProviderPicker'
 import { usePreferences } from '../preferences'
 import { SupportActions } from './ContactAuthor'
@@ -166,12 +166,15 @@ export function RoutineEditor({ routine, seed = null, template = null, onClose }
   const cronTimes = cronPreview?.times.length
     ? new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium', timeStyle: 'short', timeZone: cronPreview.timeZone })
     : null
-  const modelId = model ?? catalog?.models.find((each) => each.isDefault)?.id ?? null
+  const agentDefaultModels = useCore((s) => s.chatSettings?.agentDefaultModels)
+  const agentDefault = agent !== 'auto' ? agentDefaultModelChoice(agent, modelProvider, agentDefaultModels, catalog) : undefined
+  const modelId = model ?? agentDefault?.model ?? catalog?.models.find((each) => each.isDefault)?.id ?? null
   const efforts = catalog?.models.find((each) => each.id === modelId)?.efforts ?? []
   // A saved effort outlives a catalog still on its way, or one that could not be read: the picker
   // offers nothing then, and dropping it would silently change the rule. Once the catalog answers,
   // an effort the model no longer takes is left out.
   const chosenEffort = effort !== null && (!catalog || efforts.includes(effort)) ? effort : null
+  const displayEffort = chosenEffort ?? (!model && agentDefault?.effort && (!catalog || efforts.includes(agentDefault.effort)) ? agentDefault.effort : null)
   const hasPrompt = text.trim() !== '' || attached.images.length > 0
   const validSchedule = kind === 'cron' ? cronSupported && Boolean(cronPreview?.times.length) : kind === 'manual' || next !== null
   // The agent a routine named may have gone since, or become one no routine can run.
@@ -285,9 +288,12 @@ export function RoutineEditor({ routine, seed = null, template = null, onClose }
               {!profileId && providersSupported && agent !== 'auto' && <ProviderPicker agent={agent} value={modelProvider} disabled={busy} onChange={(value) => { setModelProvider(value); setModel(null); setEffort(null) }} />}
               {!profileId && agent !== 'auto' && optionsSupported && catalog && (
                 <ChatModelPicker
-                  models={catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))}
+                  models={[
+                    ...(modelId && !catalog.models.some((each) => each.id === modelId) ? [{ value: modelId, label: modelId, description: t('AgentModelPicker.unlisted'), efforts: displayEffort ? [{ value: displayEffort, label: effortLabel(displayEffort) }] : [] }] : []),
+                    ...catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))
+                  ]}
                   model={modelId}
-                  effort={chosenEffort}
+                  effort={displayEffort}
                   disabled={busy}
                   onModel={(value) => {
                     setModel(value)

@@ -142,11 +142,20 @@ export async function prepareDshProfile(command: string, bundle = bundledDsh(), 
     if (existsSync(installed)) await run('remove', '@antumi/dsh-runtime').catch(() => {})
     try {
       await run('add', bundle)
-    } catch {
-      throw new Rejection('dsh-runtime-install-failed', 'DeepSeek Harness 运行时准备失败，请检查网络和 pnpm 后重试；已有配置已保留')
+      const manifest = z.looseObject({ name: z.literal('@antumi/dsh-runtime') }).safeParse(JSON.parse(await readFile(installed, 'utf8')))
+      if (!manifest.success) throw new Error('Invalid @antumi/dsh-runtime package manifest')
+    } catch (error) {
+      const output = error instanceof Error && 'stderr' in error
+        ? [error.stderr, 'stdout' in error ? error.stdout : undefined]
+            .filter((value): value is string => typeof value === 'string' && value.trim() !== '')
+            .join('\n').trim()
+        : ''
+      const detail = redactReport(output || (error instanceof Error ? error.message : String(error)), homedir())
+      if (/\bERR_PNPM_UNEXPECTED_STORE\b/.test(detail)) {
+        throw new Rejection('dsh-pnpm-store-mismatch', 'pnpm 存储不匹配。退出 Antumi 和相关 DeepSeek Harness 会话，将下列目录改名备份，再打开 Antumi 重新验证本机模型', [path.join(profile, 'node_modules'), detail.slice(-4000)].join('\n\n'))
+      }
+      throw new Rejection('dsh-runtime-install-failed', 'DeepSeek Harness 运行时准备失败', detail.slice(-4000))
     }
-    const manifest = z.looseObject({ name: z.literal('@antumi/dsh-runtime') }).safeParse(JSON.parse(await readFile(installed, 'utf8')))
-    if (!manifest.success) throw new Rejection('dsh-runtime-install-failed', 'DeepSeek Harness 未能安装 Antumi 运行时插件，请重试')
     await writeFile(marker, hash, { mode: 0o600 })
   })()
   prepares.set(key, preparation)

@@ -59,6 +59,9 @@ const RESTART_DELAYS_MS = [1_000, 5_000, 30_000, 60_000]
 const PUSH_GAP_MS = 30_000
 const OFFLINE_REFRESH_MS = 6 * 60 * 60_000
 
+// ntfy's priority names: a high one pops up rather than waiting in the notification centre.
+export type PushPriority = 'high' | 'default'
+
 export type GatewayLink = { send(message: CoreToGateway): void; stop(): void }
 export type GatewayLauncher = (onMessage: (message: GatewayToCore) => void, onExit: () => void) => GatewayLink
 
@@ -105,8 +108,9 @@ export type MobileServiceOptions = {
   computerName?: string
   // Interfaces' private addresses, and Tailscale's name for this computer if it has one.
   addresses?: () => Promise<string[]>
-  // click: what tapping the push opens on the phone, when phone access has a key.
-  post?: (url: string, body: string, click: string | null) => Promise<void>
+  // click: what tapping the push opens on the phone, when phone access has a key. priority: how
+  // urgently the phone should show it.
+  post?: (url: string, body: string, click: string | null, priority: PushPriority) => Promise<void>
   // An encrypted push to a phone's own endpoint; the push service's HTTP status.
   webPush?: (endpoint: string, headers: Record<string, string>, body: Uint8Array) => Promise<number>
   // Pushes to HarmonyOS phones through Huawei, when the user gave core a service account for it.
@@ -518,9 +522,11 @@ export class MobileService {
     // The tap target names the conversation by its random ID alone.
     const click = this.key ? encodeChatLink({ computer: base64Url.encode(this.key.publicKey), conversation: conversation.id }) : null
     const body = alert === 'waiting' ? '有会话在等你确认或回答' : alert === 'crashed' ? '有会话的 Agent 意外退出了' : alert === 'finishedAsking' ? '有会话本轮结束，并留了一个问题' : '有会话本轮结束了'
+    // What waits for the user, or a crash, is worth popping up; a finished turn can wait quietly.
+    const priority: PushPriority = alert === 'finished' ? 'default' : 'high'
     if (url) {
       const post = this.options.post ?? defaultPost
-      void post(url, body, click).catch((error: unknown) => console.error('[antumi-core] phone push failed:', error instanceof Error ? error.message : error))
+      void post(url, body, click, priority).catch((error: unknown) => console.error('[antumi-core] phone push failed:', error instanceof Error ? error.message : error))
     }
     // A phone's own endpoint gets the title as well: only that phone can read it.
     if (this.key && phones.length) {
@@ -890,9 +896,9 @@ export class MobileService {
   }
 }
 
-async function defaultPost(url: string, body: string, click: string | null): Promise<void> {
-  // ntfy opens Click on a tap; services without it ignore the header.
-  const headers: Record<string, string> = { Title: 'Antumi', Tags: 'antumi', ...(click ? { Click: click } : {}) }
+async function defaultPost(url: string, body: string, click: string | null, priority: PushPriority): Promise<void> {
+  // ntfy opens Click on a tap and pops up a high priority; services without them ignore both.
+  const headers: Record<string, string> = { Title: 'Antumi', Tags: 'antumi', 'X-Priority': priority, ...(click ? { Click: click } : {}) }
   const response = await fetch(url, { method: 'POST', body, headers, signal: AbortSignal.timeout(10_000) })
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
 }

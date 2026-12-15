@@ -114,7 +114,7 @@ describe.skipIf(process.platform === 'win32')('DSH version probe', () => {
   }, 15_000)
 })
 
-async function fixture(failOnce = false, failRemove = false) {
+async function fixture(failOnce = false, failRemove = false, installError = 'pnpm: installation failed') {
   const root = await mkdtemp(path.join(tmpdir(), 'antumi-dsh-install-'))
   roots.push(root)
   const command = path.join(root, 'dsh')
@@ -140,7 +140,10 @@ if (verb === 'remove' && argv.slice(4).join('|') === '@antumi/dsh-runtime') {
 }
 if (verb !== 'add' || argv.slice(4).join('|') !== ${JSON.stringify(bundle)}) process.exit(2)
 const adds = fs.readFileSync(path.join(profile, 'calls'), 'utf8').split('\\n').filter((line) => line === 'add').length
-if (${failOnce} && adds === 1) process.exit(1)
+if (${failOnce} && adds === 1) {
+  console.error(${JSON.stringify(installError)})
+  process.exit(1)
+}
 if (fs.existsSync(install)) process.exit(0)
 fs.mkdirSync(install, {recursive:true})
 fs.writeFileSync(path.join(install, 'package.json'), JSON.stringify({name:'@antumi/dsh-runtime'}))
@@ -176,12 +179,20 @@ describe.skipIf(process.platform === 'win32')('DSH managed profile', () => {
     expect(await callsTo(f.profile, 'add')).toBe(2)
   })
 
+  it('reports which profile dependencies to back up when pnpm changes stores', async () => {
+    const f = await fixture(true, false, 'ERR_PNPM_UNEXPECTED_STORE Unexpected store location')
+    await expect(prepareDshProfile(f.command, f.bundle, f.home)).rejects.toMatchObject({
+      reason: 'dsh-pnpm-store-mismatch',
+      detail: expect.stringContaining(path.join(f.profile, 'node_modules'))
+    })
+  })
+
   it('can retry an installation failure and preserves files already in the profile', async () => {
     const f = await fixture(true)
     await mkdir(f.profile, { recursive: true })
     const existing = path.join(f.profile, 'cordis.patch.yml')
     await writeFile(existing, 'user-config')
-    await expect(prepareDshProfile(f.command, f.bundle, f.home)).rejects.toMatchObject({ reason: 'dsh-runtime-install-failed' })
+    await expect(prepareDshProfile(f.command, f.bundle, f.home)).rejects.toMatchObject({ reason: 'dsh-runtime-install-failed', detail: 'pnpm: installation failed' })
     await prepareDshProfile(f.command, f.bundle, f.home)
     expect(await readFile(existing, 'utf8')).toBe('user-config')
   })

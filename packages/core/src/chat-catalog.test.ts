@@ -68,13 +68,19 @@ describe('probeChatCatalog', () => {
   it('lists what Claude Code offers once it has answered every question asked', async () => {
     const catalog = await probeChatCatalog(driver('claude'), { command: process.execPath, args: ['-e', FAKE_CLAUDE] }, root)
     expect(catalog?.models).toEqual([{ id: 'sonnet', label: 'Sonnet', description: null, efforts: ['low', 'high'], isDefault: true }])
+    expect(catalog).toMatchObject({ source: 'probe', complete: true, observedAt: expect.any(Number) })
   })
 
   it('asks Codex for its models without opening a thread, the one config.toml names as default', async () => {
     const log = path.join(root, 'methods')
     const catalog = await probeChatCatalog(driver('codex'), { command: process.execPath, args: ['-e', FAKE_CODEX, log] }, root)
     expect(catalog?.models.map((model) => [model.id, model.efforts, model.isDefault])).toEqual([['gpt-x', ['low'], false], ['gpt-y', [], true]])
+    expect(catalog).toMatchObject({ source: 'probe', complete: true, observedAt: expect.any(Number) })
     expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['initialize', 'initialized', 'model/list', 'config/read'])
+
+    const paginated = FAKE_CODEX.replace("isDefault: false }\n  ] })", "isDefault: false }\n  ], nextCursor: 'page-2' })")
+    const partial = await probeChatCatalog(driver('codex'), { command: process.execPath, args: ['-e', paginated, log] }, root)
+    expect(partial).toMatchObject({ source: 'probe', complete: false, observedAt: expect.any(Number) })
   })
 
   it('reads every Antigravity model’s efforts without sending a prompt or moving its default', async () => {
@@ -84,6 +90,7 @@ describe('probeChatCatalog', () => {
     expect(catalog?.models.map((model) => [model.id, model.efforts, model.isDefault])).toEqual([
       ['flash', ['low', 'medium', 'high'], true], ['neon', ['low', 'medium', 'high', 'xhigh'], false], ['none', [], false]
     ])
+    expect(catalog).toMatchObject({ source: 'probe', complete: true, observedAt: expect.any(Number) })
     expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['initialize', 'authenticate', 'session/new', 'session/set_config_option', 'session/set_config_option'])
     expect(driver.items.list().some((item) => item.kind === 'user')).toBe(false)
   })
@@ -179,6 +186,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
     const acp = new AcpDriver(qoderDialect, 'delayed', { cwd: root, extraDirs: [], resume: null }, false)
     const catalog = await probeChatCatalog(acp, { command: process.execPath, args: ['-e', delayed] }, root, 5_000)
     expect(catalog?.models).toEqual([{ id: 'late', label: 'Late Model', description: null, efforts: [], isDefault: true }])
+    expect(catalog).toMatchObject({ source: 'probe', complete: false, observedAt: expect.any(Number) })
   })
 
   it('returns null for missing or unresponsive command providers', async () => {

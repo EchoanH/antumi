@@ -26,6 +26,7 @@ type Deps = {
   capacity(config: AutoInvestigationConfig): boolean
   getConversation(id: string): Conversation | null
   idle(id: string): boolean
+  pendingDelivery?(id: string): boolean
   receipt(id: string, ref: string): 'submitted' | 'uncertain' | null
   launch(run: InvestigationRun): Promise<void>
   retry(run: InvestigationRun): Promise<void>
@@ -66,6 +67,12 @@ const CONNECTION_BLOCKED = new Set(['source-auth-failed', 'source-not-configured
 const READ_ONLY_UNSUPPORTED = 'agent-read-only-unsupported'
 const FATAL = new Set(['invalid-configuration', 'source-not-found', 'source-forbidden', 'source-invalid-key', 'source-auth-failed', 'source-bad-query', 'source-not-configured', 'missing-repo', 'agent-unavailable', READ_ONLY_UNSUPPORTED, 'chat-option-invalid', 'model-provider-unavailable',
   ...Object.keys(HUB_UNFIT)])
+function waitingOnDelegation(conversation: Conversation): boolean {
+  // A member may be waiting for an answer from the caller while the caller is at work.
+  if (conversation.chat?.turn === 'running' && !conversation.chat.betweenTurns) return false
+  return Boolean(conversation.delegationDelivery || conversation.delegationWaiting || conversation.delegation?.awaiting)
+}
+
 // Only an instruction from the user's own chat turn can authorize a repair.
 export function repairReply(text: string): 'as-proposed' | 'with-scope' | null {
   const value = text.trim()
@@ -457,11 +464,12 @@ export class SourceInvestigationService {
     return this.deps.createTask(this.deps.executor?.(proposal, run) ?? proposal, run)
   }
   async proposeTask(id: string, proposal: SourceTaskProposal): Promise<RpcResult<'sources.proposeTask'>> {
-    const run = this.taskProposalRun(id)
+    let run = this.taskProposalRun(id)
     const conversation = this.deps.getConversation(id)
     if (conversation?.taskId) throw new Rejection('source-already-imported', '这个会话已成为任务会话')
     if (run.status !== 'handed-over' && run.status !== 'completed' && !this.repairReplies.has(id)) {
-      if (!ACTIVE.has(this.resume(run).status) || this.allowsTasks(run.provider, run.instance)) {
+      run = this.resume(run)
+      if (!ACTIVE.has(run.status) || this.allowsTasks(run.provider, run.instance)) {
         return { kind: 'task', task: await this.createTask(id, proposal) }
       }
     }
@@ -629,10 +637,14 @@ export class SourceInvestigationService {
       this.update(run, { status: 'retry-wait', reason: 'investigation-interrupted', retryAt: this.now() })
       return
     }
-    if (conversation.chat?.turn === 'awaiting' || conversation.chat?.request) {
+    if (conversation.chat?.turn === 'awaiting' || conversation.chat?.request || waitingOnDelegation(conversation)) {
       this.update(run, { status: 'waiting-user', reason: 'user-input', canRetry: false }); return
     }
-    if (conversation.sessionId === null) {
+    // Delivery can release the idle caller, then wake it for the result. The call
+    // stops being open before that result reaches the caller.
+    const idle = conversation.sessionId !== null && this.deps.idle(run.id)
+    const delegating = conversation.delegation?.open || ((idle || conversation.sessionId === null) && this.deps.pendingDelivery?.(run.id))
+    if (conversation.sessionId === null && !delegating) {
       this.update(run, { status: 'failed', reason: 'agent-exited', canRetry: false }); return
     }
     if (run.imagesPending && !this.imageDownloads.has(run.id)) {
@@ -648,7 +660,7 @@ export class SourceInvestigationService {
       void this.sendContinue(run).catch((error: unknown) => console.error('[antumi-core] going on with an investigation failed:', error))
       return
     }
-    if (!run.imagesPending && this.deps.idle(run.id)) { this.finish(run); return }
+    if (!run.imagesPending && !delegating && idle) { this.finish(run); return }
     if (run.status === 'running') void this.check(run.id).catch((error: unknown) => console.error('[antumi-core] checking an investigation\'s issue failed:', error))
   }
   // The turn ended with the analysis's answer. One that needs input asks on the issue where the
@@ -834,7 +846,9 @@ export class SourceInvestigationService {
   // The run must still be the source's to automate; a conversation gone or exited is observe's to settle.
   private resume(run: InvestigationRun, retried = false): InvestigationRun {
     if (run.status !== 'waiting-user' || (run.reason !== 'user-input' && !(retried && run.reason === 'quota-exhausted'))) return run
-    const chat = this.deps.getConversation(run.id)?.chat
+    const conversation = this.deps.getConversation(run.id)
+    if (conversation && waitingOnDelegation(conversation)) return run
+    const chat = conversation?.chat
     const setting = this.store.setting(run.provider, run.instance)
     if (chat?.turn === 'awaiting' || chat?.request || !setting?.config.enabled || setting.binding !== run.binding || setting.scope !== run.scope) return run
     return this.update(run, { status: 'running', reason: null, message: null })

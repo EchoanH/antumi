@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { accountUsage, connectRpc, coreUrl, PROTOCOL_VERSION, usageReadable, type AgentAccounts, type AgentUsage, type Terminal } from '@antumi/protocol'
+import { AGENT_KINDS, accountUsage, connectRpc, coreUrl, PROTOCOL_VERSION, usageReadable, type AgentAccounts, type AgentUsage, type Terminal } from '@antumi/protocol'
 import { AgentAccountStore, type AccountDeps } from './agent-accounts'
 import { agentCliAccess } from './agent-cli-access'
 import * as adapters from './agents'
@@ -148,6 +148,7 @@ describe('AgentAccountStore', () => {
 
     const reloaded = store()
     await reloaded.load()
+    await reloaded.startInitialCheck()
     expect(defaultAccount(reloaded)).toMatchObject({ signedIn: true, email })
   })
 
@@ -723,6 +724,7 @@ describe('AgentAccountStore', () => {
   it('keeps polling Cursor’s own usage alongside managed accounts and after one is removed', async () => {
     const accounts = store()
     await accounts.load()
+    await accounts.startInitialCheck()
     await accounts.add('claude', 'Work')
     claudeSignedIn('work')
     let now = NOW
@@ -900,6 +902,7 @@ describe('AgentAccountStore', () => {
   it('moves an agent off a spent account to the one with the most room, and only once', async () => {
     const accounts = store()
     await accounts.load()
+    await accounts.startInitialCheck()
     await accounts.add('claude', null)
     await accounts.add('claude', null)
     // Signed in, as a finished sign-in would find them.
@@ -921,6 +924,7 @@ describe('AgentAccountStore', () => {
     vi.stubEnv('TRAE_HOME', traeOwn)
     const accounts = store()
     await accounts.load()
+    await accounts.startInitialCheck()
     await accounts.add('trae', null)
     await accounts.add('trae', null)
     const folder = (id: string) => path.join(root, 'agent-accounts', 'trae', id)
@@ -996,6 +1000,7 @@ describe('AgentAccountStore', () => {
     signIn('SG')
     const accounts = store()
     await accounts.load()
+    await accounts.startInitialCheck()
     const own = () => accounts.list().accounts.find((account) => account.agent === 'trae' && account.id === 'default')!
     expect(own()).toMatchObject({ signedIn: true, site: 'intl' })
     // Signed in again at the other site: the list says so.
@@ -1187,6 +1192,7 @@ describe('AgentAccountStore', () => {
     vi.stubEnv('TRAE_HOME', traeOwn)
     const accounts = store()
     await accounts.load()
+    await accounts.startInitialCheck()
     for (let i = 0; i < 3; i++) await accounts.add('trae', null)
     const ids = ['work', 'spare', 'extra']
     for (const id of ids) {
@@ -1217,6 +1223,7 @@ describe('AgentAccountStore', () => {
       vi.stubEnv('TRAE_HOME', traeOwn)
       const accounts = store(deps)
       await accounts.load()
+      await accounts.startInitialCheck()
       const added = (await accounts.add('trae', null)).account
       const folder = path.join(root, 'agent-accounts', 'trae', added.id)
       const auth = (user_name: string | null, user_id: string | null, signed = true) => {
@@ -1791,5 +1798,570 @@ describe('AgentAccountStore', () => {
     expect(accounts.claimsCheckin('trae', 'default')).toBe(false)
     expect(await accounts.checkinClaimAuth('trae', 'default')).toBeNull()
     await settled(accounts)
+  })
+
+  describe('non-blocking background initial verification', () => {
+    it('returns from load() without waiting for external CLI checks and verifies accounts in the background', async () => {
+      const qoderGate = deferred<{ email: string | null; identity: string | null; signedIn: boolean | null }>()
+      const qoderCheck = vi.fn(() => qoderGate.promise)
+      const qodercnCheck = vi.fn(async (): Promise<{ email: string | null; identity: string | null; signedIn: boolean | null }> => ({
+        email: null, identity: null, signedIn: null
+      }))
+      const qoderAdapter = originalAdapterOf('qoder')
+      const qodercnAdapter = originalAdapterOf('qodercn')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => {
+        if (agent === 'qoder') return { ...qoderAdapter, accounts: { ...qoderAdapter.accounts!, checkIdentity: qoderCheck } }
+        if (agent === 'qodercn') return { ...qodercnAdapter, accounts: { ...qodercnAdapter.accounts!, checkIdentity: qodercnCheck } }
+        return originalAdapterOf(agent)
+      })
+
+      const accounts = store()
+      await accounts.load()
+      // load() must complete without invoking slow external CLI probes.
+      expect(qoderCheck).not.toHaveBeenCalled()
+      expect(accounts.list().accounts.find((a) => a.agent === 'qoder' && a.id === 'default')).toMatchObject({
+        signedIn: false, authState: 'checking'
+      })
+
+      let settledFlag = false
+      const waitSettled = accounts.whenInitialCheckSettled().then(() => { settledFlag = true })
+      const bg = accounts.startInitialCheck()
+      await vi.waitFor(() => expect(qoderCheck).toHaveBeenCalledTimes(1))
+      // Concurrent startup callers (UsageService / EnvironmentService) coalesce onto the running initial check.
+      const concurrentUsage = accounts.homes().find((h) => h.agent === 'qoder' && h.id === 'default')!.identify!()
+      const concurrentEnv = accounts.activeSignedIn('qoder')
+      expect(qoderCheck).toHaveBeenCalledTimes(1)
+      expect(settledFlag).toBe(false)
+
+      // Failed/timed-out probe transitions from 'checking' to 'failed' without staying stuck.
+      await vi.waitFor(() => expect(accounts.list().accounts.find((a) => a.agent === 'qodercn' && a.id === 'default')?.authState).toBe('failed'))
+
+      qoderGate.resolve({ email: 'fast@qoder.test', identity: 'fast@qoder.test', signedIn: true })
+      await Promise.all([bg, waitSettled])
+      expect(settledFlag).toBe(true)
+      expect(await concurrentEnv).toBe(true)
+      expect(await concurrentUsage).toMatchObject({ exists: true, identity: 'fast@qoder.test', signedIn: true })
+      expect(accounts.list().accounts.find((a) => a.agent === 'qoder' && a.id === 'default')).toMatchObject({
+        signedIn: true, authState: 'signed-in', email: 'fast@qoder.test'
+      })
+      expect(changes.at(-1)?.accounts).toContainEqual(expect.objectContaining({
+        agent: 'qoder', id: 'default', signedIn: true, authState: 'signed-in', email: 'fast@qoder.test'
+      }))
+      await settled(accounts)
+    })
+
+    it('holds auto-switching while an agent still has checking accounts, then switches once verification settles', async () => {
+      const gate = deferred<boolean | null>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? { ...claudeAdapter, signedIn: (home) => home ? gate.promise : Promise.resolve(true) }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 }
+        ],
+        active: { claude: 'default' },
+        autoSwitch: true
+      }))
+
+      const accounts = store()
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+      const readings = [usage('default', 100), usage('spare', 10)]
+      // Must not prematurely give up or record a failed switch while spare is still 'checking'.
+      expect(accounts.switchFrom('claude', 'default', readings, NOW)).toBeNull()
+      accounts.observeUsage(readings, NOW)
+      expect(accounts.activeOf('claude')).toBe('default')
+
+      gate.resolve(true)
+      await bg
+      accounts.observeUsage(readings, NOW)
+      expect(accounts.activeOf('claude')).toBe('spare')
+      await settled(accounts)
+    })
+
+    it('lets an explicit refresh supersede a slower initial check so stale identity never overwrites newer state', async () => {
+      const initialGate = deferred<{ email: string | null; identity: string | null; signedIn: boolean | null }>()
+      const refreshGate = deferred<{ email: string | null; identity: string | null; signedIn: boolean | null }>()
+      let calls = 0
+      const qoderAdapter = originalAdapterOf('qoder')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'qoder'
+        ? {
+            ...qoderAdapter,
+            accounts: {
+              ...qoderAdapter.accounts!,
+              checkIdentity: vi.fn((_home, options) => {
+                calls += 1
+                return options?.fresh ? refreshGate.promise : initialGate.promise
+              })
+            }
+          }
+        : originalAdapterOf(agent))
+
+      const accounts = store()
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+      await vi.waitFor(() => expect(calls).toBe(1))
+
+      // Explicit refresh starts a fresh check instead of reusing the stale initial probe.
+      const refreshing = accounts.refresh('qoder')
+      await vi.waitFor(() => expect(calls).toBe(2))
+      // Background startup callers arriving during an explicit refresh coalesce onto it instead of
+      // superseding its token, and an earlier initial check finishing must not mark the slot failed.
+      const bgUsage = accounts.homes().find((h) => h.agent === 'qoder' && h.id === 'default')!.identify!()
+      const bgEnv = accounts.activeSignedIn('qoder')
+      expect(calls).toBe(2)
+
+      initialGate.resolve({ email: 'old@qoder.test', identity: 'old@qoder.test', signedIn: true })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(accounts.list().accounts.find((a) => a.agent === 'qoder' && a.id === 'default')?.authState).toBe('checking')
+
+      refreshGate.resolve({ email: 'new@qoder.test', identity: 'new@qoder.test', signedIn: true })
+      await Promise.all([refreshing, bg, bgUsage, bgEnv])
+      expect(await bgEnv).toBe(true)
+      expect(accounts.list().accounts.find((a) => a.agent === 'qoder' && a.id === 'default')).toMatchObject({
+        signedIn: true, authState: 'signed-in', email: 'new@qoder.test'
+      })
+      await settled(accounts)
+    })
+
+    it('resolves whenInitialCheckSettled per agent, replays a session limit switch after checking settles, and notifies quotaRestored', async () => {
+      const slowQoder = deferred<{ email: string | null; identity: string | null; signedIn: boolean | null }>()
+      const claudeSpare = deferred<boolean | null>()
+      const qoderAdapter = originalAdapterOf('qoder')
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => {
+        if (agent === 'qoder') return { ...qoderAdapter, accounts: { ...qoderAdapter.accounts!, checkIdentity: () => slowQoder.promise } }
+        if (agent === 'claude') return { ...claudeAdapter, signedIn: (home) => home ? claudeSpare.promise : Promise.resolve(true) }
+        return originalAdapterOf(agent)
+      })
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 }
+        ],
+        active: { claude: 'default' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({ quotaRestored: (agent) => restored.push(agent) })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+
+      // Session limit hit while spare is still verifying and usage snapshot does not yet show exhausted.
+      const nonExhaustedReadings = [usage('default', 50), usage('spare', 10)]
+      expect(accounts.switchFrom('claude', 'default', nonExhaustedReadings, NOW)).toBeNull()
+      expect(accounts.activeOf('claude')).toBe('default')
+
+      claudeSpare.resolve(true)
+      // Claude settles without waiting on slow Qoder.
+      await accounts.whenInitialCheckSettled('claude')
+      accounts.observeUsage(nonExhaustedReadings, NOW)
+      expect(accounts.activeOf('claude')).toBe('spare')
+      expect(restored).toEqual(['claude'])
+
+      slowQoder.resolve({ email: 'q@test', identity: 'q@test', signedIn: true })
+      await bg
+      await settled(accounts)
+    })
+
+    it('clears pendingSwitchFrom on manual activate and never replays a stale switch when switching back', async () => {
+      const spareGate = deferred<boolean | null>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? { ...claudeAdapter, signedIn: (home) => home ? spareGate.promise : Promise.resolve(true) }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 }
+        ],
+        active: { claude: 'default' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({ quotaRestored: (agent) => restored.push(agent) })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+
+      // 1. Account A hits a limit while spare B is still checking.
+      const nonExhaustedReadings = [usage('default', 20), usage('spare', 10)]
+      expect(accounts.switchFrom('claude', 'default', nonExhaustedReadings, NOW)).toBeNull()
+      expect(accounts.activeOf('claude')).toBe('default')
+
+      // 2. User manually switches to B.
+      await accounts.activate('claude', 'spare')
+      expect(accounts.activeOf('claude')).toBe('spare')
+
+      // 3. B finishes checking and usage updates arrive.
+      spareGate.resolve(true)
+      await bg
+      accounts.observeUsage(nonExhaustedReadings, NOW)
+      expect(accounts.activeOf('claude')).toBe('spare')
+      expect(restored).toEqual([])
+
+      // 4. Later, user manually switches back to A (whose quota has recovered).
+      await accounts.activate('claude', 'default')
+      expect(accounts.activeOf('claude')).toBe('default')
+
+      // 5. Next usage update must keep A active and must NOT fire quotaRestored.
+      accounts.observeUsage(nonExhaustedReadings, NOW)
+      expect(accounts.activeOf('claude')).toBe('default')
+      expect(restored).toEqual([])
+      await settled(accounts)
+    })
+
+    it('clears pendingSwitchFrom when auto-switch is turned off before checking finishes', async () => {
+      const spareGate = deferred<boolean | null>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? { ...claudeAdapter, signedIn: (home) => home ? spareGate.promise : Promise.resolve(true) }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 }
+        ],
+        active: { claude: 'default' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({ quotaRestored: (agent) => restored.push(agent) })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+
+      const nonExhaustedReadings = [usage('default', 20), usage('spare', 10)]
+      expect(accounts.switchFrom('claude', 'default', nonExhaustedReadings, NOW)).toBeNull()
+      await accounts.setAutoSwitch(false)
+      spareGate.resolve(true)
+      await bg
+      await accounts.setAutoSwitch(true)
+
+      accounts.observeUsage(nonExhaustedReadings, NOW)
+      expect(accounts.activeOf('claude')).toBe('default')
+      expect(restored).toEqual([])
+      await settled(accounts)
+    })
+
+    it('reuses defaultSignedIn in activeSignedIn only for opt-in adapters on the default slot', async () => {
+      const qoderSignedIn = vi.fn(async (home?: string) => Boolean(home))
+      const kiroSignedIn = vi.fn(async () => true)
+      const traeSignedIn = vi.fn(async () => true)
+      const qoderAdapter = originalAdapterOf('qoder')
+      const kiroAdapter = originalAdapterOf('kiro')
+      const traeAdapter = originalAdapterOf('trae')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => {
+        if (agent === 'qoder') return { ...qoderAdapter, signedIn: qoderSignedIn, accounts: { ...qoderAdapter.accounts!, checkIdentity: async () => ({ email: null, identity: null, signedIn: false }) } }
+        if (agent === 'kiro') return { ...kiroAdapter, signedIn: kiroSignedIn }
+        if (agent === 'trae') return { ...traeAdapter, signedIn: traeSignedIn, accounts: { ...traeAdapter.accounts!, checkIdentity: async () => ({ email: null, identity: null, signedIn: true }) } }
+        return originalAdapterOf(agent)
+      })
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'qoder', label: null, email: null, plan: null, createdAt: 0 },
+          { id: 'work', agent: 'qoder', label: 'Work', email: 'w@test', plan: null, createdAt: 1 }
+        ],
+        active: { qoder: 'default' },
+        autoSwitch: true
+      }))
+
+      const accounts = store()
+      await accounts.load()
+      await accounts.startInitialCheck()
+
+      // Opt-in multi-account adapter (qoder) on default slot with non-null defaultSignedIn short-circuits.
+      expect(qoderAdapter.detectChecksDefaultSignIn).toBe(true)
+      expect(await accounts.activeSignedIn('qoder', false)).toBe(false)
+      expect(qoderSignedIn).not.toHaveBeenCalled()
+
+      // Passing null or undefined must NOT short-circuit.
+      expect(await accounts.activeSignedIn('qoder', null)).toBe(false)
+      expect(qoderSignedIn).toHaveBeenCalledTimes(1)
+      expect(await accounts.activeSignedIn('qoder', undefined)).toBe(false)
+      expect(qoderSignedIn).toHaveBeenCalledTimes(2)
+
+      // Non-default active account must NOT short-circuit onto defaultSignedIn.
+      await accounts.activate('qoder', 'work')
+      expect(await accounts.activeSignedIn('qoder', false)).toBe(true)
+      expect(qoderSignedIn).toHaveBeenCalledTimes(3)
+
+      // Opt-in non-multi-account adapter (kiro) short-circuits when defaultSignedIn is non-null.
+      expect(kiroAdapter.detectChecksDefaultSignIn).toBe(true)
+      expect(await accounts.activeSignedIn('kiro', false)).toBe(false)
+      expect(kiroSignedIn).not.toHaveBeenCalled()
+
+      // Non-opt-in adapter (trae: detect runs `traecli login status`, signedIn reads cli/auth.json)
+      // must NOT short-circuit even on default slot with defaultSignedIn === false.
+      expect(traeAdapter.detectChecksDefaultSignIn).toBeUndefined()
+      expect(await accounts.activeSignedIn('trae', false)).toBe(true)
+      expect(traeSignedIn).toHaveBeenCalledTimes(1)
+      await settled(accounts)
+    })
+
+    it('opts into detectChecksDefaultSignIn only for adapters whose detect() matches signedIn(undefined)', () => {
+      const expectedOptIn = new Set(['antigravity', 'codebuddy', 'gemini', 'kiro', 'qoder', 'qodercn', 'raccoon'])
+      for (const agent of AGENT_KINDS) {
+        expect(originalAdapterOf(agent).detectChecksDefaultSignIn, agent).toBe(expectedOptIn.has(agent) ? true : undefined)
+      }
+      expect(originalAdapterOf('trae').detectChecksDefaultSignIn).toBeUndefined()
+      expect(originalAdapterOf('workbuddy').detectChecksDefaultSignIn).toBeUndefined()
+    })
+
+    it('keeps a limit hit recorded on the newly activated account while activate persistence is in flight', async () => {
+      const thirdGate = deferred<boolean | null>()
+      const releaseGate = deferred<void>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? {
+            ...claudeAdapter,
+            signedIn: (home) => home?.endsWith('third') ? thirdGate.promise : Promise.resolve(true)
+          }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 },
+          { id: 'third', agent: 'claude', label: 'Third', email: 'c@test', plan: null, createdAt: 2 },
+          { id: 'old', agent: 'claude', label: 'Old', email: 'd@test', plan: null, createdAt: 3 }
+        ],
+        active: { claude: 'default' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({
+        quotaRestored: (agent) => restored.push(agent),
+        releaseIdle: async (_agent, id) => { if (id === 'old') await releaseGate.promise },
+        signOut: async () => {}
+      })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+
+      // Hold the serialized persistence queue so activate('claude', 'spare') awaits after updating active.
+      const removing = accounts.remove('claude', 'old')
+      await Promise.resolve()
+
+      const activating = accounts.activate('claude', 'spare')
+      expect(accounts.activeOf('claude')).toBe('spare')
+
+      // While activate()'s write is still pending, spare hits a limit with default exhausted and third checking.
+      const readings = [usage('default', 100), usage('spare', 20), usage('third', 10)]
+      expect(accounts.switchFrom('claude', 'spare', readings, NOW)).toBeNull()
+
+      releaseGate.resolve()
+      await Promise.all([removing, activating])
+
+      thirdGate.resolve(true)
+      await bg
+      accounts.observeUsage(readings, NOW)
+      expect(accounts.activeOf('claude')).toBe('third')
+      expect(restored).toEqual(['claude'])
+      await settled(accounts)
+    })
+
+    it('clears pendingSwitchFrom when re-activating the currently active account', async () => {
+      const spareGate = deferred<boolean | null>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? { ...claudeAdapter, signedIn: (home) => home ? spareGate.promise : Promise.resolve(true) }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 }
+        ],
+        active: { claude: 'default' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({ quotaRestored: (agent) => restored.push(agent) })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+      const readings = [usage('default', 20), usage('spare', 10)]
+
+      expect(accounts.switchFrom('claude', 'default', readings, NOW)).toBeNull()
+      await accounts.activate('claude', 'default')
+
+      spareGate.resolve(true)
+      await bg
+      accounts.observeUsage(readings, NOW)
+      expect(accounts.activeOf('claude')).toBe('default')
+      expect(restored).toEqual([])
+      await settled(accounts)
+    })
+
+    it('clears pendingSwitchFrom when the spent account is removed', async () => {
+      const thirdGate = deferred<boolean | null>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? {
+            ...claudeAdapter,
+            signedIn: (home) => !home ? Promise.resolve(false) : home.endsWith('third') ? thirdGate.promise : Promise.resolve(true)
+          }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: null, plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 },
+          { id: 'third', agent: 'claude', label: 'Third', email: 'c@test', plan: null, createdAt: 2 }
+        ],
+        active: { claude: 'spare' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({ quotaRestored: (agent) => restored.push(agent), signOut: async () => {} })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+      const readings = [usage('default', 10), usage('spare', 20), usage('third', 10)]
+
+      expect(accounts.switchFrom('claude', 'spare', readings, NOW)).toBeNull()
+      await accounts.remove('claude', 'spare')
+      expect(accounts.activeOf('claude')).toBe('default')
+
+      thirdGate.resolve(true)
+      await bg
+      accounts.observeUsage(readings, NOW)
+      expect(accounts.activeOf('claude')).toBe('default')
+      expect(restored).toEqual([])
+      await settled(accounts)
+    })
+
+    it('preserves the active account pending switch when a late switchFrom arrives for an older account', async () => {
+      const thirdGate = deferred<boolean | null>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? {
+            ...claudeAdapter,
+            signedIn: (home) => home?.endsWith('third') ? thirdGate.promise : Promise.resolve(true)
+          }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 },
+          { id: 'third', agent: 'claude', label: 'Third', email: 'c@test', plan: null, createdAt: 2 }
+        ],
+        active: { claude: 'spare' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({ quotaRestored: (agent) => restored.push(agent) })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+      const readings = [usage('default', 100), usage('spare', 20), usage('third', 10)]
+
+      // Active account spare hits limit while third is still checking.
+      expect(accounts.switchFrom('claude', 'spare', readings, NOW)).toBeNull()
+
+      // Late limit event for old account default arrives while spare's snapshot is not yet exhausted.
+      expect(accounts.switchFrom('claude', 'default', readings, NOW)).toBe('spare')
+
+      thirdGate.resolve(true)
+      await bg
+      accounts.observeUsage(readings, NOW)
+      expect(accounts.activeOf('claude')).toBe('third')
+      expect(restored).toEqual(['claude'])
+      await settled(accounts)
+    })
+
+    it('does not fabricate a pending switch on current when a late switchFrom for an older account arrives during temporary exhaustion', async () => {
+      const thirdGate = deferred<boolean | null>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? {
+            ...claudeAdapter,
+            signedIn: (home) => home?.endsWith('third') ? thirdGate.promise : Promise.resolve(true)
+          }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 },
+          { id: 'third', agent: 'claude', label: 'Third', email: 'c@test', plan: null, createdAt: 2 }
+        ],
+        active: { claude: 'spare' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({ quotaRestored: (agent) => restored.push(agent) })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+
+      // Late limit event for old account default arrives while active spare's usage snapshot also
+      // momentarily reports exhausted and third is still checking.
+      const exhaustedReadings = [usage('default', 100), usage('spare', 100), usage('third', 10)]
+      expect(accounts.switchFrom('claude', 'default', exhaustedReadings, NOW)).toBeNull()
+
+      // By the time third finishes checking, spare's quota has recovered; observeUsage must keep
+      // spare active and must not fire quotaRestored.
+      thirdGate.resolve(true)
+      await bg
+      const recoveredReadings = [usage('default', 100), usage('spare', 20), usage('third', 10)]
+      accounts.observeUsage(recoveredReadings, NOW)
+      expect(accounts.activeOf('claude')).toBe('spare')
+      expect(restored).toEqual([])
+      await settled(accounts)
+    })
+
+    it('defensively discards stale pendingSwitchFrom in observeUsage when active no longer matches pending.spent', async () => {
+      const spareGate = deferred<boolean | null>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? { ...claudeAdapter, signedIn: (home) => home ? spareGate.promise : Promise.resolve(true) }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 }
+        ],
+        active: { claude: 'default' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({ quotaRestored: (agent) => restored.push(agent) })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+      const nonExhaustedReadings = [usage('default', 20), usage('spare', 10)]
+
+      // Record pending switch for default while spare is checking.
+      expect(accounts.switchFrom('claude', 'default', nonExhaustedReadings, NOW)).toBeNull()
+      spareGate.resolve(true)
+      await bg
+
+      // Exercise the defensive observeUsage() branch directly by presenting a different current active
+      // without going through activate().
+      const originalActiveOf = accounts.activeOf.bind(accounts)
+      const activeSpy = vi.spyOn(accounts, 'activeOf').mockImplementation((agent) => agent === 'claude' ? 'spare' : originalActiveOf(agent))
+      accounts.observeUsage(nonExhaustedReadings, NOW)
+      expect(restored).toEqual([])
+
+      // Once activeOf returns default again, the stale pending must already be gone.
+      activeSpy.mockRestore()
+      accounts.observeUsage(nonExhaustedReadings, NOW)
+      expect(accounts.activeOf('claude')).toBe('default')
+      expect(restored).toEqual([])
+      await settled(accounts)
+    })
   })
 })

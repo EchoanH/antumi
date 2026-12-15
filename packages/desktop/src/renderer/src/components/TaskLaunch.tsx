@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { checkStartMode, heldMode, type ChatCatalog, type ChatPermissionMode, type Task, type TaskLaunchOptions } from '@antumi/protocol'
-import { resolveModel, useProviderCatalog, type ResolvedModel } from '../agent-models'
+import { checkStartMode, heldMode, isAuthoritativeCatalog, type ChatCatalog, type ChatPermissionMode, type Task, type TaskLaunchOptions } from '@antumi/protocol'
+import { agentDefaultModelChoice, resolveEffectiveModelChoice, resolveModel, useProviderCatalog, type ModelChoice, type ResolvedModel } from '../agent-models'
 import { updateTask, useCore, useTaskLaunchSupported } from '../core-store'
 import { providerFor } from '../model-provider-choice'
 import { taskRunsOn } from '../task-profile'
@@ -8,6 +8,7 @@ import { ProviderPicker } from './ProviderPicker'
 import { ChatModelPicker } from './ChatPicker'
 import { effortLabel, startModes, useAgentBackend } from './ChatOptionsBar'
 import { useTaskProfile } from './TaskExecutorPicker'
+import { t } from '../i18n'
 
 export type TaskLaunch = ResolvedModel & {
   // undefined while core is asked, null when the agent lists none.
@@ -19,6 +20,11 @@ export type TaskLaunch = ResolvedModel & {
   planOnly: boolean
   // Given to a saved agent, whose model it runs on unless one was picked for the task.
   given: boolean
+  // Explicit model/effort kept on the task itself (undefined when following profile / agentDefault / external default).
+  explicitModelId: string | undefined
+  explicitEffort: string | undefined
+  // The inherited default (saved agent or installed-agent default) shown under the Default entry.
+  defaultSelection?: ModelChoice
 }
 
 // How the task starts from its details: as its launch says, within what its agent and model offer
@@ -28,6 +34,7 @@ export type TaskLaunch = ResolvedModel & {
 export function useTaskLaunch(task: Task, dependencies: readonly Task[], enabled = true): TaskLaunch | null {
   const supported = useTaskLaunchSupported() && enabled
   const providers = useCore((state) => state.modelProviders)
+  const agentDefaultModels = useCore((state) => state.chatSettings?.agentDefaultModels)
   const profile = useTaskProfile(task)
   const runs = taskRunsOn(task.launch, profile)
   const provider = useCore((state) => task.conversationId && state.conversations[task.conversationId] ? state.conversations[task.conversationId]?.modelProvider ?? null : runs.modelProvider)
@@ -35,21 +42,50 @@ export function useTaskLaunch(task: Task, dependencies: readonly Task[], enabled
   const activeBackend = useAgentBackend(task.agent ?? null, Boolean(activeProvider))
   const catalog = useProviderCatalog(task.agent, provider, supported && task.status === 'pending')
   if (!supported || !task.agent) return null
-  const resolved = resolveModel(catalog, { model: runs.model ?? undefined, effort: runs.effort ?? undefined })
+  const agentDefault = agentDefaultModelChoice(task.agent, provider, agentDefaultModels, catalog)
+  const defaultSelection = profile
+    ? resolveEffectiveModelChoice({ model: profile.model ?? undefined, effort: profile.effort ?? undefined }, agentDefault)
+    : agentDefault
+  const explicitChoice: ModelChoice = { model: task.launch.model ?? undefined, effort: task.launch.effort ?? undefined }
+  const explicitResolved = resolveModel(catalog, explicitChoice)
+  const authoritative = isAuthoritativeCatalog(catalog)
+  const catalogLoaded = Boolean(catalog?.models.length)
+  const explicitModelId = explicitChoice.model
+    ? (authoritative ? explicitResolved.modelId : explicitChoice.model)
+    : undefined
+  const retiredModel = Boolean(explicitChoice.model && authoritative && !explicitModelId)
+  const effective = resolveEffectiveModelChoice({ model: explicitModelId, effort: retiredModel ? undefined : explicitChoice.effort }, defaultSelection)
+  const resolved = resolveModel(catalog, effective)
+  const effectiveKnown = Boolean(effective.model ? resolved.modelId : resolved.defaultModel)
+  const explicitEffort = !explicitChoice.effort
+    ? undefined
+    : explicitChoice.model
+      ? (explicitResolved.modelId ? explicitResolved.effort : retiredModel ? undefined : explicitChoice.effort)
+      : (catalogLoaded && effectiveKnown ? resolved.effort : explicitChoice.effort)
   const offered = startModes(task.agent, resolved.model, activeBackend, Boolean(activeProvider))
   const wanted = task.launch.permissionMode ?? (profile ? heldMode(profile, offered) : null) ?? 'plan'
   // Auto depends on the model, so the task's mode stands until the catalog says otherwise.
   const takes = offered.includes(wanted) || catalog === undefined
   const mode = takes && !checkStartMode(dependencies, wanted) ? wanted : 'plan'
-  return { ...resolved, catalog, offered, mode, planOnly: checkStartMode(dependencies, 'ask') !== null, given: Boolean(task.profileId) }
+  return {
+    ...resolved,
+    catalog,
+    offered,
+    mode,
+    planOnly: checkStartMode(dependencies, 'ask') !== null,
+    given: Boolean(task.profileId),
+    explicitModelId,
+    explicitEffort,
+    defaultSelection
+  }
 }
 
-// What a start sends: the mode it shows, and the model and effort as the catalog takes them. Before
-// the catalog is in, core uses the task's own, as it does for a task given to a saved agent: what
-// shows there may be the agent's, which is not the task's to keep.
+// What a start sends: the mode it shows, and the task's own explicit model and effort as the catalog
+// takes them. Before the catalog is in, core uses the task's
+// own; inherited defaults (profile or agentDefaultModels) are never baked into the task launch.
 export function launchOptions(launch: TaskLaunch): TaskLaunchOptions {
-  return launch.catalog && !launch.given
-    ? { permissionMode: launch.mode, model: launch.modelId ?? null, effort: launch.effort ?? null }
+  return launch.catalog
+    ? { permissionMode: launch.mode, model: launch.explicitModelId ?? null, effort: launch.explicitEffort ?? null }
     : { permissionMode: launch.mode }
 }
 
@@ -75,23 +111,31 @@ export function TaskModelPicker({ task, launch }: { task: Task; launch: TaskLaun
   const { catalog } = launch
   const providerId = useCore((state) => task.conversationId && state.conversations[task.conversationId] ? state.conversations[task.conversationId]?.modelProvider ?? null : task.launch.modelProvider)
   if (!task.agent) return null
-  const shown = launch.modelId ?? launch.defaultModel?.id ?? null
+  const shown = launch.modelId ?? launch.defaultSelection?.model ?? launch.defaultModel?.id ?? null
+  const listed = (catalog?.models ?? []).map((each) => ({ value: each.id, label: each.label, description: each.description, efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))
+  const unlisted = shown && !listed.some((each) => each.value === shown) ? shown : null
+  const defaultLabel = launch.defaultSelection?.model
+    ? listed.find((each) => each.value === launch.defaultSelection?.model)?.label ?? launch.defaultSelection.model
+    : launch.defaultModel?.label
   const save = (next: TaskLaunchOptions) => void updateTask(task.id, { launch: { ...task.launch, ...next } })
   return (
     <>
     {!task.profileId && <ProviderPicker agent={task.agent} value={providerId ?? null} disabled={Boolean(task.conversationId)} size="large" placement="below" onChange={(modelProvider) => save({ modelProvider, model: null, effort: null })} />}
-    {catalog?.models.length ? <ChatModelPicker
-      models={catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))}
-      model={shown}
+    {catalog?.models.length || unlisted ? <ChatModelPicker
+      models={unlisted ? [{ value: unlisted, label: unlisted, description: t('AgentModelPicker.unlisted'), disabled: !task.launch.model, efforts: launch.effort ? [{ value: launch.effort, label: effortLabel(launch.effort) }] : [] }, ...listed] : listed}
+      model={task.launch.model ?? null}
+      resolvedModel={shown}
+      defaultChoice={{ label: t('AgentModelPicker.defaultOption'), description: defaultLabel }}
+      onDefault={() => save({ model: null, effort: null })}
       effort={launch.effort ?? null}
       align="start"
       placement="below"
       size="large"
       onModel={(model) => {
-        const efforts = catalog.models.find((each) => each.id === model)?.efforts ?? []
-        save({ model, effort: launch.effort && efforts.includes(launch.effort) ? launch.effort : null })
+        const efforts = catalog?.models.find((each) => each.id === model)?.efforts ?? []
+        save({ model, effort: task.launch.effort && efforts.includes(task.launch.effort) ? task.launch.effort : null })
       }}
-      onEffort={(effort) => save(task.profileId && !task.launch.model ? { effort } : { model: shown, effort })}
+      onEffort={(effort) => save(task.launch.model ? { model: task.launch.model, effort } : { effort })}
     /> : null}
     </>
   )

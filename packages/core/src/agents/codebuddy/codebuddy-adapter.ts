@@ -45,6 +45,7 @@ export const codebuddy: AgentAdapter = {
   mcpApproval: 'antumi',
   catalog: codebuddyCatalog,
   detect: detectCodebuddy,
+  detectChecksDefaultSignIn: true,
   // Only the user's own account signs in in a terminal: the others are API keys, which core reads.
   signedIn: async (home) => home === undefined ? codebuddySignedIn() : null,
   accounts: codebuddyAccounts,

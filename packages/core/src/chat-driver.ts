@@ -180,6 +180,8 @@ export interface ChatDriver {
   supportsImageInput?(): boolean
   canSteer(): boolean
   respond(requestId: string, answer: ChatAnswer): unknown[]
+  // Dialogs the agent expires itself, so the host can close and log them at the same deadline.
+  requestDeadlines?(): { requestId: string; at: number }[]
   // A question the agent asked in passing, which nothing waits on: answered by a message rather
   // than through respond(). The text to send (null: put aside, nothing sent), or undefined when
   // the request is not one of those.

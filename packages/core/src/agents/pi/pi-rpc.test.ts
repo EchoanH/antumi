@@ -171,17 +171,45 @@ describe('Pi over RPC', () => {
     expect(shown(replayed)).toEqual(shown(live))
   })
 
-  it('puts aside every dialog an extension opens', () => {
+  it('asks extension dialogs in the chat and answers Pi with the chosen value', () => {
     const driver = opened(OPTIONS)
     send(driver, '/qa-dialogs')
     receive(driver, { type: 'extension_ui_request', id: 'ui-1', method: 'confirm', title: 'Continue?', message: 'Continue the capture?' })
     receive(driver, { type: 'extension_ui_request', id: 'ui-2', method: 'setStatus', statusKey: 'k', statusText: 'busy' })
-    expect(driver.due()).toEqual([{ type: 'extension_ui_response', id: 'ui-1', cancelled: true }])
-    driver.apply({ dir: 'out', at: 5, frame: { type: 'extension_ui_response', id: 'ui-1', cancelled: true } })
     expect(driver.due()).toEqual([])
-    // Answered in the log, they are owed no more.
-    const { live } = play('pi-dialogs')
-    expect(live.due().filter((frame) => Sent.parse(frame).type === 'extension_ui_response')).toEqual([])
+    expect(driver.activity()).toBe('awaiting')
+    const confirm = items(driver, 'approval').at(-1)!
+    expect(confirm).toMatchObject({ title: 'Continue?', detail: 'Continue the capture?', resolution: null })
+    expect(driver.respond(confirm.requestId, { decision: 'allow' })).toEqual([{ type: 'extension_ui_response', id: 'ui-1', confirmed: true }])
+    driver.apply({ dir: 'out', at: 5, frame: { type: 'extension_ui_response', id: 'ui-1', confirmed: true } })
+    expect(items(driver, 'approval').at(-1)).toMatchObject({ resolution: 'allowed' })
+    expect(driver.activity()).toBe('running')
+
+    receive(driver, { type: 'extension_ui_request', id: 'ui-3', method: 'select', title: 'Pick one', options: ['Allow', 'Block'] })
+    const select = items(driver, 'question').at(-1)!
+    expect(select.questions[0]?.options.map((option) => option.label)).toEqual(['Allow', 'Block'])
+    expect(driver.respond(select.requestId, { decision: 'allow', answers: { choice: ['1'] } })).toEqual([{ type: 'extension_ui_response', id: 'ui-3', value: 'Block' }])
+    driver.apply({ dir: 'out', at: 6, frame: { type: 'extension_ui_response', id: 'ui-3', value: 'Block' } })
+    expect(items(driver, 'question').at(-1)).toMatchObject({ answers: { choice: ['1'] }, resolution: 'answered' })
+
+    // input and editor stay put aside: they have no card yet.
+    receive(driver, { type: 'extension_ui_request', id: 'ui-4', method: 'input', title: 'Name?' })
+    expect(driver.due()).toEqual([{ type: 'extension_ui_response', id: 'ui-4', cancelled: true }])
+  })
+
+  it('cancels an extension dialog when stopping the turn and replays the cancellation', () => {
+    const { live, replayed, apply } = openedPair()
+    const prompt = live.send('/qa-dialogs').logged
+    apply({ dir: 'out', at: 3, frame: prompt })
+    apply({ dir: 'in', at: 4, frame: { type: 'extension_ui_request', id: 'ui', method: 'confirm', title: 'Continue?' } })
+    const frames = live.interrupt()
+    expect(frames).toEqual([{ type: 'abort', id: expect.any(String) }, { type: 'extension_ui_response', id: 'ui', cancelled: true }])
+    frames.forEach((frame) => apply({ dir: 'out', at: 5, frame }))
+    apply({ dir: 'in', at: 6, frame: { type: 'response', command: 'prompt', id: Sent.parse(prompt).id, success: true, data: { disposition: 'handled' } } })
+    expect(items(live, 'approval').at(-1)?.resolution).toBe('cancelled')
+    expect(items(live, 'turn').at(-1)?.state).toBe('interrupted')
+    expect(live.activity()).toBe('idle')
+    expect(shown(replayed)).toEqual(shown(live))
   })
 
   it('keeps no session to resume until Pi has written a message to it', () => {

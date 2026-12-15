@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import CATALOG from './fixtures/model-catalog.json' with { type: 'json' }
-import { prepareRaccoonHome, raccoonFiles, raccoonModels, raccoonSignedIn, signInCopy, syncSignIn, tokenExpiry } from './raccoon-home'
+import { prepareRaccoonHome, raccoonCatalogModels, raccoonFiles, raccoonModels, raccoonSignedIn, signInCopy, syncSignIn, tokenExpiry } from './raccoon-home'
 import { parseRaccoonCatalog, raccoonProfile } from './raccoon-models'
 
 const jwt = (exp: number) => `x.${Buffer.from(JSON.stringify({ exp })).toString('base64url')}.y`
@@ -63,9 +63,11 @@ describe('Raccoon home', () => {
     expect(fetcher).toHaveBeenCalledOnce()
 
     // With a catalog kept, a start does not wait on the service, and still has it when it is down.
+    expect((await raccoonCatalogModels(home, { source, fetcher })).fresh).toBe(true)
     fetcher.mockResolvedValue(null)
     await prepareRaccoonHome(home, { source, fetcher })
     expect((await raccoonModels(home, { source, fetcher })).map((model) => model.id)).toEqual(['sn-pro', 'sn-flash', 'sn-plain'])
+    expect(await raccoonCatalogModels(home, { source, fetcher })).toMatchObject({ fresh: false })
   })
 
   it('refuses to start signed out or on an expired sign-in, saying where to sign in', async () => {

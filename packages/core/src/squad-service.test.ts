@@ -1116,6 +1116,17 @@ describe('squad execution', () => {
     expect(service.get(taskId).status).toBe('running')
   })
 
+  it('keeps a pending finish summary when resume is called while the leader turn is still running', async () => {
+    await start()
+    await squads.finish(leaderId(), 'Implemented; tests passed')
+    expect(current()).toMatchObject({ state: 'running', summary: 'Implemented; tests passed' })
+    await service.resumeChat(taskId)
+    expect(current()).toMatchObject({ state: 'running', summary: 'Implemented; tests passed' })
+    complete(chats.get(leaderId()).sessionId!, 'submitted')
+    await waitFor(() => service.get(taskId).status === 'review')
+    expect(current()).toMatchObject({ state: 'review', summary: 'Implemented; tests passed' })
+  })
+
   it('stops members and the queue, blocks reopening a retired member and resumes on the snapshot', async () => {
     await start(); await dispatch(id(2)); await dispatch(id(3)); await releaseLeader()
     const memberConversationId = current().works[0]!.conversationId!

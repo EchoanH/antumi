@@ -89,10 +89,38 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   else process.exit(1)
   console.log(JSON.stringify({ jsonrpc: '2.0', id, result }))
 })`)
-      expect(await opencodeCatalog(root)).toEqual({ models: [
-        { id: 'magpie/work/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash', description: null, efforts: [], isDefault: true },
-        { id: 'magpie/work/mimo-v2.6-pro', label: 'MiMo V2.6 Pro', description: null, efforts: ['high', 'default'], isDefault: false }
-      ] })
+      expect(await opencodeCatalog(root)).toEqual({
+        models: [
+          { id: 'magpie/work/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash', description: null, efforts: [], isDefault: true },
+          { id: 'magpie/work/mimo-v2.6-pro', label: 'MiMo V2.6 Pro', description: null, efforts: ['high', 'default'], isDefault: false }
+        ],
+        source: 'probe',
+        complete: true,
+        observedAt: expect.any(Number)
+      })
+    } finally {
+      process.env.PATH = pathEnv
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('marks standalone API snapshots as live but not provably complete', async () => {
+    const pathEnv = process.env.PATH
+    process.env.PATH = `${root}${path.delimiter}${pathEnv ?? ''}`
+    try {
+      executable(`
+const [command] = process.argv.slice(2)
+if (command === '--version') { console.log('v2.4.3'); process.exit(0) }
+if (command === 'api') {
+  console.log(JSON.stringify({ data: [{ providerID: 'opencode', id: 'big-pickle', name: 'Big Pickle', enabled: true, variants: [] }] }))
+  process.exit(0)
+}
+process.exit(1)`)
+      expect(await opencodeCatalog(root)).toEqual({
+        models: [{ id: 'opencode/big-pickle', label: 'opencode/Big Pickle', description: null, efforts: [], isDefault: false }],
+        source: 'probe',
+        complete: false,
+        observedAt: expect.any(Number)
+      })
     } finally {
       process.env.PATH = pathEnv
     }

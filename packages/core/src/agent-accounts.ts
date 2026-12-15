@@ -8,7 +8,7 @@ import type { AccountAuthCommand } from './agent-command'
 import { z } from 'zod'
 import {
   AGENT_KINDS, AgentAccountId, AgentKind, DEFAULT_ACCOUNT, accountsSupported, activeAccount, agentDescriptor, pickAccount, quotaVerdict, accountUsage,
-  type AccountCheckin, type AccountCheckinClaim, type AccountCredits, type AccountKey, type AgentAccount, type AgentAccounts, type AgentUsage, type BrowserSignInState, type Terminal
+  type AccountAuthState, type AccountCheckin, type AccountCheckinClaim, type AccountCredits, type AccountKey, type AgentAccount, type AgentAccounts, type AgentUsage, type BrowserSignInState, type Terminal
 } from '@antumi/protocol'
 import { planLaunch, readJsonIfExists, writePrivateJson } from '@antumi/protocol/node'
 import { adapterOf } from './agents'
@@ -57,11 +57,15 @@ export type AccountDeps = {
   accountChanged(agent: AgentKind, id: string, removed: boolean): void
   // A committed identity transition invalidates usage synchronously, before the account is announced.
   usageIdentityChanged?(agent: AgentKind, id: string, signedIn: boolean, readToken?: object): void
+  // A deferred auto-switch succeeded once initial verification settled; wake waiting resume runs.
+  quotaRestored?(agent: AgentKind): void
   changed(accounts: AgentAccounts): void
   // A sign-in that was meant to add an account signed in as the one `same` already is, and was dropped.
   duplicate?(agent: AgentKind, same: string): void
   // Where an account's own-sign-in check-in stands, read or claimed by the page or the daily claim, for pages already open.
   checkinChanged?(agent: AgentKind, id: string, status: AccountCheckin): void
+  // An account's daily check-in was turned on, or given a new token: worth trying now rather than when next due.
+  checkinWanted?(agent: AgentKind): void
   inUse?(agent: AgentKind, id: string): boolean
   // Stops idle conversations still holding a process on this account before logout and archiving.
   releaseIdle?(agent: AgentKind, id: string): Promise<void>
@@ -149,6 +153,7 @@ export class AgentAccountStore {
   // Each entry represents one enabling of the feature, including across a quick off/on.
   private readonly checkinAgents = new Map<AgentKind, object>()
   private readonly signedIn = new Map<string, boolean>()
+  private readonly authStates = new Map<string, AccountAuthState>()
   private readonly stableIdentities = new Map<string, string>()
   // The site each signed-in account's own sign-in says it is at (checkIdentity), for one with none saved: shown, and never what
   // it signs in or reads usage with.
@@ -156,6 +161,17 @@ export class AgentAccountStore {
   // The newest check of each slot's sign-in: a check that comes back after a newer one, or after the
   // slot was signed out or removed, must not write the name or sign-in it read before.
   private readonly checkTokens = new Map<string, object>()
+  // Tracks only the initial startup verification pass so startup callers (UsageService,
+  // EnvironmentService) can share its in-flight CLI probes, while explicit refreshes always run
+  // fresh with a newer check token.
+  private readonly initialInFlight = new Map<string, { token: object; promise: Promise<boolean | null>; readTokens: Set<object> }>()
+  private loadGeneration = 0
+  private initialCheckPromise: Promise<void> | null = null
+  private initialCheckSettled: Promise<void> = Promise.resolve()
+  private resolveInitialCheck: (() => void) | null = null
+  private readonly agentInitialChecks = new Map<AgentKind, Promise<void>>()
+  private readonly agentInitialResolvers = new Map<AgentKind, () => void>()
+  private readonly pendingSwitchFrom = new Map<AgentKind, { spent: string; now: number }>()
   private readonly activeLogins = new Set<string>()
   // The terminal each running sign-in is in, for the address it printed.
   private readonly loginTerminals = new Map<string, string>()
@@ -198,30 +214,143 @@ export class AgentAccountStore {
     } catch (error) {
       console.error(`[antumi-core] cannot read ${this.file}:`, error instanceof Error ? error.message : error)
     }
-    await Promise.all(this.list().accounts.map((account) => this.check(account.agent, account.id)))
+    this.loadGeneration += 1
+    this.signedIn.clear()
+    this.authStates.clear()
+    this.stableIdentities.clear()
+    this.signedInSites.clear()
+    this.checkTokens.clear()
+    this.initialInFlight.clear()
+    this.pendingSwitchFrom.clear()
+    this.initialCheckPromise = null
+    this.resolveInitialCheck?.()
+    this.resolveInitialCheck = null
+    for (const resolve of this.agentInitialResolvers.values()) resolve()
+    this.agentInitialResolvers.clear()
+    this.agentInitialChecks.clear()
+
+    const checkingAgents = new Set<AgentKind>()
+    for (const account of this.allSlots()) {
+      const slot = key(account.agent, account.id)
+      const adapter = adapterOf(account.agent)
+      if (account.edition) {
+        const signedIn = Boolean(this.deps.credentials?.get(KEY_CREDENTIAL, keyInstance(account.agent, account.id))) || this.browserLoginGood(account.agent, account.id)
+        this.signedIn.set(slot, signedIn)
+        this.authStates.set(slot, signedIn ? 'signed-in' : 'signed-out')
+      } else if ((account.id === DEFAULT_ACCOUNT && adapter.accounts?.own === false) || (!adapter.accounts?.checkIdentity && !adapter.signedIn)) {
+        this.signedIn.set(slot, false)
+        this.authStates.set(slot, 'signed-out')
+      } else {
+        this.authStates.set(slot, 'checking')
+        checkingAgents.add(account.agent)
+      }
+    }
+    for (const agent of checkingAgents) {
+      let resolveAgent: (() => void) | null = null
+      this.agentInitialChecks.set(agent, new Promise<void>((resolve) => { resolveAgent = resolve }))
+      if (resolveAgent) this.agentInitialResolvers.set(agent, resolveAgent)
+    }
+    if (checkingAgents.size > 0) {
+      this.initialCheckSettled = new Promise<void>((resolve) => { this.resolveInitialCheck = resolve })
+    } else {
+      this.initialCheckSettled = Promise.resolve()
+    }
   }
 
-  list(): AgentAccounts {
-    const accounts = AGENT_KINDS.filter(accountsSupported).flatMap((agent) => {
+  // Runs the first sign-in verification pass in the background after core publishes its endpoint.
+  // Safe to call more than once: concurrent or repeated calls share the same pass.
+  startInitialCheck(): Promise<void> {
+    if (this.initialCheckPromise) return this.initialCheckPromise
+    const generation = this.loadGeneration
+    const resolveAll = this.resolveInitialCheck
+    const pending = this.allSlots().filter((account) => this.authStates.get(key(account.agent, account.id)) === 'checking')
+    const byAgent = new Map<AgentKind, Saved[]>()
+    for (const account of pending) {
+      const group = byAgent.get(account.agent) ?? []
+      group.push(account)
+      byAgent.set(account.agent, group)
+    }
+    const resolveAgent = (agent: AgentKind) => {
+      const resolver = this.agentInitialResolvers.get(agent)
+      if (resolver && this.loadGeneration === generation) {
+        this.agentInitialResolvers.delete(agent)
+        resolver()
+      }
+    }
+    const pass = (async () => {
+      await Promise.allSettled([...byAgent.entries()].map(async ([agent, slots]) => {
+        try {
+          await Promise.allSettled(slots.map((account) => this.check(account.agent, account.id, undefined, 'initial')))
+          // If an explicit refresh superseded an initial probe while a slot was still 'checking',
+          // wait for that newer check before finalizing fallback state or waking waiters.
+          while (this.loadGeneration === generation) {
+            const superseded = slots
+              .map((account) => this.initialInFlight.get(key(account.agent, account.id)))
+              .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+            if (superseded.length === 0) break
+            await Promise.allSettled(superseded.map((entry) => entry.promise))
+          }
+          if (this.loadGeneration !== generation) return
+          let transitioned = false
+          for (const account of slots) {
+            const slot = key(account.agent, account.id)
+            if (this.authStates.get(slot) === 'checking' && !this.signedIn.has(slot) && !this.initialInFlight.has(slot)) {
+              this.signedIn.set(slot, false)
+              this.authStates.set(slot, 'failed')
+              transitioned = true
+            }
+          }
+          if (transitioned) this.deps.changed(this.list())
+        } finally {
+          resolveAgent(agent)
+        }
+      }))
+    })().finally(() => {
+      if (this.loadGeneration === generation) {
+        for (const agent of [...this.agentInitialResolvers.keys()]) resolveAgent(agent)
+        this.resolveInitialCheck = null
+      }
+      resolveAll?.()
+    })
+    this.initialCheckPromise = pass
+    return pass
+  }
+
+  // Resolves once the initial background verification pass has settled (for one agent or all).
+  whenInitialCheckSettled(agent?: AgentKind): Promise<void> {
+    if (agent) return this.agentInitialChecks.get(agent) ?? Promise.resolve()
+    return this.initialCheckSettled
+  }
+
+  private allSlots(): Saved[] {
+    return AGENT_KINDS.filter(accountsSupported).flatMap((agent) => {
       const own = this.saved.find((each) => each.agent === agent && each.id === DEFAULT_ACCOUNT)
       return [own ?? { id: DEFAULT_ACCOUNT, agent, label: null, email: null, plan: null, createdAt: 0 }, ...this.saved.filter((each) => each.agent === agent && each.id !== DEFAULT_ACCOUNT)]
     })
+  }
+
+  list(): AgentAccounts {
+    const accounts = this.allSlots()
     return {
       accounts: accounts.map((account): AgentAccount => {
+        const slot = key(account.agent, account.id)
         const reads = Boolean(agentDescriptor(account.agent).accountCredits)
         const browser = Boolean(agentDescriptor(account.agent).accountBrowserSignIn)
         const ownCheckin = this.ownCheckinSite(account.agent, account.id)
         const { checkin, checkinUser: _user, ...rest } = account
         // One with no site saved (the user's own) shows the one its sign-in says, where it says.
-        const site = account.site ?? this.signedInSites.get(key(account.agent, account.id))
+        const site = account.site ?? this.signedInSites.get(slot)
         const auth = reads ? this.creditsAuth(account.agent, account.id) : null
         const from = this.creditsFrom(account.agent, account.id)
         const note = this.loginNote(account.agent, account.id)
         const updatedAt = auth ? this.creditsUpdatedAt(account.agent, account.id) : undefined
+        const signedIn = this.signedIn.get(slot) ?? false
+        const authState = this.authStates.get(slot) ?? (signedIn ? 'signed-in' : 'signed-out')
         return {
           ...rest,
           ...(site ? { site } : {}),
-          signedIn: this.signedIn.get(key(account.agent, account.id)) ?? false,
+          signedIn,
+          authState,
           ...(reads ? { credits: auth !== null, ...(from ? { creditsFrom: from } : {}), ...(auth && updatedAt !== undefined ? { creditsUpdatedAt: updatedAt } : {}), ...(note ? { loginNote: note } : {}), checkin: Boolean(checkin) && auth !== null }
             : browser ? { ...(from ? { creditsFrom: from } : {}), ...(note ? { loginNote: note } : {}) } : {}),
           ...(ownCheckin ? { checkin: this.ownClaims(account.agent, account.id) } : {})
@@ -248,13 +377,22 @@ export class AgentAccountStore {
   }
 
   // Whether the active account has credentials to run with: stored key for a key account, else the adapter's check.
-  async activeSignedIn(agent: AgentKind): Promise<boolean | null> {
+  async activeSignedIn(agent: AgentKind, defaultSignedIn?: boolean | null): Promise<boolean | null> {
     const adapter = adapterOf(agent)
     if (accountsSupported(agent)) {
       const id = this.activeOf(agent)
+      const slot = key(agent, id)
       if (this.find(agent, id)?.edition) return Boolean(this.deps.credentials?.get(KEY_CREDENTIAL, keyInstance(agent, id))) || this.browserLoginGood(agent, id)
+      // Reuse environment detection's default-home result only when the adapter declares that
+      // detect() and signedIn(undefined) read the exact same login state; never short-circuit
+      // managed non-default accounts or adapters with distinct auth sources (such as TRAE).
+      if (id === DEFAULT_ACCOUNT && defaultSignedIn != null && adapter.detectChecksDefaultSignIn) return defaultSignedIn
+      const running = this.initialInFlight.get(slot)
+      if (running && this.checkTokens.get(slot) === running.token) return running.promise
+      if (this.authStates.get(slot) === 'checking') return this.check(agent, id, undefined, 'initial')
       return adapter.signedIn ? adapter.signedIn(this.home(agent, id)) : null
     }
+    if (defaultSignedIn != null && adapter.detectChecksDefaultSignIn) return defaultSignedIn
     return adapter.signedIn ? adapter.signedIn(undefined) : null
   }
 
@@ -314,7 +452,7 @@ export class AgentAccountStore {
           id: account.id,
           home: this.home(agent, account.id),
           site: this.find(agent, account.id)?.site ?? null,
-          signedIn: account.signedIn,
+          signedIn: account.authState === 'checking' ? null : account.signedIn,
           identify: (readToken) => this.usageIdentity(agent, account.id, readToken)
         }))
       : [{ agent, id: DEFAULT_ACCOUNT, home: undefined, site: null, signedIn: null }])
@@ -325,7 +463,7 @@ export class AgentAccountStore {
   private async usageIdentity(agent: AgentKind, id: string, readToken?: object): Promise<UsageIdentity> {
     if (!accountsSupported(agent)) return { exists: true, identity: null, signedIn: null }
     if (!this.find(agent, id)) return { exists: false, identity: null, signedIn: null }
-    await this.check(agent, id, readToken)
+    await this.check(agent, id, readToken, 'reuse-initial')
     const current = this.find(agent, id)
     if (!current) return { exists: false, identity: null, signedIn: null }
     const accounts = adapterOf(agent).accounts
@@ -364,6 +502,7 @@ export class AgentAccountStore {
       await this.write([...this.saved, { id, agent, label: label || null, email: null, plan: null, createdAt: Date.now(), ...(edition ? { edition } : {}), ...(chosenSite ? { site: chosenSite } : {}) }])
       if (given || browser) {
         this.signedIn.set(key(agent, id), Boolean(given))
+        this.authStates.set(key(agent, id), given ? 'signed-in' : 'signed-out')
         this.deps.changed(this.list())
         this.deps.accountChanged(agent, id, false)
         return { account: this.require(agent, id) }
@@ -383,6 +522,7 @@ export class AgentAccountStore {
       if (!current.edition) throw new Rejection('account-key-unsupported', '这个账号在终端里登录，不用 API Key')
       await this.saveKey(agent, id, given.apiKey)
       this.signedIn.set(key(agent, id), true)
+      this.authStates.set(key(agent, id), 'signed-in')
       await this.write(this.upsert({ ...this.find(agent, id)!, edition }))
       this.deps.accountChanged(agent, id, false)
       return this.require(agent, id)
@@ -500,6 +640,7 @@ export class AgentAccountStore {
           this.ended.add(key(agent, id))
           this.renewalErrors.delete(key(agent, id))
           this.signedIn.set(key(agent, id), false)
+          this.authStates.set(key(agent, id), 'signed-out')
           this.deps.changed(this.list())
         } else this.renewalErrors.set(key(agent, id), message)
       } finally {
@@ -523,6 +664,7 @@ export class AgentAccountStore {
       this.renewalErrors.delete(key(agent, id))
       this.checkins.delete(key(agent, id))
       this.signedIn.set(key(agent, id), true)
+      this.authStates.set(key(agent, id), 'signed-in')
       this.deps.accountChanged(agent, id, false)
       this.deps.changed(this.list())
     })
@@ -595,6 +737,7 @@ export class AgentAccountStore {
       this.checkins.delete(key(agent, id))
       this.deps.accountChanged(agent, id, false)
       this.deps.changed(this.list())
+      if (this.find(agent, id)?.checkin) this.deps.checkinWanted?.(agent)
       return this.require(agent, id)
     })
   }
@@ -611,7 +754,10 @@ export class AgentAccountStore {
       this.ended.delete(key(agent, id))
       this.checkins.delete(key(agent, id))
       // A login taken away leaves a key-less account signed out; one with a key goes on running on it.
-      if (!this.deps.credentials?.get(KEY_CREDENTIAL, keyInstance(agent, id))) this.signedIn.set(key(agent, id), false)
+      if (!this.deps.credentials?.get(KEY_CREDENTIAL, keyInstance(agent, id))) {
+        this.signedIn.set(key(agent, id), false)
+        this.authStates.set(key(agent, id), 'signed-out')
+      }
       // No token, no check-in: the choice is kept off with it, so a token given later does not start claiming unasked.
       await this.write(this.upsert({ ...this.find(agent, id)!, checkin: false }))
       this.deps.accountChanged(agent, id, false)
@@ -639,6 +785,7 @@ export class AgentAccountStore {
         if (!auth?.userId) throw new Rejection('account-checkin-user-unknown', '读不到这个账号登录的是哪个用户，请先登录再打开')
         // Kept with the user signed in now: the choice is theirs, not the account slot's.
         await this.write(this.upsert({ ...saved, checkin: true, checkinUser: auth.userId }))
+        this.deps.checkinWanted?.(agent)
         return this.require(agent, id)
       })
     }
@@ -649,6 +796,7 @@ export class AgentAccountStore {
       if (checkin && this.creditsAuth(agent, id) === null) throw new Rejection('account-credits-missing', '先给这个账号填上令牌，才能自动签到')
       await this.write(this.upsert({ ...saved, checkin }))
       this.deps.changed(this.list())
+      if (checkin) this.deps.checkinWanted?.(agent)
       return this.require(agent, id)
     })
   }
@@ -870,6 +1018,7 @@ export class AgentAccountStore {
       this.checkTokens.delete(key(agent, id))
       if ((this.signedIn.get(key(agent, id)) && !duplicate) || this.activeLogins.has(key(agent, id)) || this.deps.inUse?.(agent, id)) return false
       const home = this.home(agent, id)!
+      if (this.active[agent] === id || this.pendingSwitchFrom.get(agent)?.spent === id) this.pendingSwitchFrom.delete(agent)
       if (this.active[agent] === id) this.active = Object.fromEntries(Object.entries(this.active).filter(([kind]) => kind !== agent))
       await this.write(this.saved.filter((each) => !(each.agent === agent && each.id === id)))
       for (const name of await readdir(home).catch(() => [])) {
@@ -878,6 +1027,7 @@ export class AgentAccountStore {
       }
       await rm(home, { recursive: true, force: true })
       this.signedIn.delete(key(agent, id))
+      this.authStates.delete(key(agent, id))
       this.stableIdentities.delete(key(agent, id))
       this.signedInSites.delete(key(agent, id))
       this.ownCheckins.delete(key(agent, id))
@@ -908,12 +1058,13 @@ export class AgentAccountStore {
     if (id === DEFAULT_ACCOUNT) throw new Rejection('account-default', '本机账号不能删除')
     return this.serially(async () => {
       this.require(agent, id)
-      // Whatever a check read before the removal is no longer this slot's to write.
-      this.checkTokens.delete(key(agent, id))
       if (this.activeLogins.has(key(agent, id))) throw new Rejection('account-login-running', '该账号正在登录中，请先关闭登录终端后再删除账号')
       if (this.deps.inUse?.(agent, id)) throw new Rejection('account-in-use', '该账号仍有正在执行中的会话，请先停止相关会话后再删除账号')
       await this.deps.releaseIdle?.(agent, id)
       if (this.deps.inUse?.(agent, id)) throw new Rejection('account-in-use', '该账号仍有正在执行中的会话，请先停止相关会话后再删除账号')
+      // Whatever a check read before the removal is no longer this slot's to write.
+      this.checkTokens.delete(key(agent, id))
+      this.initialInFlight.delete(key(agent, id))
       const home = this.home(agent, id)!
       // A key account has nothing signed in to sign out of: its key goes instead.
       if (this.find(agent, id)?.edition) {
@@ -935,6 +1086,7 @@ export class AgentAccountStore {
       })
       await accounts.beforeRemove?.(home)
       const active = { ...this.active }
+      if (active[agent] === id || this.pendingSwitchFrom.get(agent)?.spent === id) this.pendingSwitchFrom.delete(agent)
       if (active[agent] === id) delete active[agent]
       this.active = active
       await this.write(this.saved.filter((each) => !(each.agent === agent && each.id === id)))
@@ -944,6 +1096,7 @@ export class AgentAccountStore {
       }
       await rm(home, { recursive: true, force: true })
       this.signedIn.delete(key(agent, id))
+      this.authStates.delete(key(agent, id))
       this.stableIdentities.delete(key(agent, id))
       this.signedInSites.delete(key(agent, id))
       this.ownCheckins.delete(key(agent, id))
@@ -960,6 +1113,9 @@ export class AgentAccountStore {
 
   // Takes effect at once, for whatever starts next; the file follows.
   private setActive(agent: AgentKind, id: string): Promise<void> {
+    // Clear any deferred auto-switch synchronously before persistence so an in-flight write
+    // cannot erase a newer limit event recorded on the newly activated account.
+    this.pendingSwitchFrom.delete(agent)
     if (this.activeOf(agent) === id) return Promise.resolve()
     this.active = { ...this.active, [agent]: id }
     return this.serially(() => this.write(this.saved))
@@ -968,9 +1124,14 @@ export class AgentAccountStore {
   async setAutoSwitch(autoSwitch: boolean): Promise<AgentAccounts> {
     return this.serially(async () => {
       this.autoSwitch = autoSwitch
+      if (!autoSwitch) this.pendingSwitchFrom.clear()
       await this.write(this.saved)
       return this.list()
     })
+  }
+
+  private hasCheckingAccounts(agent: AgentKind): boolean {
+    return this.allSlots().some((account) => account.agent === agent && this.authStates.get(key(account.agent, account.id)) === 'checking')
   }
 
   // An account ran out: with auto-switch on, the agent moves to the next with quota, unless it has
@@ -978,11 +1139,27 @@ export class AgentAccountStore {
   switchFrom(agent: AgentKind, spent: string, usage: readonly AgentUsage[], now: number): string | null {
     if (!this.autoSwitch || !accountsSupported(agent)) return null
     const current = this.activeOf(agent)
-    if (current !== spent && quotaVerdict(accountUsage(usage, agent, current), now).state !== 'exhausted') return current
+    if (current !== spent && quotaVerdict(accountUsage(usage, agent, current), now).state !== 'exhausted') {
+      const pending = this.pendingSwitchFrom.get(agent)
+      if (pending && pending.spent !== current) this.pendingSwitchFrom.delete(agent)
+      return current
+    }
     this.spentAt.set(key(agent, spent), now)
     const longestRested = this.list().accounts.slice().sort((a, b) => (this.spentAt.get(key(a.agent, a.id)) ?? 0) - (this.spentAt.get(key(b.agent, b.id)) ?? 0))
     const next = pickAccount(longestRested, usage, agent, spent, now)
-    if (!next) return null
+    if (!next) {
+      // Remember the limit event if other slots are still verifying so observeUsage() can switch
+      // as soon as their initial check completes. Only record it when the limit hit belonged to
+      // the currently active account: a late event for an older account must not fabricate a
+      // pending switch on `current` if `current`'s quota recovers before checking finishes.
+      if (this.hasCheckingAccounts(agent)) {
+        if (current === spent) this.pendingSwitchFrom.set(agent, { spent, now })
+        else if (this.pendingSwitchFrom.get(agent)?.spent !== current) this.pendingSwitchFrom.delete(agent)
+      } else {
+        this.pendingSwitchFrom.delete(agent)
+      }
+      return null
+    }
     this.setActive(agent, next.id).catch((error: unknown) => console.error('[antumi-core] cannot save the active account', error))
     return next.id
   }
@@ -992,7 +1169,18 @@ export class AgentAccountStore {
     if (!this.autoSwitch) return
     for (const agent of AGENT_KINDS.filter(accountsSupported)) {
       const current = this.activeOf(agent)
-      if (quotaVerdict(accountUsage(usage, agent, current), now).state === 'exhausted') this.switchFrom(agent, current, usage, now)
+      const pending = this.pendingSwitchFrom.get(agent)
+      if (pending) {
+        if (pending.spent !== current) {
+          this.pendingSwitchFrom.delete(agent)
+        } else if (this.switchFrom(agent, pending.spent, usage, now)) {
+          this.deps.quotaRestored?.(agent)
+          continue
+        }
+      }
+      if (quotaVerdict(accountUsage(usage, agent, current), now).state === 'exhausted') {
+        this.switchFrom(agent, current, usage, now)
+      }
     }
   }
 
@@ -1071,51 +1259,93 @@ export class AgentAccountStore {
   }
 
   // Reads again whether the account is signed in and as whom: what the reading said, or null where
-  // it could not tell.
-  private async check(agent: AgentKind, id: string, readToken?: object): Promise<boolean | null> {
-    if (agentCliAccess.blocked(agent)) return null
-    return agentCliAccess.use(agent, () => this.checkIdentity(agent, id, readToken))
-  }
-
-  private async checkIdentity(agent: AgentKind, id: string, readToken?: object): Promise<boolean | null> {
+  // it could not tell. Startup callers ('initial' / 'reuse-initial') share the running initial
+  // probe; explicit refreshes ('fresh') always start a newer check token and supersede older ones.
+  private async check(agent: AgentKind, id: string, readToken?: object, mode: 'initial' | 'reuse-initial' | 'fresh' = 'fresh'): Promise<boolean | null> {
     const slot = key(agent, id)
+    if (agentCliAccess.blocked(agent)) {
+      if (this.authStates.get(slot) === 'checking' && !this.signedIn.has(slot)) {
+        this.signedIn.set(slot, false)
+        this.authStates.set(slot, 'failed')
+        this.deps.changed(this.list())
+      }
+      return null
+    }
+    const existing = this.initialInFlight.get(slot)
+    if (mode !== 'fresh' && existing && this.checkTokens.get(slot) === existing.token) {
+      if (readToken) existing.readTokens.add(readToken)
+      return existing.promise
+    }
+    const trackInFlight = mode === 'initial' || this.authStates.get(slot) === 'checking'
+    if (mode === 'fresh') this.initialInFlight.delete(slot)
     // Taken before any wait: a check that comes back after a newer one, a sign-in or a removal no
     // longer owns this slot and drops what it read.
     const token = {}
+    const readTokens = new Set<object>(readToken ? [readToken] : [])
     this.checkTokens.set(slot, token)
+    const promise = agentCliAccess
+      .use(agent, () => this.checkIdentity(agent, id, token, readTokens, mode))
+      .catch(() => this.markCheckFailed(agent, id, token))
+      .finally(() => {
+        if (this.initialInFlight.get(slot)?.token === token) this.initialInFlight.delete(slot)
+      })
+    if (trackInFlight) this.initialInFlight.set(slot, { token, promise, readTokens })
+    return promise
+  }
+
+  private markCheckFailed(agent: AgentKind, id: string, token: object): null {
+    const slot = key(agent, id)
+    if (this.checkTokens.get(slot) !== token || !this.find(agent, id)) return null
+    const previousAuth = this.authStates.get(slot)
+    if (previousAuth !== 'signed-in' && previousAuth !== 'signed-out') {
+      this.signedIn.set(slot, false)
+      if (previousAuth !== 'failed') {
+        this.authStates.set(slot, 'failed')
+        this.deps.changed(this.list())
+      }
+    }
+    return null
+  }
+
+  private async checkIdentity(agent: AgentKind, id: string, token: object, readTokens: Set<object>, mode: 'initial' | 'reuse-initial' | 'fresh'): Promise<boolean | null> {
+    const slot = key(agent, id)
     const adapter = adapterOf(agent)
     const home = this.home(agent, id)
     if (adapter.accounts?.checkIdentity) {
-      const snapshot = await adapter.accounts.checkIdentity(home).catch(() => null)
-      if (snapshot?.signedIn == null) return null
+      const snapshot = await adapter.accounts.checkIdentity(home, { fresh: mode === 'fresh', initial: mode === 'initial' }).catch(() => null)
+      if (snapshot?.signedIn == null) {
+        return this.serially(async () => this.markCheckFailed(agent, id, token))
+      }
       const { signedIn, identity, email } = snapshot
       const site = signedIn ? snapshot.site ?? null : null
       return this.serially(async () => {
         const current = this.find(agent, id)
         if (this.checkTokens.get(slot) !== token || !current) return null
         const previous = this.signedIn.get(slot)
+        const previousAuth = this.authStates.get(slot)
+        const nextAuth: AccountAuthState = signedIn ? 'signed-in' : 'signed-out'
         const owner = this.stableIdentities.get(slot)
         const replaced = (previous !== undefined && previous !== signedIn) ||
           (owner !== undefined && identity !== null && owner !== identity)
         const moved = (this.signedInSites.get(slot) ?? null) !== site
         this.signedIn.set(slot, signedIn)
+        this.authStates.set(slot, nextAuth)
         if (site) this.signedInSites.set(slot, site)
         else this.signedInSites.delete(slot)
         if (!signedIn) this.stableIdentities.delete(slot)
         else if (identity !== null) this.stableIdentities.set(slot, identity)
-        if (replaced) this.deps.usageIdentityChanged?.(agent, id, signedIn, readToken)
+        if (replaced) this.deps.usageIdentityChanged?.(agent, id, signedIn, [...readTokens].at(-1))
         if (email && current.email !== email) {
           try {
             await this.write(this.upsert({ ...current, email }))
             return signedIn
           } catch { /* The verified sign-in is still current when saving its display name fails. */ }
         }
-        if (previous !== signedIn || replaced || moved) this.deps.changed(this.list())
+        if (previous !== signedIn || previousAuth !== nextAuth || replaced || moved) this.deps.changed(this.list())
         return signedIn
       })
     }
     // Unknown keeps what was last known: a failed check is no sign-out.
-    const known = this.signedIn.get(slot) ?? false
     const keyed = this.find(agent, id)?.edition
     const reading = keyed ? Boolean(this.deps.credentials?.get(KEY_CREDENTIAL, keyInstance(agent, id))) || this.browserLoginGood(agent, id) : adapter.signedIn ? await adapter.signedIn(home).catch(() => null) : false
     const { email } = await adapter.accounts?.identity(home).catch(() => ({ email: null })) ?? { email: null }
@@ -1124,10 +1354,16 @@ export class AgentAccountStore {
     // sign-in written over the newer state.
     const current = this.find(agent, id)
     if (!current) return reading
-    const signedIn = reading ?? known
-    const changed = this.signedIn.get(slot) !== signedIn
-    this.signedIn.set(slot, signedIn)
+    if (reading === null) {
+      return this.markCheckFailed(agent, id, token)
+    }
+    const previousAuth = this.authStates.get(slot)
+    const nextAuth: AccountAuthState = reading ? 'signed-in' : 'signed-out'
+    const changed = this.signedIn.get(slot) !== reading || previousAuth !== nextAuth
+    this.signedIn.set(slot, reading)
+    this.authStates.set(slot, nextAuth)
     if (email && current.email !== email) {
+      let written = false
       await this.serially(async () => {
         if (this.checkTokens.get(slot) !== token) return
         const latest = this.find(agent, id)
@@ -1136,7 +1372,9 @@ export class AgentAccountStore {
         // before, is kept from now on.
         if (!latest || latest.email === email) return
         await this.write(this.upsert({ ...latest, email }))
+        written = true
       }).catch(() => {})
+      if (!written && changed && this.checkTokens.get(slot) === token) this.deps.changed(this.list())
     } else if (changed) {
       this.deps.changed(this.list())
     }

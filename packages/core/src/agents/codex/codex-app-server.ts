@@ -178,7 +178,7 @@ const ModelEntry = z.looseObject({
   defaultReasoningEffort: z.string().nullish()
 })
 type ModelEntry = z.infer<typeof ModelEntry>
-const ModelList = z.looseObject({ data: z.array(z.unknown()).catch([]) })
+const ModelList = z.looseObject({ data: z.array(z.unknown()).catch([]), nextCursor: z.string().nullish() })
 const SkillsList = z.looseObject({ data: z.array(z.looseObject({ skills: z.array(z.unknown()).catch([]) })).catch([]) })
 const SkillEntry = z.looseObject({
   name: z.string().min(1),
@@ -548,6 +548,7 @@ export class CodexAppServer implements ChatDriver {
   private readonly queue = new ChatQueue()
   private modelsRequested = false
   private modelsReceived = false
+  private modelsComplete = false
   private confirmedServiceTier: string | null = null
   private configRequested = false
   // The skills bundle's folder handed over as a root of Codex's own (ChatStageOptions.skills): once
@@ -688,6 +689,10 @@ export class CodexAppServer implements ChatDriver {
     // A draft may already name a skill before this stage's own list arrives.
     return this.threadId !== null && !this.exited && (!this.skillsRequested || this.skills !== null)
       && (!this.options.preferred?.serviceTier || (this.modelsReceived && !this.serviceTierFailure()))
+  }
+
+  catalogComplete(): boolean {
+    return this.modelsReceived && this.modelsComplete
   }
 
   failure(): string | null {
@@ -1174,6 +1179,7 @@ export class CodexAppServer implements ChatDriver {
     } else if (method === 'model/list') {
       this.modelsReceived = true
       const list = ModelList.safeParse(frame.result)
+      this.modelsComplete = list.success && !list.data.nextCursor
       if (list.success && !this.options.providerModels) this.catalog = this.modelEntries(list.data.data)
     } else if (method === 'config/read') {
       this.configModel = ConfigRead.safeParse(frame.result).data?.config.model ?? null

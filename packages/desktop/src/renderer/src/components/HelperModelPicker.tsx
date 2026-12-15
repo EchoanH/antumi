@@ -1,6 +1,7 @@
 import { t } from '../i18n'
 import { useEffect, useState } from 'react'
 import { helperAllowsMode, type AgentKind, type ChatCatalog, type ChatPermissionMode, type Conversation } from '@antumi/protocol'
+import { agentDefaultModelChoice } from '../agent-models'
 import { perform, useCore } from '../core-store'
 import { helperProvider } from '../helper-conversations'
 import { ChatModelPicker, ChatPicker } from './ChatPicker'
@@ -22,18 +23,25 @@ export function useHelperCatalog(agent: AgentKind, providerId?: string): ChatCat
   return result?.key === key ? result.catalog : undefined
 }
 
-export function HelperModelPicker({ catalog, model, effort, disabled = false, onModel, onEffort }: {
+export function HelperModelPicker({ catalog, model, resolvedModel, effort, disabled = false, onModel, onEffort }: {
   catalog: ChatCatalog | null | undefined
   model: string | null
+  resolvedModel?: string | null
   effort: string | null
   disabled?: boolean
   onModel: (model: string) => void
   onEffort: (effort: string) => void
 }) {
-  if (!catalog) return <span className="muted">{catalog === undefined ? t('AgentModelPicker.loadingModels') : model ?? t('ChatPicker.defaultModel')}</span>
+  if (!catalog) return <span className="muted">{catalog === undefined ? t('AgentModelPicker.loadingModels') : resolvedModel ?? model ?? t('ChatPicker.defaultModel')}</span>
+  const listed = catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))
+  const shown = resolvedModel ?? model
+  const models = shown && !listed.some((each) => each.value === shown)
+    ? [{ value: shown, label: shown, description: null, efforts: effort ? [{ value: effort, label: effortLabel(effort) }] : [] }, ...listed]
+    : listed
   return <ChatModelPicker
-    models={catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))}
+    models={models}
     model={model}
+    resolvedModel={resolvedModel}
     effort={effort}
     disabled={disabled}
     onModel={onModel}
@@ -62,15 +70,20 @@ export function HelperModePicker({ agent, offered, mode, disabled = false, onMod
 }
 
 export function HelperStartOptions({ conversation }: { conversation: Conversation }) {
-  const catalog = useHelperCatalog(conversation.agent, helperProvider(conversation))
+  const providerId = helperProvider(conversation)
+  const catalog = useHelperCatalog(conversation.agent, providerId)
+  const agentDefaultModels = useCore((state) => state.chatSettings?.agentDefaultModels)
   const activeBackend = useAgentBackend(conversation.agent)
   const set = (option: 'permissionMode' | 'model' | 'effort', value: string) => void perform((rpc) => rpc.call('conversations.setOption', { id: conversation.id, option, value }))
   const model = conversation.chatOptions?.model ?? null
-  const offered = helperModes(conversation.agent, catalog, model, activeBackend)
+  const agentDefault = !model ? agentDefaultModelChoice(conversation.agent, providerId, agentDefaultModels, catalog) : undefined
+  const effectiveModel = model ?? agentDefault?.model ?? null
+  const effort = conversation.chatOptions?.effort ?? (!model ? agentDefault?.effort ?? null : null)
+  const offered = helperModes(conversation.agent, catalog, effectiveModel, activeBackend)
   const disabled = Boolean(conversation.starting)
   return <>
     <HelperModePicker agent={conversation.agent} offered={offered} mode={helperMode(offered, conversation.chatOptions?.permissionMode ?? null)} disabled={disabled} onMode={(value) => set('permissionMode', value)} />
     <span className="chat-dock-spacer" />
-    <HelperModelPicker catalog={catalog} model={model} effort={conversation.chatOptions?.effort ?? null} disabled={disabled} onModel={(value) => set('model', value)} onEffort={(value) => set('effort', value)} />
+    <HelperModelPicker catalog={catalog} model={model} resolvedModel={effectiveModel} effort={effort} disabled={disabled} onModel={(value) => set('model', value)} onEffort={(value) => set('effort', value)} />
   </>
 }

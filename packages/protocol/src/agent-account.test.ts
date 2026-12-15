@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activeUsage, pickAccount, type AgentAccount } from './agent-account'
+import { AgentAccount as AgentAccountSchema, accountAuthState, activeUsage, pickAccount, type AgentAccount } from './agent-account'
 import type { AgentUsage } from './usage'
 
 const NOW = 1_790_000_000_000
@@ -42,5 +42,20 @@ describe('activeUsage', () => {
     const list = [usage(undefined, 10), usage('a', 70)]
     expect(activeUsage(list, { active: {} }, 'claude')?.windows[0]?.usedPercent).toBe(10)
     expect(activeUsage(list, { active: { claude: 'a' } }, 'claude')?.windows[0]?.usedPercent).toBe(70)
+  })
+})
+
+describe('accountAuthState and protocol compatibility', () => {
+  it('accepts optional authState values and remains compatible with cores omitting it', () => {
+    for (const authState of ['checking', 'signed-in', 'signed-out', 'failed'] as const) {
+      const parsed = AgentAccountSchema.parse(account('default', { signedIn: authState === 'signed-in', authState }))
+      expect(parsed.authState).toBe(authState)
+      expect(accountAuthState(parsed)).toBe(authState)
+    }
+    const legacySignedIn = AgentAccountSchema.parse(account('default', { signedIn: true }))
+    expect(legacySignedIn.authState).toBeUndefined()
+    expect(accountAuthState(legacySignedIn)).toBe('signed-in')
+    const legacySignedOut = AgentAccountSchema.parse(account('default', { signedIn: false }))
+    expect(accountAuthState(legacySignedOut)).toBe('signed-out')
   })
 })

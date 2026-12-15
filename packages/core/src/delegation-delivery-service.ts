@@ -89,6 +89,12 @@ export class DelegationDeliveryService {
     }).catch((error: unknown) => console.error('[antumi-core] delegation delivery failed', error))
   }
 
+  // Results exist before a delivery batch is created, even while the caller is stopped.
+  hasPending(id: string): boolean {
+    for (const source of this.sources.values()) if (source.pending(id).length) return true
+    return false
+  }
+
   status(id: string): Conversation['delegationDelivery'] {
     if (this.closed) return null
     const batch = this.firstBatch(id)

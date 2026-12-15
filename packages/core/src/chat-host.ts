@@ -111,6 +111,7 @@ type Live = ChatStage & {
   lastActive: number
   // A process this stage just started: the stderr it wrote before core attached goes to the wire log too.
   freshStderr: boolean
+  requestExpiry?: { at: number; timer: ReturnType<typeof setTimeout> }
   watch: TurnWatch | null
   silence: { ref: string; timer: ReturnType<typeof setTimeout>; noticed: boolean } | null
   pendingReceipts: Set<string>
@@ -284,7 +285,11 @@ export class ChatHost {
   // Drops a stage that never got going without logging its end.
   forget(sessionId: string, stageId: string): void {
     const live = this.lives.get(sessionId)
-    if (live) { this.clearSilence(live); this.clearWatchTimer(live) }
+    if (live) {
+      this.clearSilence(live)
+      this.clearWatchTimer(live)
+      if (live.requestExpiry) clearTimeout(live.requestExpiry.timer)
+    }
     this.lives.delete(sessionId)
     this.history.delete(stageId)
   }
@@ -800,6 +805,7 @@ export class ChatHost {
 
   async respond(conversationId: string, requestId: string, answer: ChatAnswer): Promise<void> {
     const live = this.running(conversationId)
+    if (live.requestExpiry && live.requestExpiry.at <= this.now()) this.flush(live)
     // A question asked in passing is answered by a message: into the turn while one runs that
     // takes it, after it otherwise. Logged as answered first, so the message does not pass it over.
     const reply = live.driver.replyByMessage?.(requestId, answer)
@@ -1109,7 +1115,29 @@ export class ChatHost {
     this.wire?.record(live.conversationId, live.stageId, entries)
   }
 
+  private expireRequests(live: Live): void {
+    if (!live.driver.requestDeadlines) return
+    const now = this.now()
+    let next = Infinity
+    for (const { requestId, at } of live.driver.requestDeadlines()) {
+      if (at <= now) this.record(live, { dir: 'answer', at, requestId, resolution: 'cancelled' })
+      else next = Math.min(next, at)
+    }
+    if (live.requestExpiry?.at === next) return
+    if (live.requestExpiry) clearTimeout(live.requestExpiry.timer)
+    live.requestExpiry = undefined
+    if (!Number.isFinite(next)) return
+    const timer = setTimeout(() => {
+      live.requestExpiry = undefined
+      this.flush(live)
+      this.pump(live)
+    }, Math.min(next - now, 2_147_483_647))
+    timer.unref()
+    live.requestExpiry = { at: next, timer }
+  }
+
   private flush(live: Live): void {
+    this.expireRequests(live)
     const changed = live.driver.items.drain()
     const failedTurns: Extract<ChatItem, { kind: 'turn' }>[] = []
     const previousTurn = live.lastTurn

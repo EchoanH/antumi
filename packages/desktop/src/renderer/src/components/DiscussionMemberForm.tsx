@@ -1,7 +1,7 @@
 import { t, tr } from '../i18n'
 import { useCallback, useState } from 'react'
 import { checkAddDiscussionMember, MAX_DISCUSSION_MEMBERS, type AgentKind, type AgentProfile, type ChatPermissionMode, type Discussion } from '@antumi/protocol'
-import { resolveModel, useAgentCatalog } from '../agent-models'
+import { agentDefaultModelChoice, resolveEffectiveModelChoice, resolveModel, useAgentCatalog } from '../agent-models'
 import { discussionModeBlocked } from '../discussion-member-mode'
 import { addDiscussionMember, defaultMemberName } from '../discussions'
 import { useInstalledAgents } from '../installed-agents'
@@ -23,7 +23,7 @@ function freeName(base: string, taken: readonly string[]): string {
   for (let n = 2; ; n++) if (!used.has(`${base} ${n}`.toLowerCase())) return `${base} ${n}`
 }
 
-function MemberForm({ discussion, onDone }: { discussion: Discussion; onDone: () => void }) {
+export function MemberForm({ discussion, onDone }: { discussion: Discussion; onDone: () => void }) {
   const installed = useInstalledAgents()
   const [profile, setProfile] = useState<AgentProfile | null>(null)
   const [own, setAgent] = useState<AgentKind>(installed[0] ?? 'claude')
@@ -43,9 +43,11 @@ function MemberForm({ discussion, onDone }: { discussion: Discussion; onDone: ()
   const modesSupported = useDiscussionMemberModesSupported()
   const profilesSupported = useDiscussionProfilesSupported()
   const providers = useCore((state) => state.modelProviders)
+  const agentDefaultModels = useCore((state) => state.chatSettings?.agentDefaultModels)
   const provider = providersSupported ? providerFor(providers, modelProvider, agent) : null
   const catalog = useAgentCatalog(agent, true, provider, modelProvider)
-  const resolved = resolveModel(catalog, { model, effort })
+  const agentDefault = agentDefaultModelChoice(agent, modelProvider, agentDefaultModels, catalog)
+  const resolved = resolveModel(catalog, resolveEffectiveModelChoice({ model, effort }, agentDefault))
   const names = discussion.members.map((member) => member.name)
   const shownName = profile?.name ?? name ?? freeName(defaultMemberName(agent, model ?? null), names)
   const taken = names.some((each) => each.toLowerCase() === shownName.trim().toLowerCase())
@@ -57,7 +59,7 @@ function MemberForm({ discussion, onDone }: { discussion: Discussion; onDone: ()
       ...(profile ? { profileId: profile.id } : {}),
       agent, name: shownName.trim(), role: role.trim(),
       ...(modelProvider ? { modelProvider } : {}),
-      ...(model ? { model } : {}), ...(resolved.effort ? { effort: resolved.effort } : {}),
+      ...(model ? { model } : {}), ...(effort && resolved.effort ? { effort: resolved.effort } : {}),
       ...(modesSupported && permissionMode ? { permissionMode } : {})
     })
     setBusy(false)
@@ -104,11 +106,20 @@ function MemberForm({ discussion, onDone }: { discussion: Discussion; onDone: ()
             <ChatModelPicker
               align="start"
               placement="below"
-              models={catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))}
-              model={resolved.model?.id ?? null}
-              effort={resolved.effort ?? null}
+              models={[
+                ...(!model && agentDefault?.model && !catalog.models.some((each) => each.id === agentDefault.model)
+                  ? [{ value: agentDefault.model, label: agentDefault.model, description: t('AgentModelPicker.unlisted'), disabled: true, efforts: agentDefault.effort ? [{ value: agentDefault.effort, label: effortLabel(agentDefault.effort) }] : [] }]
+                  : []),
+                ...catalog.models.map((each) => ({ value: each.id, label: each.label, description: each.description, efforts: each.efforts.map((one) => ({ value: one, label: effortLabel(one) })) }))
+              ]}
+              model={resolved.modelId ?? (!model && agentDefault?.model ? agentDefault.model : resolved.model?.id ?? null)}
+              effort={(model || !agentDefault?.model || catalog.models.some((each) => each.id === agentDefault.model) ? resolved.effort : effort ?? agentDefault.effort) ?? null}
               disabled={busy}
-              onModel={setModel}
+              onModel={(next) => {
+                setModel(next)
+                const efforts = catalog.models.find((each) => each.id === next)?.efforts ?? []
+                if (ownEffort && !efforts.includes(ownEffort)) setEffort(undefined)
+              }}
               onEffort={setEffort}
             />
           ) : null}

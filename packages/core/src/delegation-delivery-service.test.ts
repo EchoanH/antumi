@@ -50,6 +50,13 @@ describe('durable delegation result delivery', () => {
     delivery = openDelivery()
   })
   afterEach(async () => { await delivery.close(); tasks.close(); rmSync(root, { recursive: true, force: true }) })
+  it('sees pending results before the batch exists and clears them after delivery', async () => {
+    entries = [result('agent')]
+    expect(delivery.hasPending(parent.id)).toBe(true)
+    delivery.tick()
+    await expect.poll(() => delivery.hasPending(parent.id)).toBe(false)
+    expect(accepted.size).toBe(1)
+  })
   it('tells a caller what the user said sending a task back as a sentence, without the result field naming it', async () => {
     await delivery.close()
     delivery = openDelivery()

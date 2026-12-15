@@ -49,7 +49,7 @@ describe('MobileService', () => {
   let dir: string
   let tasks: TaskStore
   let store: MobileStore
-  let posts: { url: string; body: string; click: string | null }[]
+  let posts: { url: string; body: string; click: string | null; priority: string }[]
   let pushes: { endpoint: string; headers: Record<string, string>; body: Uint8Array }[]
   let pushStatus: number | Promise<number>
   let harmony: { token: string; notice: HarmonyNotice }[]
@@ -80,7 +80,7 @@ describe('MobileService', () => {
     }
     service = new MobileService(store, {
       dir: path.join(dir, 'mobile'), connections: () => [], changed() {}, launch,
-      addresses: async () => ['192.168.1.2'], post: async (url, body, click) => { posts.push({ url, body, click }) },
+      addresses: async () => ['192.168.1.2'], post: async (url, body, click, priority) => { posts.push({ url, body, click, priority }) },
       webPush: async (endpoint, headers, body) => { pushes.push({ endpoint, headers, body }); return pushStatus },
       harmonyPush: async (token, notice) => { harmony.push({ token, notice }); return harmonyAnswer },
       turnReply: (conversationId, turn) => replies[`${conversationId}/${turn.stageId}/${turn.id}`] ?? '',
@@ -275,7 +275,7 @@ describe('MobileService', () => {
     service.conversationChanged(waiting, () => false)
     service.conversationChanged(idle, () => false)
     service.conversationChanged(waiting, () => false)
-    expect(posts).toEqual([{ url: 'https://ntfy.sh/antumi-test', body: '有会话在等你确认或回答', click: null }])
+    expect(posts).toEqual([{ url: 'https://ntfy.sh/antumi-test', body: '有会话在等你确认或回答', click: null, priority: 'high' }])
     expect(posts[0]!.body).not.toContain('rm -rf')
   })
 
@@ -303,6 +303,26 @@ describe('MobileService', () => {
       service.conversationChanged(state, () => false)
     }
     expect(posts.map((post) => post.body)).toEqual(['有会话本轮结束了', '有会话本轮结束了'])
+    expect(posts.map((post) => post.priority)).toEqual(['default', 'default'])
+  })
+
+  it('asks ntfy to pop up what waits for the user and leaves a finished turn quiet', async () => {
+    const calls: Record<string, string>[] = []
+    vi.stubGlobal('fetch', async (_url: string | URL | Request, init?: RequestInit) => {
+      calls.push(Object.fromEntries(new Headers(init?.headers).entries()))
+      return new Response('', { status: 200 })
+    })
+    try {
+      const direct = new MobileService(store, { dir: path.join(dir, 'direct'), connections: () => [], changed() {}, addresses: async () => ['192.168.1.2'] })
+      direct.setPushUrl('https://ntfy.sh/antumi-test')
+      direct.conversationChanged(conversation({ turn: 'running' }), () => false)
+      direct.conversationChanged(conversation({ turn: 'awaiting', request: { requestId: 'r1', kind: 'approval', tool: 'Bash', title: 'rm -rf build', decisions: ['allow', 'deny'], open: 1 } }), () => false)
+      direct.conversationChanged(conversation({ turn: 'idle' }, { lastTurn: { stageId: 's', id: 't1', state: 'completed' } }), () => false)
+      await vi.waitFor(() => expect(calls).toHaveLength(2))
+      expect(calls.map((headers) => headers['x-priority'])).toEqual(['high', 'default'])
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('pushes the title, encrypted, to a phone\'s own endpoint, until it is gone', async () => {
@@ -440,6 +460,7 @@ describe('MobileService', () => {
       rejected.mockRestore()
     }
     expect(posts.map((post) => post.body)).toEqual(['有会话的 Agent 意外退出了'])
+    expect(posts.map((post) => post.priority)).toEqual(['high'])
     expect(harmony).toHaveLength(1)
 
     service.setPush(phone('new'), receivers.get('new')!.subscription)
@@ -566,5 +587,6 @@ describe('MobileService', () => {
     service.setPushUrl('https://ntfy.sh/antumi-test')
     service.seed([conversation({ turn: 'awaiting', request: { requestId: 'r2', kind: 'question', tool: null, title: 'Which?', decisions: [], open: 1 } }), conversation({ turn: 'idle' }, { id: '22222222-2222-4222-8222-222222222222' })])
     expect(posts.map((post) => post.body)).toEqual(['有会话在等你确认或回答'])
+    expect(posts.map((post) => post.priority)).toEqual(['high'])
   })
 })

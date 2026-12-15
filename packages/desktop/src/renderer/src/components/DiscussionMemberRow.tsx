@@ -1,5 +1,5 @@
 import type { AgentKind } from '@antumi/protocol'
-import { resolveModel, useAgentCatalog } from '../agent-models'
+import { agentDefaultModelChoice, resolveEffectiveModelChoice, resolveModel, useAgentCatalog } from '../agent-models'
 import { useCore, useDiscussionMemberModesSupported, useDiscussionModelProvidersSupported, useDiscussionProfilesSupported } from '../core-store'
 import { defaultMemberName, memberAsJoining, memberProfileUnavailable, type DiscussionMemberDraft } from '../discussions'
 import { localized, t, tr } from '../i18n'
@@ -78,15 +78,18 @@ export function DiscussionMemberFields({ member: picked, index, agents, takenPro
   const profilesSupported = useDiscussionProfilesSupported()
   const providers = useCore((state) => state.modelProviders)
   const profiles = useCore((state) => state.agentProfiles)
+  const agentDefaultModels = useCore((state) => state.chatSettings?.agentDefaultModels)
   // A saved agent's member shows the agent as it is now, which is how it joins.
   const member = memberAsJoining(picked, profiles)
   const profile = member.profileId ? profiles[member.profileId] : undefined
   const unavailable = memberProfileUnavailable(member, profiles)
   // A saved config can name an agent this machine no longer has.
   const memberAgents = agents.includes(member.agent) ? agents : [member.agent, ...agents]
+  const effectiveProvider = providersSupported ? member.modelProvider : undefined
   const provider = providersSupported ? providerFor(providers, member.modelProvider, member.agent) : null
-  const catalog = useAgentCatalog(member.agent, true, provider, providersSupported ? member.modelProvider : undefined)
-  const { model } = resolveModel(catalog, { model: member.model, effort: member.effort })
+  const catalog = useAgentCatalog(member.agent, true, provider, effectiveProvider)
+  const agentDefault = agentDefaultModelChoice(member.agent, effectiveProvider, agentDefaultModels, catalog)
+  const { model } = resolveModel(catalog, resolveEffectiveModelChoice({ model: member.model, effort: member.effort }, agentDefault))
   const shownName = member.name ?? defaultMemberName(member.agent, member.model ?? null)
   return (
     <>
@@ -102,8 +105,8 @@ export function DiscussionMemberFields({ member: picked, index, agents, takenPro
           />
         )}
         {member.profileId ? (
-          <span className="discussion-draft-engine muted" title={[agentLabel(member.agent), model?.label ?? member.model].filter(Boolean).join(' · ')}>
-            <AgentIcon agent={member.agent} />{[agentLabel(member.agent), model?.label ?? member.model].filter(Boolean).join(' · ')}
+          <span className="discussion-draft-engine muted" title={[agentLabel(member.agent), model?.label ?? member.model ?? agentDefault?.model].filter(Boolean).join(' · ')}>
+            <AgentIcon agent={member.agent} />{[agentLabel(member.agent), model?.label ?? member.model ?? agentDefault?.model].filter(Boolean).join(' · ')}
           </span>
         ) : <>
           <ChatPicker
@@ -137,6 +140,7 @@ export function DiscussionMemberFields({ member: picked, index, agents, takenPro
             catalog={catalog}
             provider={provider}
             providersSupported={providersSupported}
+            defaultSelection={agentDefault}
             disabled={busy}
             onChange={onChange}
           />

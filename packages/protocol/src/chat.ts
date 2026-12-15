@@ -37,6 +37,16 @@ export type UnattendedMode = z.infer<typeof UnattendedMode>
 export const TitleNaming = z.enum(['off', 'first', 'latest'])
 export type TitleNaming = z.infer<typeof TitleNaming>
 
+export const AgentDefaultModel = z.object({ model: z.string().trim().min(1).max(200), effort: z.string().trim().min(1).max(40).optional() })
+export type AgentDefaultModel = z.infer<typeof AgentDefaultModel>
+
+// Default model and effort new conversations, delegations and tasks start on when none is picked
+// explicitly and no provider is used. Any key is taken and kinds this build does not know are
+// dropped, so a core or saved file with agents added later never makes settings unreadable.
+export const AgentDefaultModels = z.record(z.string(), z.unknown())
+  .transform((models) => Object.fromEntries(Object.entries(models).filter(([kind]) => isAgentKind(kind))))
+  .pipe(z.partialRecord(AgentKind, AgentDefaultModel.nullable()))
+
 // How chats run on this machine, whichever window asks; core keeps them.
 // How many processes of one agent may run at once where the user set no limit for it.
 export const DEFAULT_AGENT_CONCURRENCY = 6
@@ -75,6 +85,10 @@ export const ChatSettings = z.object({
   // The backend new conversations of an agent with several run on, or auto (agent-backend.ts).
   // Older cores omit it.
   agentBackends: z.partialRecord(AgentKind, z.string().trim().min(1).max(40)).optional(),
+  // Default model and effort new conversations, delegations and tasks of an external agent start
+  // on when none is picked explicitly and no provider is used; null clears a choice through a
+  // partial update. Older cores omit it.
+  agentDefaultModels: AgentDefaultModels.optional(),
   // Applies to live agent processes, including one awaiting the user's approval. Older cores
   // omit both limits, and send every agent's limit; this one only those the user changed.
   maxConcurrentAgents: z.number().int().min(1).max(50).optional(),
@@ -252,9 +266,38 @@ export const ChatCommand = z.object({
 })
 export type ChatCommand = z.infer<typeof ChatCommand>
 
+// Where a model catalog came from:
+// - probe: a live CLI/API catalog probe
+// - provider: a configured model provider's model list
+// - stage: reused from a historical or running conversation stage
+// - cache: a cached fallback kept when a live probe failed or could not refresh
+export const ChatCatalogSource = z.enum(['probe', 'provider', 'stage', 'cache'])
+export type ChatCatalogSource = z.infer<typeof ChatCatalogSource>
+
+// How long a provably complete live probe stays fresh enough to treat an unlisted model as retired.
+export const CHAT_CATALOG_FRESH_MS = 5 * 60_000
+
 // What an agent offers a chat before one starts: the models it lists, its default among them.
-export const ChatCatalog = z.object({ models: z.array(ChatModel) })
+// source, complete and observedAt indicate whether the list came from a fresh, provably complete
+// source; older cores leave them out.
+export const ChatCatalog = z.object({
+  models: z.array(ChatModel),
+  source: ChatCatalogSource.optional(),
+  complete: z.boolean().optional(),
+  observedAt: z.number().int().nonnegative().optional()
+})
 export type ChatCatalog = z.infer<typeof ChatCatalog>
+
+// True only when the catalog is a fresh, provably complete list of currently available models
+// (a configured provider list, or a fresh live probe marked complete). Stage-reused, cached,
+// stale, incomplete, or unproven (metadata-free) catalogs return false so an unlisted model is
+// never mistakenly treated as retired and silently switched.
+export function isAuthoritativeCatalog(catalog: ChatCatalog | null | undefined, now = Date.now()): boolean {
+  if (!catalog || catalog.models.length === 0 || catalog.complete !== true) return false
+  if (catalog.source === 'provider') return true
+  if (catalog.source !== 'probe') return false
+  return catalog.observedAt !== undefined && now - catalog.observedAt <= CHAT_CATALOG_FRESH_MS
+}
 
 // How much of the model's context the conversation fills, in tokens; window is null until known.
 export const ChatContextUse = z.object({ used: z.number(), window: z.number().nullable() })

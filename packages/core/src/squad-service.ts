@@ -511,9 +511,12 @@ export class SquadService {
     if (!run.openingPending) {
       return this.serially(run.id, async () => {
         const result = await this.tasks.resumeSquadLeader(taskId, this.leaderOptions(this.store.run(run.id)))
-        const { delivery } = this.store.run(run.id)
-        this.announce(this.store.patchRun(run.id, { state: 'running', summary: null,
-          delivery: delivery ? { ...delivery, wakeRetry: undefined } : null }))
+        const current = this.store.run(run.id)
+        this.announce(this.store.patchRun(run.id, {
+          state: 'running',
+          ...(current.state === 'running' ? {} : { summary: null }),
+          delivery: current.delivery ? { ...current.delivery, wakeRetry: undefined } : null
+        }))
         this.tick()
         return result
       })

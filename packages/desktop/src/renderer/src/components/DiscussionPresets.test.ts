@@ -298,4 +298,18 @@ describe('DiscussionMemberModelPicker invalid, missing-provider, unverified, and
     )
     expect(choseOpus).toEqual({ model: 'claude-opus-4-5', effort: undefined })
   })
+
+  it('displays configured defaultSelection when member has no explicit model override', () => {
+    const html = renderToStaticMarkup(createElement(DiscussionMemberModelPicker, {
+      member: {},
+      catalog: sampleCatalog,
+      provider: null,
+      providersSupported: true,
+      defaultSelection: { model: 'claude-opus-4-5', effort: 'high' },
+      onChange: () => {}
+    }))
+    expect(html).toContain('Opus 4.5')
+    expect(html).toContain('高')
+    expect(html).not.toContain('Sonnet 4.5')
+  })
 })
